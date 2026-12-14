@@ -1,0 +1,536 @@
+{
+  "schema_version": "1.0.0",
+  "project": "SKYRECOM LE",
+  "updated_at": "2026-11-24",
+  "workspace_root": "D:\\SKYRECOM LE",
+  "entrypoint_doc": "AGENTS.md",
+  "architecture_doc": "project/docs/SKYRECOM-ARCHITECTURE.md",
+  "session_handoff": "project/docs/SESSION-HANDOFF.md",
+  "checkpoint_ledger": "project/audit/m05c_checkpoints.json",
+  "guardian_entrypoint": "project/scripts/guardian.py",
+  "script_classification": {
+    "official_production_and_validation": [
+      "project/scripts/guardian.py",
+      "project/scripts/build_and_test_runtime.py",
+      "project/scripts/generate_dispatch_table.py",
+      "project/scripts/run_m04h_consolidated_link.py",
+      "project/scripts/mass_production_factory.py",
+      "project/scripts/wave_lifter.py",
+      "project/scripts/run_m05_are_batch.py",
+      "project/scripts/audit_iat_266_imports.py",
+      "project/scripts/make_global_funcs_header.py",
+      "project/scripts/analyze_winmain_static_deps.py",
+      "project/scripts/restore_clean_chunks.py",
+      "project/scripts/run_controlled_winmain.py",
+      "project/tests/differential_harness.py",
+      "project/tests/isolated_regressions_astra.py",
+      "project/tests/test_guardian_negative.py"
+    ],
+    "preserved_historical_read_only_for_audit": [
+      "project/scripts/differential_m04f.py",
+      "project/scripts/differential_validation_suite.py",
+      "project/scripts/expand_differential_suite.py",
+      "project/scripts/check_*.py",
+      "project/scripts/inspect_*.py",
+      "project/scripts/compile_chunk_*.py",
+      "project/scripts/debug_trace_init.py",
+      "project/scripts/trace_crt_to_winmain.py",
+      "project/scripts/test_lift_*.py",
+      "project/scripts/test_runner_prototype.py"
+    ]
+  },
+  "canonical_data_sources": {
+    "tesv_pe_reference": {
+      "path": "The Elder Scrolls V Skyrim - Legendary Edition/TESV.exe.unpacked.exe",
+      "sha256": "d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605",
+      "size_bytes": 17462064,
+      "access": "READ_ONLY"
+    },
+    "pcrecomp_upstream": {
+      "path": "tools/pcrecomp",
+      "expected_commit": "7c07a0b42059b6dc4313d9b4ebded6f7a72db8f3",
+      "access": "READ_ONLY_CLEAN"
+    },
+    "link_manifest": "project/audit/link/consolidated_link_manifest.json",
+    "dispatch_inventory": "project/audit/aot_objects/native_dispatch_inventory.json",
+    "iat_catalog": "project/audit/runtime/iat_266_imports_catalog.json",
+    "differential_results": "project/audit/differential/m05c_differential_results.json",
+    "build_cache": "project/recomp/cache/aot_build_cache.json",
+    "winmain_static_deps": "project/audit/runtime/winmain_static_deps.json",
+    "are_trap_report": "project/audit/are/m05c09_trap_analysis.json",
+    "multicore_report": "project/audit/runtime/multicore_benchmark.json"
+  },
+  "global_restrictions": [
+    "NEVER execute Skyrim or the body of WinMain (sub_0069D1D0) without explicit future Mission 06 authorization.",
+    "NEVER install or run applications on physical Android devices during foundation/Guardian missions.",
+    "NEVER run git commit or git push unless explicitly requested by the human.",
+    "NEVER modify TESV.exe.unpacked.exe or silently edit upstream tools/pcrecomp.",
+    "NEVER create parallel runtimes, dispatchers, AREs, AOT factories, or differential harnesses.",
+    "NEVER modify DXVK Sarek, MALVYR 9, or MALVYR Texture Engine.",
+    "NEVER introduce fake Win32 returns, silent eax=0, weakened regressions, or convert INCONCLUSIVE to PASS.",
+    "NEVER self-certify as independent auditor."
+  ],
+  "components": {
+    "pcrecomp": {
+      "responsibility": "Upstream static x86-to-C recompiler and base recomp32 runtime definitions.",
+      "canonical_files": [
+        "tools/pcrecomp/tools/lift/lift32.py",
+        "tools/pcrecomp/runtime/recomp32/recomp_types.h"
+      ],
+      "inputs": ["TESV.exe.unpacked.exe", "Function VA list"],
+      "outputs": ["Lifted C chunks (sub_XXXXXXXX)"],
+      "dependencies": [],
+      "contracts": [
+        "Upstream repository remains strictly clean at commit 7c07a0b42059b6dc4313d9b4ebded6f7a72db8f3.",
+        "All SKYRECOM-specific behavioral fixes live in project/runtime/include/recomp_override/."
+      ],
+      "invariants": ["git -C tools/pcrecomp status --porcelain == ''"],
+      "tests": ["guardian.py --mode quick"],
+      "restrictions": ["READ_ONLY_UPSTREAM"],
+      "status": "PRESERVED_CLEAN",
+      "pendencies": [],
+      "evidence_paths": ["project/audit/link/consolidated_link_manifest.json"]
+    },
+    "local_overrides": {
+      "responsibility": "Reproducible local patches layered over upstream recomp_types.h via #include_next.",
+      "canonical_files": [
+        "project/runtime/include/recomp_override/recomp_types.h"
+      ],
+      "inputs": ["tools/pcrecomp/runtime/recomp32/recomp_types.h", "project/runtime/include/skyrecom/cpu_context.h"],
+      "outputs": ["Patched macros for RECOMP_RETADDR, fail-fast ICALL/ITAIL, ARM64 CPUID, per-thread CPU context, and x86-safe atomics"],
+      "dependencies": ["pcrecomp", "cpu_context", "dispatcher"],
+      "contracts": [
+        "RECOMP_ITAIL and RECOMP_RET_JUMP check RECOMP_RETADDR (0xDEAD0000) BEFORE RECOMP_RESOLVE_SITE.",
+        "Unresolved indirect targets invoke skyrecom_fatal_unresolved_target() without zeroing EAX.",
+        "ARM64 CPUID emulates Intel SSE2 feature leaves into per-thread CPU context.",
+        "All guest register/flag/FPU/MMX/SSE/segment/trace macros bind to per-thread SKYRECOM_CPU_CONTEXT (zero shared mutable globals)."
+      ],
+      "invariants": [
+        "-I project/runtime/include/recomp_override MUST precede tools/pcrecomp/runtime/recomp32 in every compiler invocation.",
+        "All 6,913+ AOT guest objects must be compiled with the active override hash tracked in aot_build_cache.json."
+      ],
+      "tests": ["test_failfast", "test_multicore", "differential_harness.py"],
+      "restrictions": ["Must stay traceable and reproducible without editing tools/pcrecomp."],
+      "status": "ACTIVE_UPGRADING_G05_G06",
+      "pendencies": ["G06.3: Propagate override + multicore ABI across all 6,913+ objects in one grouped PCH build."],
+      "evidence_paths": ["project/recomp/cache/aot_build_cache.json"]
+    },
+    "aot_factory": {
+      "responsibility": "Reproducible AOT lifting, PCH-accelerated parallel ARM64 compilation (<=5 workers), content-hash caching, and consolidated linking.",
+      "canonical_files": [
+        "project/scripts/mass_production_factory.py",
+        "project/scripts/wave_lifter.py",
+        "project/scripts/run_m04h_consolidated_link.py",
+        "project/scripts/make_global_funcs_header.py",
+        "project/recomp/generated/headers/recomp_funcs.h"
+      ],
+      "inputs": ["TESV.exe.unpacked.exe", "project/recomp/generated/{pilot,campaign}/recomp_*.c", "project/runtime/obj_arm64/*.o"],
+      "outputs": ["project/recomp/objects/mass/recomp_*.o", "project/recomp/link/libTESV.so", "project/recomp/cache/aot_build_cache.json", "project/audit/link/consolidated_link_manifest.json"],
+      "dependencies": ["pcrecomp", "local_overrides", "dispatcher"],
+      "contracts": [
+        "Strict cap of <= 5 compilation workers.",
+        "Single canonical recomp_funcs.h under project/recomp/generated/headers/ (pilot/recomp_funcs.h is forwarding shim only).",
+        "Content-hash cache invalidates on PE hash, PCRecomp commit, Clang version, ABI, flags, ALL override/recomp32/canonical headers, and source .c hash.",
+        "Linker enforces --no-undefined, -Bsymbolic, -z max-page-size=16384, zero TEXTREL."
+      ],
+      "invariants": ["ELF64 AArch64", "Zero TEXTREL", "16 KiB segment alignment", "Zero undefined symbols"],
+      "tests": ["mass_production_factory.py --test-cache", "run_m04h_consolidated_link.py"],
+      "restrictions": ["Never recompile indiscriminately when cache is valid; never mark uncompiled old .o as fresh."],
+      "status": "ACTIVE_UPGRADING_G06",
+      "pendencies": ["G06.3: Populate full 6,913+ object provenance in aot_build_cache.json via PCH-accelerated grouped rebuild."],
+      "evidence_paths": ["project/recomp/cache/aot_build_cache.json", "project/audit/link/consolidated_link_manifest.json"]
+    },
+    "dispatcher": {
+      "responsibility": "Build-time generated native O(log k) AOT function & O(1) Win32 IAT dispatcher with centralized fail-fast policy.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/dispatcher.h",
+        "project/runtime/src/dispatcher.c",
+        "project/runtime/src/dispatch_table_gen.c",
+        "project/scripts/generate_dispatch_table.py"
+      ],
+      "inputs": ["project/recomp/objects/mass/recomp_*.o"],
+      "outputs": ["g_skyrecom_static_dispatch_table (.data.rel.ro)", "g_skyrecom_static_buckets (.rodata)", "native_dispatch_inventory.json"],
+      "dependencies": ["are", "cpu_context"],
+      "contracts": [
+        "Zero runtime dependency on Python, Unicorn, or dlsym.",
+        "All eligible guest functions (STB_GLOBAL and STB_LOCAL/STV_HIDDEN) indexed in sorted .data.rel.ro table with 4 KiB bucket index.",
+        "O(1) direct lookup for PE IAT slots 0x0106B000..0x0106B500.",
+        "Lock-free concurrent reads; unresolved targets fail-fast through skyrecom_fatal_unresolved_target() + ARE capture."
+      ],
+      "invariants": ["dispatch_count == elf_symtab_sub_count", "0 duplicates", "0 Python dispatch hooks"],
+      "tests": ["test_dispatcher", "test_failfast"],
+      "restrictions": ["No linear scans over guest functions; no hardcoded single-VA workarounds."],
+      "status": "VALIDATED",
+      "pendencies": ["Regenerate after G06.1/G06.6 ARE recoveries."],
+      "evidence_paths": ["project/audit/aot_objects/native_dispatch_inventory.json"]
+    },
+    "win32_runtime": {
+      "responsibility": "Declarative Win32 HLE IAT bridges (101+ PE IAT slots + dynamic GetProcAddress services) and automated 266-API audit.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/win32_imports.h",
+        "project/runtime/src/win32_imports.c",
+        "project/scripts/audit_iat_266_imports.py"
+      ],
+      "inputs": ["Guest __stdcall stack frames via per-thread CPU context"],
+      "outputs": ["Win32 return values in per-thread EAX + LastError in per-thread TEB", "iat_266_imports_catalog.json"],
+      "dependencies": ["guest_memory", "multi_heap", "tls", "synchronization", "guest_threads", "vfs", "dispatcher", "cpu_context"],
+      "contracts": [
+        "Every registered PE IAT VA verified 100% against TESV.exe IAT (0 VA errors).",
+        "Zero masking/artificial returns (MessageBoxA returns 0, LoadLibrary/GetProcAddress reject unknown modules/procs, ExitProcess terminates).",
+        "Bridge counts auto-derived from declarative s_win32_bridges[] table."
+      ],
+      "invariants": ["va_verification_errors == 0", "STUB_FAIL_FAST masking == 0"],
+      "tests": ["test_win32_imports", "audit_iat_266_imports.py", "isolated_regressions_astra.py"],
+      "restrictions": ["Never fake success for unimplemented APIs; keep 266-API classification honest."],
+      "status": "VALIDATED",
+      "pendencies": ["93 ABSENT + 72 EXTERNAL_DEPENDENCY_FUTURE APIs reserved for Mission 06+."],
+      "evidence_paths": ["project/audit/runtime/iat_266_imports_catalog.json", "project/reports/M05-IAT-DEPENDENCY-AUDIT.md"]
+    },
+    "guest_memory": {
+      "responsibility": "4 GiB virtual guest address space manager with NULL-page guard, Reserve/Commit separation, and page/sub-region protection splitting.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/memory.h",
+        "project/runtime/src/memory.c"
+      ],
+      "inputs": ["VirtualAlloc / VirtualFree / VirtualProtect guest requests"],
+      "outputs": ["Guest VAs (skyrecom_gva_t), checked guest_to_host() pointers, exact per-subrange protection metadata"],
+      "dependencies": [],
+      "contracts": [
+        "NULL page 0x00000000..0x0000FFFF permanently guarded.",
+        "VirtualProtect splits overlapping regions at page boundaries so sub-range protection changes (PE sections) never overwrite sibling sections or stay stale.",
+        "MEM_RELEASE frees all split sub-regions belonging to the original allocation base."
+      ],
+      "invariants": ["ptrdiff_t g_mem_base", "Per-section PE permissions (.text RX, .rdata/.rsrc/.reloc R, .data/.tls RW)"],
+      "tests": ["test_memory", "test_pe_loader"],
+      "restrictions": ["No blanket RWX mappings; thread-safe under mem_lock."],
+      "status": "UPGRADING_G06_4",
+      "pendencies": ["G06.4: Implement sub-region splitting in skyrecom_virtual_protect() and verify .text/.rdata/.data/.tls/.reloc."],
+      "evidence_paths": ["project/runtime/tests/test_memory.c"]
+    },
+    "pe_loader": {
+      "responsibility": "Loads TESV.exe.unpacked.exe sections into guest virtual memory, binds IAT, and enforces per-section permissions.",
+      "canonical_files": [
+        "project/runtime/src/pe_loader.c",
+        "project/runtime/include/skyrecom/pe_layout.h"
+      ],
+      "inputs": ["TESV.exe.unpacked.exe"],
+      "outputs": ["Mapped PE image at 0x00400000 with bound IAT and strict per-section protections"],
+      "dependencies": ["guest_memory", "win32_runtime"],
+      "contracts": [
+        "Loads headers and 6 sections as RW, binds IAT, then enforces exact per-section VirtualProtect (RX/R/RW).",
+        "Verifies MZ/PE signatures and bounds before writing."
+      ],
+      "invariants": [".text=RX, .rdata=R, .data=RW, .tls=RW, .rsrc=R, .reloc=R"],
+      "tests": ["test_pe_loader"],
+      "restrictions": ["Never modify TESV.exe.unpacked.exe on disk."],
+      "status": "VALIDATED_PENDING_G06_4_VERIFY",
+      "pendencies": ["Verify exact per-section query_protect results in test_pe_loader after G06.4."],
+      "evidence_paths": ["project/runtime/tests/test_pe_loader.c"]
+    },
+    "multi_heap": {
+      "responsibility": "Consolidated O(1) hash-indexed Win32 multi-heap allocator inside memory.c.",
+      "canonical_files": [
+        "project/runtime/src/memory.c",
+        "project/runtime/include/skyrecom/memory.h"
+      ],
+      "inputs": ["HeapCreate / HeapDestroy / HeapAlloc / HeapReAlloc / HeapSize / HeapFree"],
+      "outputs": ["Disjoint tagged heap handles (0x1xxxxxxx) and guest heap blocks"],
+      "dependencies": ["guest_memory"],
+      "contracts": [
+        "Single canonical implementation (duplicate s_heap_tracker removed from win32_imports.c).",
+        "Rejects invalid pointers, double-free, and wrong-heap frees (returns FALSE).",
+        "HeapReAlloc preserves original block on failure and honors HEAP_REALLOC_IN_PLACE_ONLY / HEAP_ZERO_MEMORY."
+      ],
+      "invariants": ["Handle tag SKYRECOM_HANDLE_TAG_HEAP == 0x10000000"],
+      "tests": ["test_memory", "isolated_regressions_astra.py (Test 5)"],
+      "restrictions": ["No duplicate heap trackers anywhere in runtime."],
+      "status": "VALIDATED",
+      "pendencies": [],
+      "evidence_paths": ["project/runtime/tests/test_memory.c"]
+    },
+    "cpu_context": {
+      "responsibility": "Canonical per-thread guest x86 CPU execution context enabling true multicore parallelism with zero global execution lock.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/cpu_context.h",
+        "project/runtime/src/cpu_state.c"
+      ],
+      "inputs": ["Per-thread execution state"],
+      "outputs": ["64-byte aligned SKYRECOM_CPU_CONTEXT per OS thread (g_main_cpu_ctx for thread 0/Unicorn + per-worker contexts)"],
+      "dependencies": [],
+      "contracts": [
+        "Holds isolated GPRs, lazy flags, fs_base/segment bases, cur_func, x87 FPU stack + int64 shadow, MMX, SSE/XMM, mxcsr, backedges, and per-thread trace rings.",
+        "Single-thread fast path returns &g_main_cpu_ctx with zero TLS overhead; multithreaded path binds _Thread_local context per OS thread.",
+        "Eliminates shared mutable global g_eax..g_edi and g_fs_base data races."
+      ],
+      "invariants": ["ICALL_TRACE_SIZE == 128 (512 B)", "RECOMP_ENTER_SIZE == 1024 (4096 B)", "64-byte cache-line alignment"],
+      "tests": ["test_multicore", "test_sync_concurrency", "isolated_regressions_astra.py (Test 2)"],
+      "restrictions": ["Single canonical context layout; never maintain parallel CPU context systems."],
+      "status": "IMPLEMENTING_G05",
+      "pendencies": ["G05: Migrate cpu_state.c, recomp_override/recomp_types.h, runtime modules, and eliminate s_cpu_lock."],
+      "evidence_paths": ["project/audit/runtime/multicore_benchmark.json"]
+    },
+    "guest_threads": {
+      "responsibility": "Real OS-backed Win32 guest thread lifecycle (CreateThread, CREATE_SUSPENDED, ResumeThread, GetExitCodeThread, CloseHandle).",
+      "canonical_files": [
+        "project/runtime/src/sync.c",
+        "project/runtime/include/skyrecom/sync.h"
+      ],
+      "inputs": ["lpStartAddress (guest VA), lpParameter, dwStackSize, dwCreationFlags"],
+      "outputs": ["Tagged thread handles (0x4xxxxxxx), real OS thread executing guest callback in isolated SKYRECOM_CPU_CONTEXT + stack + TEB + TLS"],
+      "dependencies": ["cpu_context", "guest_memory", "tls", "dispatcher", "are"],
+      "contracts": [
+        "Unresolved lpStartAddress triggers ARE diagnostic capture, sets LastError, and returns 0 (never fake handle).",
+        "No global s_cpu_lock serializing worker execution.",
+        "Each thread allocates and frees its own guest stack, TEB, PE static TLS, and SKYRECOM_CPU_CONTEXT."
+      ],
+      "invariants": ["Handle tag SKYRECOM_HANDLE_TAG_THREAD == 0x40000000"],
+      "tests": ["test_sync_concurrency", "test_multicore"],
+      "restrictions": ["Never fake CreateThread handles or silently drop missing callbacks."],
+      "status": "UPGRADING_G05_G06",
+      "pendencies": ["G05: Remove s_cpu_lock; G06.1: Wire unresolved callback to ARE capture; G06.2: Eliminate g_fs_base race."],
+      "evidence_paths": ["project/runtime/tests/test_sync_concurrency.c"]
+    },
+    "tls": {
+      "responsibility": "Native PE static TLS template copying (fs:[0x2C]) and dynamic Win32 TLS slots (0..1087).",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/tls.h",
+        "project/runtime/src/tls.c"
+      ],
+      "inputs": ["PE .tls template (0x01BC2000..0x01BC4600)", "TlsAlloc/TlsFree/TlsGetValue/TlsSetValue"],
+      "outputs": ["Isolated per-thread static TLS block + dynamic TLS slots"],
+      "dependencies": ["guest_memory", "cpu_context"],
+      "contracts": [
+        "skyrecom_create_thread_teb() natively initializes static PE TLS vector and block and binds per-thread cpu->fs_base (NEVER touching another thread's fs_base).",
+        "Monotonic 32-bit guest TIDs (zero pthread_t truncation)."
+      ],
+      "invariants": ["TEB->ThreadLocalStoragePointer != 0", "PE AddressOfIndex == 0"],
+      "tests": ["test_tls", "test_multicore", "isolated_regressions_astra.py (Test 3)"],
+      "restrictions": ["Zero Python-side TLS patching required."],
+      "status": "UPGRADING_G06_2",
+      "pendencies": ["G06.2: Bind fs_base strictly inside thread's own SKYRECOM_CPU_CONTEXT."],
+      "evidence_paths": ["project/runtime/tests/test_tls.c"]
+    },
+    "teb": {
+      "responsibility": "Exact 32-bit x86 Win32 Thread Environment Block (WIN32_TEB32) layout in guest memory.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/tls.h",
+        "project/runtime/src/tls.c"
+      ],
+      "inputs": ["thread_id, stack_base, stack_limit"],
+      "outputs": ["Guest-mapped WIN32_TEB32 with Self, ThreadId, LastErrorValue, ThreadLocalStoragePointer, TlsSlots"],
+      "dependencies": ["guest_memory", "cpu_context"],
+      "contracts": ["Exact x86 offsets: Self@0x18, ThreadId@0x24, ThreadLocalStoragePointer@0x2C, LastError@0x34, TlsSlots@0xE10."],
+      "invariants": ["offsetof(WIN32_TEB32, Self) == 0x18", "offsetof(WIN32_TEB32, ThreadLocalStoragePointer) == 0x2C"],
+      "tests": ["test_tls", "isolated_regressions_astra.py (Test 3)"],
+      "restrictions": ["Never store 64-bit host pointers inside 32-bit TEB/TLS fields."],
+      "status": "VALIDATED",
+      "pendencies": [],
+      "evidence_paths": ["project/runtime/tests/test_tls.c"]
+    },
+    "synchronization": {
+      "responsibility": "Win32 synchronization primitives: 24-byte CRITICAL_SECTION, Event, Mutex, Semaphore, WaitForSingleObject/MultipleObjects.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/sync.h",
+        "project/runtime/src/sync.c"
+      ],
+      "inputs": ["Win32 sync handles (0x3xxxxxxx) and guest WIN32_CRITICAL_SECTION*"],
+      "outputs": ["Blocking OS condvar waits, timeouts, recursive CS/Mutex ownership"],
+      "dependencies": ["tls", "cpu_context"],
+      "contracts": [
+        "WIN32_CRITICAL_SECTION is strictly 24 bytes and uses 32-bit guest TID.",
+        "Blocking waits never hold any global CPU execution lock.",
+        "Handles use disjoint tag 0x3xxxxxxx."
+      ],
+      "invariants": ["sizeof(WIN32_CRITICAL_SECTION) == 24"],
+      "tests": ["test_sync_concurrency", "test_multicore", "isolated_regressions_astra.py (Test 1)"],
+      "restrictions": ["No busy-wait spinning without yield; no global lock held during blocking waits."],
+      "status": "VALIDATED_UPGRADING_G05",
+      "pendencies": ["G05: Remove s_cpu_lock save/restore dance from wait/yield paths once per-thread context is active."],
+      "evidence_paths": ["project/runtime/tests/test_sync_concurrency.c"]
+    },
+    "atomics_memory_order": {
+      "responsibility": "x86 TSO to ARM64 weak memory model mapping for Interlocked APIs, LOCK/XCHG/CMPXCHG/XADD, and C11 data-race freedom.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/sync.h",
+        "project/runtime/src/sync.c",
+        "project/runtime/include/recomp_override/recomp_types.h"
+      ],
+      "inputs": ["Shared guest memory addresses and atomic RMW operations"],
+      "outputs": ["Seq-cst / acq-rel atomic primitives and documented memory-ordering helpers"],
+      "dependencies": ["cpu_context"],
+      "contracts": [
+        "All Interlocked* APIs use __ATOMIC_SEQ_CST (full ARM64 dmb ish / ldaxr+stlxr semantics matching x86 LOCK).",
+        "CRITICAL_SECTION uses __ATOMIC_ACQ_REL / __ATOMIC_ACQUIRE / __ATOMIC_RELEASE.",
+        "Explicit store-release / load-acquire / full-barrier primitives available without blanket barriers on thread-private accesses."
+      ],
+      "invariants": ["Zero non-atomic RMW in Interlocked* bridges", "Compatible with baseline ARMv8.0-A Android API 28 (no mandatory LSE without runtime detect)"],
+      "tests": ["test_sync_concurrency", "test_multicore"],
+      "restrictions": ["Do not emit blanket dmb on every load/store; do not rely on unverified acquire/release for store-load Dekker patterns."],
+      "status": "UPGRADING_G05_5",
+      "pendencies": ["G05.5: Add explicit memory-ordering litmus tests (message passing + store-buffering/Dekker + Interlocked) in test_multicore."],
+      "evidence_paths": ["project/runtime/tests/test_multicore.c"]
+    },
+    "vfs": {
+      "responsibility": "Virtual File System mapping Win32 paths and file handles (0x2xxxxxxx) safely to host/Android storage.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/vfs.h",
+        "project/runtime/src/vfs.c"
+      ],
+      "inputs": ["Win32 file paths and handles"],
+      "outputs": ["Normalized relative paths, tagged file handles (0x2xxxxxxx), seek/read/write/size"],
+      "dependencies": [],
+      "contracts": ["Disjoint handle domain 0x2xxxxxxx; SetFilePointer connected to real file cursor."],
+      "invariants": ["Handle tag SKYRECOM_HANDLE_TAG_VFS == 0x20000000"],
+      "tests": ["test_vfs", "test_win32_imports"],
+      "restrictions": ["No hardcoded host drive paths in production bridges."],
+      "status": "VALIDATED",
+      "pendencies": [],
+      "evidence_paths": ["project/runtime/tests/test_vfs.c"]
+    },
+    "are": {
+      "responsibility": "AOT Recovery Engine: runtime fail-fast diagnostic capture (JSONL) + offline 10-class static analyzer & WaveLifter recovery.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/are.h",
+        "project/runtime/src/are_engine.c",
+        "project/scripts/run_m05_are_batch.py"
+      ],
+      "inputs": ["Unresolved target VAs from dispatcher/CreateThread", "TESV.exe.unpacked.exe", "libTESV.so"],
+      "outputs": ["JSONL trap diagnostics", "Classified targets", "Offline recovered C/O chunks + refreshed dispatch table"],
+      "dependencies": ["dispatcher", "cpu_context", "aot_factory"],
+      "contracts": [
+        "Recovery runs EXCLUSIVELY offline in the development environment (zero dynamic recompiler in APK).",
+        "Distinguishes MISSING_FUNCTION, UNREGISTERED_PRESENT, ALT_ENTRY, SEH_FINALLY_FUNCLET, THUNK, JUMP_TABLE, INTERNAL_BLOCK, WIN32_IMPORT, CALLBACK, CORRUPT_POINTER, DATA_REFERENCE.",
+        "Preserves all 400 batch-recovered CRT functions."
+      ],
+      "invariants": ["Never blindly lifts arbitrary .text interior blocks as standalone functions."],
+      "tests": ["test_are", "run_m05_are_batch.py --crt-closure", "run_m05_are_batch.py --from-trap-log"],
+      "restrictions": ["Offline only; no dynamic JIT/recompiler in runtime."],
+      "status": "UPGRADING_G06_1_G06_6",
+      "pendencies": ["G06.1: Recover 0x00A5B000; G06.6: Differentiate funclets/tail-calls and recover verified missing targets."],
+      "evidence_paths": ["project/audit/are/m05c09_trap_analysis.json"]
+    },
+    "differential_harness": {
+      "responsibility": "True x86 (TESV.exe) vs ARM64 (libTESV.so) differential equivalence verifier with 6 mandatory mutation self-tests.",
+      "canonical_files": [
+        "project/tests/differential_harness.py"
+      ],
+      "inputs": ["TESV.exe.unpacked.exe", "libTESV.so", "Target guest VAs"],
+      "outputs": ["Artifact-hash-bound differential report (m05c_differential_results.json)"],
+      "dependencies": ["aot_factory", "cpu_context"],
+      "contracts": [
+        "Executes BOTH original x86 and recompiled ARM64 from semantically equivalent initial state.",
+        "Compares all 8 GPRs, defined EFLAGS, live stack, scratch heap, TEB, PE static TLS, and written guest memory.",
+        "Never classifies x86-only runs as differential; never converts INCONCLUSIVE to PASS."
+      ],
+      "invariants": ["6/6 mutation self-tests PASS", "PE and libTESV.so SHA-256 recorded in output"],
+      "tests": ["differential_harness.py --self-test"],
+      "restrictions": ["Changes to oracle/normalization require independent audit review."],
+      "status": "VALIDATED_UPDATING_FOR_G05_CTX",
+      "pendencies": ["Update ARM64 register/context symbol binding for g_main_cpu_ctx in G05."],
+      "evidence_paths": ["project/audit/differential/m05c_differential_results.json"]
+    },
+    "regressions": {
+      "responsibility": "Strict host C unit/concurrency/multicore test suites + restored ARM64 Astra regression suite.",
+      "canonical_files": [
+        "project/scripts/build_and_test_runtime.py",
+        "project/tests/isolated_regressions_astra.py",
+        "project/runtime/tests/test_memory.c",
+        "project/runtime/tests/test_tls.c",
+        "project/runtime/tests/test_sync_concurrency.c",
+        "project/runtime/tests/test_multicore.c",
+        "project/runtime/tests/test_vfs.c",
+        "project/runtime/tests/test_dispatcher.c",
+        "project/runtime/tests/test_failfast.c",
+        "project/runtime/tests/test_pe_loader.c",
+        "project/runtime/tests/test_win32_imports.c",
+        "project/runtime/tests/test_are.c",
+        "project/runtime/tests/test_winmain_gate.c"
+      ],
+      "inputs": ["Runtime C sources", "libTESV.so"],
+      "outputs": ["Strict PASS/FAIL exit codes and test reports"],
+      "dependencies": ["differential_harness", "aot_factory"],
+      "contracts": [
+        "Zero silent PASS on compile or runtime errors.",
+        "Astra Tests 1-6 preserve original strict assertions (24B CS, trace bounds, native PE static TLS + sub_00FC5020, differential CRT callbacks, multi-heap + invalid free, real UTF-16 conversion + insufficient buffer)."
+      ],
+      "invariants": ["Non-zero exit code on any failure"],
+      "tests": ["build_and_test_runtime.py", "isolated_regressions_astra.py"],
+      "restrictions": ["Never weaken assertions to obtain PASS."],
+      "status": "VALIDATED_EXPANDING_G05_G06",
+      "pendencies": ["Add test_multicore.c + G06 regressions (PE sub-region perms, g_fs_base race, WinMain stdcall gate, 0x00A5B000)."],
+      "evidence_paths": ["project/reports/M04-D-RUNTIME-FOUNDATION.md"]
+    },
+    "winmain_gate": {
+      "responsibility": "Explicit default-locked boundary gate at sub_0069D1D0 (WinMain) preserving intact body for future Mission 06.",
+      "canonical_files": [
+        "project/runtime/include/skyrecom/winmain_interceptor.h",
+        "project/runtime/src/winmain_interceptor.c",
+        "project/recomp/generated/campaign/recomp_1976.c",
+        "project/scripts/analyze_winmain_static_deps.py"
+      ],
+      "inputs": ["Guest entry to 0x0069D1D0"],
+      "outputs": ["Explicit boundary halt by default; static-only dependency map (winmain_static_deps.json)"],
+      "dependencies": ["guest_memory", "cpu_context"],
+      "contracts": [
+        "Default mode SKYRECOM_WINMAIN_GATE_LOCKED_HALT halts unequivocally without executing WinMain body.",
+        "Optional controlled-return mode preserves exact Win32 __stdcall ABI (esp += 20, eax = 0) and marks blocked_by_gate=1, execution_success=0.",
+        "Static analyzer follows both call rel32 and interprocedural jmp rel32."
+      ],
+      "invariants": ["WinMain body never executed during foundation/Guardian missions"],
+      "tests": ["test_winmain_gate", "analyze_winmain_static_deps.py"],
+      "restrictions": ["NEVER execute WinMain body until explicit Mission 06 authorization."],
+      "status": "UPGRADING_G06_5_G06_6",
+      "pendencies": ["G06.5: Default LOCKED_HALT + fix stdcall esp+=20 in LOCKED_RETURN; G06.6: Add jmp rel32 to static analyzer."],
+      "evidence_paths": ["project/audit/runtime/winmain_static_deps.json", "project/reports/M05-C11-WINMAIN-STATIC-DEPS.md"]
+    },
+    "guardian": {
+      "responsibility": "Deterministic, AI-independent automated integrity protector with 4 economic modes (QUICK, COMPONENT, CHECKPOINT, AUDIT), anti-false-PASS validation, and Multicore Gate.",
+      "canonical_files": [
+        "project/scripts/guardian.py",
+        "project/tests/test_guardian_negative.py"
+      ],
+      "inputs": ["architecture_index.json", "manifests", "libTESV.so", "TESV.exe.unpacked.exe", "runtime & test suites"],
+      "outputs": ["Artifact-bound Guardian verdict reports (project/audit/guardian/)", "Promotion gate allow/block exit code"],
+      "dependencies": ["aot_factory", "dispatcher", "win32_runtime", "differential_harness", "regressions", "are"],
+      "contracts": [
+        "Deterministic, zero AI dependency, zero production gameplay overhead.",
+        "Rejects stale/mismatched binary hashes, unilateral differential claims, INCONCLUSIVE->PASS inflation, incomplete dispatchers, missing/fake callbacks, global CPU serialization mislabeled as multicore, untracked overrides, and weakened tests.",
+        "Explicitly flags any edits to Guardian itself, harnesses, oracles, or acceptance rules."
+      ],
+      "invariants": ["Non-zero exit code on ANY failed gate; blocks invalid checkpoint promotion."],
+      "tests": ["project/tests/test_guardian_negative.py"],
+      "restrictions": ["Must inspect existing infrastructure without creating duplicate engines; cannot self-certify as independent auditor."],
+      "status": "IMPLEMENTING_G03_G04_G07_G09",
+      "pendencies": ["Implement guardian.py (G03/G04/G07) and 18+ negative mutation tests (G09)."],
+      "evidence_paths": ["project/audit/guardian/guardian_last_report.json"]
+    },
+    "future_rendering": {
+      "responsibility": "Future D3D9/D3DX9 rendering translation for Android Mali G52/G615 & Vulkan GPUs via external DXVK Sarek / MALVYR 9 / MALVYR Texture Engine.",
+      "canonical_files": [],
+      "inputs": ["D3D9 / D3DX9_42 IAT calls (19 PE imports, EXTERNAL_DEPENDENCY_FUTURE)"],
+      "outputs": ["Deferred to Mission 06+"],
+      "dependencies": ["win32_runtime", "winmain_gate"],
+      "contracts": ["Strictly untouched during M05-C and Mission GUARDIAN."],
+      "invariants": ["Zero edits to DXVK Sarek, MALVYR 9, or MALVYR Texture Engine"],
+      "tests": [],
+      "restrictions": ["DO_NOT_TOUCH_OR_INTEGRATE_YET"],
+      "status": "DEFERRED_MISSION_06_PLUS",
+      "pendencies": ["Future integration after independent certification."],
+      "evidence_paths": ["project/audit/runtime/iat_266_imports_catalog.json"]
+    },
+    "future_audio_video": {
+      "responsibility": "Future audio (X3DAudio, DSound, WinMM), video (Bink), input (DInput8, XInput), and Steam API bridges.",
+      "canonical_files": [],
+      "inputs": ["Audio/Video/Input/Steam IAT calls (EXTERNAL_DEPENDENCY_FUTURE)"],
+      "outputs": ["Deferred to Mission 06+"],
+      "dependencies": ["win32_runtime"],
+      "contracts": ["Remain honestly classified as EXTERNAL_DEPENDENCY_FUTURE (never faked with silent stubs)."],
+      "invariants": ["Honest classification in iat_266_imports_catalog.json"],
+      "tests": [],
+      "restrictions": ["NO_FAKE_STUBS"],
+      "status": "DEFERRED_MISSION_06_PLUS",
+      "pendencies": ["Future integration in Mission 06+."],
+      "evidence_paths": ["project/audit/runtime/iat_266_imports_catalog.json"]
+    }
+  }
+}

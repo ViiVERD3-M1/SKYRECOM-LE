@@ -1,0 +1,95 @@
+# =============================================================================
+# SKYRECOM LE — Clean Open-Source Repository .gitignore
+# Strictly excludes all copyrighted game assets, TESV.exe-derived AOT outputs,
+# compiled binaries, APKs, keystores, caches, snapshots, and personal logs.
+# =============================================================================
+
+# Original game installation & local runtime data (NEVER commit)
+/The Elder Scrolls V Skyrim - Legendary Edition/
+/Data/
+/SKYRECOM/
+*.bsa
+*.esm
+*.esp
+*.esl
+*.ess
+*.skse
+*.bik
+*.pex
+*.dds
+*.nif
+*.hkx
+*.fuz
+*.xwm
+*.tri
+*.egt
+
+# TESV.exe-derived AOT recompilation, Ghidra DB, census & generated dispatch tables
+/project/recomp/
+/project/analysis/
+/project/discovery/
+/project/audit/
+/project/reports/
+/project/runtime/src/dispatch_table_gen.c
+
+# Local snapshots, user lab data, and external vendored toolchains / third-party trees
+/snapshots/
+/project/snapshots/
+/project/lab_userdata/
+/project/third_party/
+/third_party/
+/tools/
+/environment/
+
+# Retired legacy SKSE native-clone experiment (superseded by clean-room PE32 VM + ARM64 JIT)
+/project/skse/
+
+# Build artifacts, compiled binaries, APKs, and Android intermediate outputs
+/project/android/build/
+/project/android/sdl3_probe/
+/project/runtime/bin/
+/project/runtime/obj_arm64/
+*.o
+*.obj
+*.so
+*.a
+*.lib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.apk
+*.aab
+*.dex
+*.class
+*.ap_
+*.jar
+*.zip
+*.tar
+*.gz
+*.7z
+*.rar
+*.bin
+
+# Keystores, secrets, logs, and runtime dumps
+*.keystore
+*.jks
+*.pem
+*.key
+*.log
+*.jsonl
+/oom_snapshot.json
+
+# Python / OS / IDE junk
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.tmp
