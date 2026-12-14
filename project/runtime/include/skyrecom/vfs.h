@@ -130,6 +130,9 @@ DWORD skyrecom_profile_read_native(const char* section, const char* key, const c
 BOOL skyrecom_profile_write_native(const char* section, const char* key, const char* value, const char* native_path);
 DWORD  skyrecom_get_private_profile_string_a(const char* lpAppName, const char* lpKeyName, const char* lpDefault,
                                              char* lpReturnedString, DWORD nSize, const char* lpFileName);
+DWORD  skyrecom_get_private_profile_section_a(const char* lpAppName, char* lpReturnedString,
+                                              DWORD nSize, const char* lpFileName);
+DWORD  skyrecom_get_private_profile_section_names_a(char* lpszReturnBuffer, DWORD nSize, const char* lpFileName);
 UINT   skyrecom_get_private_profile_int_a(const char* lpAppName, const char* lpKeyName, INT nDefault, const char* lpFileName);
 BOOL   skyrecom_write_private_profile_string_a(const char* lpAppName, const char* lpKeyName,
                                                const char* lpString, const char* lpFileName);

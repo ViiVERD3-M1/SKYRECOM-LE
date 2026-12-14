@@ -167,7 +167,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private LinearLayout mainMenuLayer;
     private FrameLayout modalBackdrop;
     private LinearLayout modalBox;
-    private FrameLayout modalHeaderWrap;
+    private LinearLayout modalHeaderWrap;
     private LinearLayout modalHeaderLeftBox;
     private TextView modalTitleTv;
     private LinearLayout modalMetaBox;
@@ -681,32 +681,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalBox = new LinearLayout(this);
         modalBox.setOrientation(LinearLayout.VERTICAL);
 
-        /* Modal Header */
-        modalHeaderWrap = new FrameLayout(this);
+        /* Modal Header (3-zone horizontal LinearLayout: impossible for left/right badges to overlap title!) */
+        modalHeaderWrap = new LinearLayout(this);
+        modalHeaderWrap.setOrientation(LinearLayout.HORIZONTAL);
+        modalHeaderWrap.setGravity(Gravity.CENTER_VERTICAL);
         modalHeaderWrap.setPadding(dp(14), dp(7), dp(14), dp(7));
 
         modalHeaderLeftBox = new LinearLayout(this);
         modalHeaderLeftBox.setOrientation(LinearLayout.HORIZONTAL);
-        modalHeaderLeftBox.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout.LayoutParams hlpLeft = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
+        modalHeaderLeftBox.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hlpLeft = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         modalHeaderWrap.addView(modalHeaderLeftBox, hlpLeft);
 
         modalTitleTv = new TextView(this);
         boolean narrowWidth = physicalW < dp(720);
         modalTitleTv.setTextSize(narrowWidth ? 13.5f : 15.5f);
         modalTitleTv.setSingleLine(true);
+        modalTitleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        modalTitleTv.setGravity(Gravity.CENTER);
         modalTitleTv.setTypeface(Typeface.SERIF, Typeface.BOLD);
         modalTitleTv.setLetterSpacing(narrowWidth ? 0.06f : 0.11f);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = dp(8);
+        tlp.rightMargin = dp(8);
         modalHeaderWrap.addView(modalTitleTv, tlp);
 
         modalMetaBox = new LinearLayout(this);
         modalMetaBox.setOrientation(LinearLayout.HORIZONTAL);
-        modalMetaBox.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
+        modalMetaBox.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         modalHeaderWrap.addView(modalMetaBox, mlp);
         modalBox.addView(modalHeaderWrap, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1958,18 +1964,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         TextView metaTv = new TextView(this);
         metaTv.setText("Mods: " + activeMods + "/" + cachedMods.size() + "  |  Plugins: " + activePl + "/" + cachedPlugins.size());
         metaTv.setTextColor(theme.muted);
-        metaTv.setTextSize(12f);
-        modalMetaBox.addView(metaTv);
+        metaTv.setTextSize(11.5f);
+        metaTv.setSingleLine(true);
+        metaTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        modalHeaderLeftBox.addView(metaTv);
 
         if ("mods".equals(activeModsTab)) {
             boolean skseAvailable = hasSkse173Installed(gameRoot);
             TextView skseBadge = skseAvailable
                 ? makeStatusBadge("✓ " + tr("SKSE ENCONTRADO"), 0x3316A34A, 0xFF22C55E, 0xFF4ADE80)
                 : makeStatusBadge("✕ " + tr("SKSE NÃO ENCONTRADO"), 0x33DC2626, 0xFFEF4444, 0xFFFCA5A5);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            slp.leftMargin = dp(10);
-            modalMetaBox.addView(skseBadge, slp);
+            modalMetaBox.addView(skseBadge);
 
             Button modMultiBtn = theme.makeActionButton(
                 this, modsMultiSelect ? "✓ Multiseleção Ativa" : "Multiseleção", modsMultiSelect, false);
@@ -5568,7 +5573,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v0.6b r4";
+        return "v0.6b r5";
     }
 
     private boolean isTouchMapEnabled() {

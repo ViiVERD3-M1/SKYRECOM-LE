@@ -15,18 +15,22 @@
 #include <pthread.h>
 #endif
 
-/* Exported 398-byte page bitmap + 99.3 KiB 16-byte-granularity entry bitmap checked inline in RECOMP_ENTER(va) */
+/* Exported 398-byte page bitmap + 398-byte writable bitmap + 99.3 KiB entry bitmap */
 uint8_t g_skyrecom_text_page_bm[SKYRECOM_TEXT_BM_BYTES];
+uint8_t g_skyrecom_text_writable_bm[SKYRECOM_TEXT_BM_BYTES];
 uint8_t g_skyrecom_text_entry_bm[SKYRECOM_TEXT_ENTRY_BYTES];
 
-/* Per-page lazy pristine snapshot & state */
+/* Per-page lazy pristine snapshot, state, and 128-bit last-scanned content hash */
 #define PAGE_STATE_CLEAN    0u
 #define PAGE_STATE_WRITABLE 1u
 #define PAGE_STATE_PATCHED  2u
 
 static uint8_t* s_page_snapshots[SKYRECOM_TEXT_PAGES];
 static uint8_t  s_page_state[SKYRECOM_TEXT_PAGES];
+static uint64_t s_page_seen_h0[SKYRECOM_TEXT_PAGES];
+static uint64_t s_page_seen_h1[SKYRECOM_TEXT_PAGES];
 static uint32_t s_snap_count = 0u;
+static uint32_t s_invalidation_count = 0u;
 
 /* Exact per-function patched bitset (up to 131,072 functions = 16 KiB) */
 #define MAX_TRACKED_FNS 131072u
@@ -71,6 +75,34 @@ static inline void bm_clear_page(uint32_t pg) {
     if (pg < SKYRECOM_TEXT_PAGES) {
         __atomic_fetch_and(&g_skyrecom_text_page_bm[pg >> 3], (uint8_t)~(1u << (pg & 7u)), __ATOMIC_RELEASE);
     }
+}
+
+static inline void bm_set_writable(uint32_t pg) {
+    if (pg < SKYRECOM_TEXT_PAGES) {
+        __atomic_fetch_or(&g_skyrecom_text_writable_bm[pg >> 3], (uint8_t)(1u << (pg & 7u)), __ATOMIC_RELEASE);
+    }
+}
+
+static inline void bm_clear_writable(uint32_t pg) {
+    if (pg < SKYRECOM_TEXT_PAGES) {
+        __atomic_fetch_and(&g_skyrecom_text_writable_bm[pg >> 3], (uint8_t)~(1u << (pg & 7u)), __ATOMIC_RELEASE);
+    }
+}
+
+static inline void hash_page_4k(const uint8_t* page, uint64_t* out_h0, uint64_t* out_h1) {
+    uint64_t h0 = 0xCBF29CE484222325ull;
+    uint64_t h1 = 0x9E3779B97F4A7C15ull;
+    for (uint32_t i = 0u; i < 4096u; i += 16u) {
+        uint64_t v0, v1;
+        memcpy(&v0, page + i,      8u);
+        memcpy(&v1, page + i + 8u, 8u);
+        h0 = (h0 ^ v0) * 0x100000001B3ull;
+        h1 = (h1 ^ v1) * 0xBF58476D1CE4E5B9ull;
+        h0 ^= (h1 >> 27);
+        h1 ^= (h0 >> 31);
+    }
+    *out_h0 = h0;
+    *out_h1 = h1;
 }
 
 #ifndef PAGE_EXECUTE_WRITECOPY
@@ -144,23 +176,32 @@ static void mark_fn_patched_locked(uint32_t fn_idx, uint32_t entry_va, uint32_t 
 }
 
 /* Diff a snapshotted 4 KiB page against live guest RAM and mark every modified function.
- * Returns number of modified bytes found. */
+ * Uses a 128-bit content hash of the last-scanned state so sloppy-RWX pages that have NOT
+ * changed since the previous scan return 0 immediately (preventing repeated ARM64 JIT flushes!).
+ * Returns 1 if the page contents changed since the last scan (requiring VM/JIT cache invalidation),
+ * or 0 if unchanged. */
 static uint32_t scan_page_locked(uint32_t pg) {
     if (pg >= SKYRECOM_TEXT_PAGES || !s_page_snapshots[pg]) return 0u;
     uint32_t page_va = SKYRECOM_TEXT_BASE_VA + (pg << 12);
     const uint8_t* live = (const uint8_t*)guest_to_host_checked(page_va, 0x1000u, 0);
     if (!live) return 0u;
-    const uint8_t* orig = s_page_snapshots[pg];
 
-    if (memcmp(live, orig, 0x1000u) == 0) {
+    uint64_t cur_h0 = 0u, cur_h1 = 0u;
+    hash_page_4k(live, &cur_h0, &cur_h1);
+    if (cur_h0 == s_page_seen_h0[pg] && cur_h1 == s_page_seen_h1[pg]) {
         return 0u;
     }
+    s_page_seen_h0[pg] = cur_h0;
+    s_page_seen_h1[pg] = cur_h1;
 
-    uint32_t mod_bytes = 0u;
-    int32_t  last_idx  = -2;
+    const uint8_t* orig = s_page_snapshots[pg];
+    if (memcmp(live, orig, 0x1000u) == 0) {
+        return 1u; /* Reverted to pristine bytes -> still invalidate VM/JIT once */
+    }
+
+    int32_t last_idx = -2;
     for (uint32_t off = 0u; off < 0x1000u; ++off) {
         if (live[off] != orig[off]) {
-            mod_bytes++;
             uint32_t pva = page_va + off;
             uint32_t entry_va = 0u;
             int32_t idx = find_enclosing_fn(pva, &entry_va);
@@ -170,7 +211,12 @@ static uint32_t scan_page_locked(uint32_t pg) {
             }
         }
     }
-    return mod_bytes;
+    return 1u;
+}
+
+static inline void invalidate_vm_cache_counted(void) {
+    __atomic_fetch_add(&s_invalidation_count, 1u, __ATOMIC_RELAXED);
+    skyrecom_x86_vm_invalidate_cache();
 }
 
 /* Called by skyrecom_virtual_protect() BEFORE (phase=0) and AFTER (phase=1) mprotect */
@@ -205,12 +251,14 @@ static void on_virtual_protect(uint32_t start_va, uint32_t size, DWORD old_prot,
                     if (copy) {
                         memcpy(copy, live, 0x1000u);
                         s_page_snapshots[pg] = copy;
+                        hash_page_4k(copy, &s_page_seen_h0[pg], &s_page_seen_h1[pg]);
                         s_snap_count++;
                     }
                 }
             }
             s_page_state[pg] = PAGE_STATE_WRITABLE;
             bm_set_page(pg);
+            bm_set_writable(pg);
             /* Mark all 32 entry-bitmap bytes covering this 4 KiB page while writable (handles sloppy RWX plugins) */
             if (pg * 32u + 32u <= SKYRECOM_TEXT_ENTRY_BYTES) {
                 memset(&g_skyrecom_text_entry_bm[pg * 32u], 0xFF, 32u);
@@ -223,7 +271,7 @@ static void on_virtual_protect(uint32_t start_va, uint32_t size, DWORD old_prot,
         int any_mod = 0;
         tp_lock();
         for (uint32_t pg = pg_s; pg <= pg_e && pg < SKYRECOM_TEXT_PAGES; ++pg) {
-            uint32_t mods = scan_page_locked(pg);
+            uint32_t changed = scan_page_locked(pg);
             /* Rebuild exact 32-byte slice of g_skyrecom_text_entry_bm for this 4 KiB page so
              * unpatched sibling functions on the SAME page pay 0% VM overhead! */
             if (pg * 32u + 32u <= SKYRECOM_TEXT_ENTRY_BYTES) {
@@ -252,34 +300,41 @@ static void on_virtual_protect(uint32_t start_va, uint32_t size, DWORD old_prot,
                     }
                 }
             }
-            if (mods > 0u || has_patched_entry) {
+            bm_clear_writable(pg);
+            if (changed > 0u || has_patched_entry) {
                 s_page_state[pg] = PAGE_STATE_PATCHED;
                 bm_set_page(pg);
-                if (mods > 0u) any_mod = 1;
+                if (changed > 0u) any_mod = 1;
             } else if (s_page_state[pg] == PAGE_STATE_WRITABLE) {
                 s_page_state[pg] = PAGE_STATE_CLEAN;
                 bm_clear_page(pg);
             }
         }
         tp_unlock();
-        if (any_mod) skyrecom_x86_vm_invalidate_cache();
+        if (any_mod) invalidate_vm_cache_counted();
     }
+}
+
+void skyrecom_text_patch_rescan_page(uint32_t va) {
+    if (va < SKYRECOM_TEXT_BASE_VA || va >= SKYRECOM_TEXT_END_VA) return;
+    uint32_t pg = (va - SKYRECOM_TEXT_BASE_VA) >> 12;
+    if (__builtin_expect(__atomic_load_n(&s_page_state[pg], __ATOMIC_ACQUIRE) != PAGE_STATE_WRITABLE, 1)) {
+        return;
+    }
+    int changed = 0;
+    tp_lock();
+    if (s_page_state[pg] == PAGE_STATE_WRITABLE) {
+        if (scan_page_locked(pg) > 0u) changed = 1;
+    }
+    tp_unlock();
+    if (changed) invalidate_vm_cache_counted();
 }
 
 int skyrecom_text_patch_is_fn_patched(uint32_t fn_va) {
     if (fn_va < SKYRECOM_TEXT_BASE_VA || fn_va >= SKYRECOM_TEXT_END_VA) return 0;
 
-    /* If ANY page is still left writable (plugin forgot to restore RX), scan lazily! */
-    uint32_t pg = (fn_va - SKYRECOM_TEXT_BASE_VA) >> 12;
-    if (__builtin_expect(__atomic_load_n(&s_page_state[pg], __ATOMIC_ACQUIRE) == PAGE_STATE_WRITABLE, 0)) {
-        tp_lock();
-        if (s_page_state[pg] == PAGE_STATE_WRITABLE) {
-            if (scan_page_locked(pg) > 0u) {
-                skyrecom_x86_vm_invalidate_cache();
-            }
-        }
-        tp_unlock();
-    }
+    /* If this page is still left writable (plugin forgot to restore RX), scan lazily! */
+    skyrecom_text_patch_ensure_fresh(fn_va);
 
     int32_t idx = find_exact_fn_idx(fn_va);
     if (idx < 0 || (uint32_t)idx >= MAX_TRACKED_FNS) {
@@ -308,7 +363,7 @@ void skyrecom_text_patch_rescan_all_dirty(void) {
         }
     }
     tp_unlock();
-    if (any_mod) skyrecom_x86_vm_invalidate_cache();
+    if (any_mod) invalidate_vm_cache_counted();
 }
 
 void skyrecom_text_patch_set_test_functions(const uint32_t* sorted_fn_vas, uint32_t count) {
@@ -321,14 +376,18 @@ void skyrecom_text_patch_set_test_functions(const uint32_t* sorted_fn_vas, uint3
 int skyrecom_text_patch_init(void) {
     tp_lock();
     memset(g_skyrecom_text_page_bm, 0, sizeof(g_skyrecom_text_page_bm));
+    memset(g_skyrecom_text_writable_bm, 0, sizeof(g_skyrecom_text_writable_bm));
     memset(g_skyrecom_text_entry_bm, 0, sizeof(g_skyrecom_text_entry_bm));
     memset(s_page_snapshots, 0, sizeof(s_page_snapshots));
     memset(s_page_state, 0, sizeof(s_page_state));
+    memset(s_page_seen_h0, 0, sizeof(s_page_seen_h0));
+    memset(s_page_seen_h1, 0, sizeof(s_page_seen_h1));
     memset(s_fn_patched_bits, 0, sizeof(s_fn_patched_bits));
-    s_snap_count       = 0u;
-    s_patched_fn_count = 0u;
-    s_test_fn_vas      = NULL;
-    s_test_fn_count    = 0u;
+    s_snap_count         = 0u;
+    s_invalidation_count = 0u;
+    s_patched_fn_count   = 0u;
+    s_test_fn_vas        = NULL;
+    s_test_fn_count      = 0u;
     tp_unlock();
 
     skyrecom_memory_set_vprotect_hook(on_virtual_protect);
@@ -347,15 +406,22 @@ void skyrecom_text_patch_cleanup(void) {
         }
     }
     memset(g_skyrecom_text_page_bm, 0, sizeof(g_skyrecom_text_page_bm));
+    memset(g_skyrecom_text_writable_bm, 0, sizeof(g_skyrecom_text_writable_bm));
     memset(g_skyrecom_text_entry_bm, 0, sizeof(g_skyrecom_text_entry_bm));
     memset(s_page_state, 0, sizeof(s_page_state));
+    memset(s_page_seen_h0, 0, sizeof(s_page_seen_h0));
+    memset(s_page_seen_h1, 0, sizeof(s_page_seen_h1));
     memset(s_fn_patched_bits, 0, sizeof(s_fn_patched_bits));
-    s_snap_count       = 0u;
-    s_patched_fn_count = 0u;
-    s_test_fn_vas      = NULL;
-    s_test_fn_count    = 0u;
+    s_snap_count         = 0u;
+    s_invalidation_count = 0u;
+    s_patched_fn_count   = 0u;
+    s_test_fn_vas        = NULL;
+    s_test_fn_count      = 0u;
     tp_unlock();
 }
 
 uint32_t skyrecom_text_patch_get_patched_fn_count(void) { return s_patched_fn_count; }
 uint32_t skyrecom_text_patch_get_snapshotted_page_count(void) { return s_snap_count; }
+uint32_t skyrecom_text_patch_get_invalidation_count(void) {
+    return __atomic_load_n(&s_invalidation_count, __ATOMIC_RELAXED);
+}

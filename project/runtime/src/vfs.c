@@ -2957,34 +2957,216 @@ static char* trim_ws(char* s) {
 static DWORD skyrecom_profile_read_native_internal(const char* lpAppName, const char* lpKeyName, const char* lpDefault,
                                                    char* lpReturnedString, DWORD nSize, const char* path, int throttle_stat);
 
-DWORD skyrecom_get_private_profile_string_a(const char* lpAppName, const char* lpKeyName, const char* lpDefault,
-                                            char* lpReturnedString, DWORD nSize, const char* lpFileName) {
-    char resolved[512];
-    const char* path = NULL;
-    if (lpFileName && *lpFileName) {
-        int hit = 0;
-        vfs_lock();
-        for (int i = 0; i < MAX_INI_PATH_CACHE; ++i) {
-            if (s_ini_path_cache[i].used && strcmp(s_ini_path_cache[i].key, lpFileName) == 0) {
-                snprintf(resolved, sizeof(resolved), "%s", s_ini_path_cache[i].resolved);
-                hit = 1;
-                break;
-            }
-        }
-        vfs_unlock();
-        if (hit) {
-            path = resolved[0] ? resolved : NULL;
-        } else if (skyrecom_vfs_resolve_path(lpFileName, resolved, sizeof(resolved)) == 0) {
-            vfs_lock();
-            ini_path_cache_t* slot = &s_ini_path_cache[s_ini_path_cache_next];
-            s_ini_path_cache_next = (s_ini_path_cache_next + 1) % MAX_INI_PATH_CACHE;
-            slot->used = 1;
-            snprintf(slot->key, sizeof(slot->key), "%s", lpFileName);
-            snprintf(slot->resolved, sizeof(slot->resolved), "%s", resolved);
-            vfs_unlock();
-            path = resolved;
+static int vfs_resolve_ini_path(const char* lpFileName, char* out_resolved, size_t out_cap) {
+    if (!lpFileName || !*lpFileName || !out_resolved || out_cap == 0u) return 0;
+    int hit = 0;
+    vfs_lock();
+    for (int i = 0; i < MAX_INI_PATH_CACHE; ++i) {
+        if (s_ini_path_cache[i].used && strcmp(s_ini_path_cache[i].key, lpFileName) == 0) {
+            snprintf(out_resolved, out_cap, "%s", s_ini_path_cache[i].resolved);
+            hit = 1;
+            break;
         }
     }
+    vfs_unlock();
+    if (hit) return out_resolved[0] != '\0';
+    if (skyrecom_vfs_resolve_path(lpFileName, out_resolved, out_cap) == 0) {
+        vfs_lock();
+        ini_path_cache_t* slot = &s_ini_path_cache[s_ini_path_cache_next];
+        s_ini_path_cache_next = (s_ini_path_cache_next + 1) % MAX_INI_PATH_CACHE;
+        slot->used = 1;
+        snprintf(slot->key, sizeof(slot->key), "%s", lpFileName);
+        snprintf(slot->resolved, sizeof(slot->resolved), "%s", out_resolved);
+        vfs_unlock();
+        return 1;
+    }
+    return 0;
+}
+
+static char* strip_utf8_bom(char* s) {
+    if ((unsigned char)s[0] == 0xEFu && (unsigned char)s[1] == 0xBBu && (unsigned char)s[2] == 0xBFu) {
+        return s + 3;
+    }
+    return s;
+}
+
+/* Append one NUL-terminated item into a Win32 double-NUL-terminated PrivateProfile buffer.
+ * Matches Windows kernel32 exact truncation rule: returns 1 if truncated (buffer finalized
+ * with double-NUL and *io_pos set to nSize - 2), 0 if appended normally. */
+static int ini_multisz_append(char* buf, DWORD nSize, DWORD* io_pos, const char* item) {
+    DWORD limit = nSize - 2u;
+    DWORD pos = *io_pos;
+    size_t len = strlen(item);
+    if ((uint64_t)pos + (uint64_t)len + 1ull <= (uint64_t)limit) {
+        if (len > 0u) memcpy(buf + pos, item, len);
+        buf[pos + (DWORD)len] = '\0';
+        *io_pos = pos + (DWORD)len + 1u;
+        return 0;
+    }
+    DWORD avail = (pos < limit) ? (limit - pos) : 0u;
+    if (avail > 0u) memcpy(buf + pos, item, avail);
+    buf[limit] = '\0';
+    buf[limit + 1u] = '\0';
+    *io_pos = limit;
+    return 1;
+}
+
+DWORD skyrecom_get_private_profile_section_names_a(char* lpszReturnBuffer, DWORD nSize, const char* lpFileName) {
+    if (!lpszReturnBuffer || nSize == 0u) return 0u;
+    if (nSize == 1u) {
+        lpszReturnBuffer[0] = '\0';
+        return 0u;
+    }
+    lpszReturnBuffer[0] = '\0';
+    lpszReturnBuffer[1] = '\0';
+
+    char resolved[512];
+    if (!vfs_resolve_ini_path(lpFileName, resolved, sizeof(resolved))) return 0u;
+    FILE* fp = fopen(resolved, "rb");
+    if (!fp) return 0u;
+
+    DWORD pos = 0u;
+    int first_line = 1;
+    char line[1024];
+    while (fgets(line, sizeof(line), fp)) {
+        char* p = first_line ? strip_utf8_bom(line) : line;
+        first_line = 0;
+        char* s = trim_ws(p);
+        if (*s != '[') continue;
+        char* end = strchr(s + 1, ']');
+        if (!end) continue;
+        *end = '\0';
+        char* sec = trim_ws(s + 1);
+        if (*sec == '\0') continue;
+        if (ini_multisz_append(lpszReturnBuffer, nSize, &pos, sec)) {
+            fclose(fp);
+            return pos;
+        }
+    }
+    fclose(fp);
+    lpszReturnBuffer[pos] = '\0';
+    return pos;
+}
+
+DWORD skyrecom_get_private_profile_section_a(const char* lpAppName, char* lpReturnedString,
+                                             DWORD nSize, const char* lpFileName) {
+    if (!lpReturnedString || nSize == 0u) return 0u;
+    if (nSize == 1u) {
+        lpReturnedString[0] = '\0';
+        return 0u;
+    }
+    lpReturnedString[0] = '\0';
+    lpReturnedString[1] = '\0';
+    if (!lpAppName) return 0u;
+
+    char resolved[512];
+    if (!vfs_resolve_ini_path(lpFileName, resolved, sizeof(resolved))) return 0u;
+    FILE* fp = fopen(resolved, "rb");
+    if (!fp) return 0u;
+
+    DWORD pos = 0u;
+    int in_sec = 0;
+    int first_line = 1;
+    char line[1024];
+    while (fgets(line, sizeof(line), fp)) {
+        char* p = first_line ? strip_utf8_bom(line) : line;
+        first_line = 0;
+        char* s = trim_ws(p);
+        if (*s == '\0' || *s == ';' || *s == '#') continue;
+        if (*s == '[') {
+            char* end = strchr(s + 1, ']');
+            if (end) {
+                *end = '\0';
+                int match = (ascii_strcasecmp_local(trim_ws(s + 1), lpAppName) == 0);
+                if (in_sec && !match) break; /* Win32 reads first matching section */
+                in_sec = match;
+            }
+            continue;
+        }
+        if (!in_sec) continue;
+
+        char formatted[1024];
+        const char* item = s;
+        char* eq = strchr(s, '=');
+        if (eq) {
+            *eq = '\0';
+            char* k = trim_ws(s);
+            char* v = trim_ws(eq + 1);
+            snprintf(formatted, sizeof(formatted), "%s=%s", k, v);
+            item = formatted;
+        }
+        if (ini_multisz_append(lpReturnedString, nSize, &pos, item)) {
+            fclose(fp);
+            return pos;
+        }
+    }
+    fclose(fp);
+    lpReturnedString[pos] = '\0';
+    return pos;
+}
+
+static DWORD skyrecom_get_private_profile_section_keys_a(const char* lpAppName, char* lpReturnedString,
+                                                         DWORD nSize, const char* lpFileName) {
+    if (!lpReturnedString || nSize == 0u) return 0u;
+    if (nSize == 1u) {
+        lpReturnedString[0] = '\0';
+        return 0u;
+    }
+    lpReturnedString[0] = '\0';
+    lpReturnedString[1] = '\0';
+    if (!lpAppName) return 0u;
+
+    char resolved[512];
+    if (!vfs_resolve_ini_path(lpFileName, resolved, sizeof(resolved))) return 0u;
+    FILE* fp = fopen(resolved, "rb");
+    if (!fp) return 0u;
+
+    DWORD pos = 0u;
+    int in_sec = 0;
+    int first_line = 1;
+    char line[1024];
+    while (fgets(line, sizeof(line), fp)) {
+        char* p = first_line ? strip_utf8_bom(line) : line;
+        first_line = 0;
+        char* s = trim_ws(p);
+        if (*s == '\0' || *s == ';' || *s == '#') continue;
+        if (*s == '[') {
+            char* end = strchr(s + 1, ']');
+            if (end) {
+                *end = '\0';
+                int match = (ascii_strcasecmp_local(trim_ws(s + 1), lpAppName) == 0);
+                if (in_sec && !match) break;
+                in_sec = match;
+            }
+            continue;
+        }
+        if (!in_sec) continue;
+        char* eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char* k = trim_ws(s);
+        if (*k == '\0') continue;
+        if (ini_multisz_append(lpReturnedString, nSize, &pos, k)) {
+            fclose(fp);
+            return pos;
+        }
+    }
+    fclose(fp);
+    lpReturnedString[pos] = '\0';
+    return pos;
+}
+
+DWORD skyrecom_get_private_profile_string_a(const char* lpAppName, const char* lpKeyName, const char* lpDefault,
+                                            char* lpReturnedString, DWORD nSize, const char* lpFileName) {
+    /* Win32 special enumeration forms: lpAppName == NULL -> all sections; lpKeyName == NULL -> all keys */
+    if (!lpAppName) {
+        return skyrecom_get_private_profile_section_names_a(lpReturnedString, nSize, lpFileName);
+    }
+    if (!lpKeyName) {
+        return skyrecom_get_private_profile_section_keys_a(lpAppName, lpReturnedString, nSize, lpFileName);
+    }
+    char resolved[512];
+    const char* path = vfs_resolve_ini_path(lpFileName, resolved, sizeof(resolved)) ? resolved : NULL;
     return skyrecom_profile_read_native_internal(lpAppName, lpKeyName, lpDefault, lpReturnedString, nSize, path, 1);
 }
 

@@ -84,6 +84,7 @@ const skyrecom_guest_dll_t* skyrecom_pe_dll_find_by_va(uint32_t va);
 int      skyrecom_pe_dll_is_loaded_handle(uint32_t hmod);
 int      skyrecom_pe_dll_is_exec_va(uint32_t va);
 uint32_t skyrecom_pe_dll_get_count(void);
+uint32_t skyrecom_pe_dll_enum_handles(uint32_t* out_handles, uint32_t max_count);
 
 /* Boot helper: if official skse_1_9_32.dll exists in game_root, load it and call StartSKSE (ordinal 1) */
 int  skyrecom_pe_boot_skse_dll(const char* game_root);

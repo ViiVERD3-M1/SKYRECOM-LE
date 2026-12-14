@@ -441,6 +441,27 @@ int skyrecom_x86_vm_run(uint32_t entry_eip) {
     st._pad     = 0u;
     st.mem_base = (uintptr_t)g_mem_base;
 
+#if defined(__aarch64__) && !defined(_WIN32)
+    /* Ultra-fast JIT entry: bypasses pthread_once/getspecific and the 9 MiB TLS icache
+     * for already-compiled hot SKSE/hook functions that return directly via RECOMP_VM_RETADDR. */
+    int skip_jit_once = 0;
+    {
+        void* fast_jfn = skyrecom_jit_lookup_fast(entry_eip);
+        if (__builtin_expect(fast_jfn != NULL, 1)) {
+            uint32_t next_va = skyrecom_jit_run_block(fast_jfn, ctx, st.mem_base, &st.eflags);
+            if (__builtin_expect(next_va == RECOMP_VM_RETADDR, 1)) {
+                ctx->flag_cf = (st.eflags & X86_CF) ? 1u : 0u;
+                return 0;
+            }
+            if (__builtin_expect(next_va != entry_eip, 1)) {
+                st.eip = next_va;
+            } else {
+                skip_jit_once = 1;
+            }
+        }
+    }
+#endif
+
     x86_icache_slot_t* tls_icache = vm_get_tls_icache();
     x86_icache_slot_t  fallback_slot;
     uint32_t epoch        = __atomic_load_n(&s_cache_epoch, __ATOMIC_ACQUIRE);
@@ -475,7 +496,7 @@ int skyrecom_x86_vm_run(uint32_t entry_eip) {
         }
 
 #if defined(__aarch64__) && !defined(_WIN32)
-        {
+        if (__builtin_expect(!skip_jit_once, 1)) {
             void* jfn = slot->jit_fn;
             if (__builtin_expect(jfn == NULL, 0)) {
                 uint16_t hits = ++slot->jit_hits;
@@ -498,6 +519,8 @@ int skyrecom_x86_vm_run(uint32_t entry_eip) {
                 /* next_va == cur_eip: JIT bailed out on an indirect CALL/JMP to AOT/Win32 bridge;
                  * fall through to execute that single instruction in the interpreter! */
             }
+        } else {
+            skip_jit_once = 0;
         }
 #endif
 
@@ -1672,11 +1695,13 @@ int skyrecom_x86_vm_run(uint32_t entry_eip) {
 
 done_ok:
     ctx->flag_cf = (st.eflags & X86_CF) ? 1u : 0u;
+#if defined(_WIN32) || defined(SKYRECOM_VM_PROF_ENABLED)
     if (local_insns)  __atomic_fetch_add(&s_stat_insns,        local_insns,  __ATOMIC_RELAXED);
     if (local_hits)   __atomic_fetch_add(&s_stat_cache_hits,   local_hits,   __ATOMIC_RELAXED);
     if (local_misses) __atomic_fetch_add(&s_stat_cache_misses, local_misses, __ATOMIC_RELAXED);
     if (local_aot)    __atomic_fetch_add(&s_stat_aot_calls,    local_aot,    __ATOMIC_RELAXED);
     if (local_br)     __atomic_fetch_add(&s_stat_bridge_calls, local_br,     __ATOMIC_RELAXED);
+#endif
     return 0;
 }
 
@@ -1799,8 +1824,8 @@ skyrecom_gpr8_t skyrecom_x86_vm_tail_from_aot(
     ctx->r_eax = l_eax; ctx->r_ecx = l_ecx; ctx->r_edx = l_edx; ctx->r_ebx = l_ebx;
     ctx->r_esp = l_esp; ctx->r_ebp = l_ebp; ctx->r_esi = l_esi; ctx->r_edi = l_edi;
     uint32_t target_va = ctx->vm_target_va;
-    /* Ensure any sloppy-RWX dirty page is rescanned before running patched bytes */
-    (void)skyrecom_text_patch_is_fn_patched(target_va);
+    /* O(1) L1D writable-page check: only rescans if plugin left this 4 KiB page RWX (zero binary search!) */
+    skyrecom_text_patch_ensure_fresh(target_va);
     skyrecom_x86_vm_run(target_va);
     return (skyrecom_gpr8_t){
         ctx->r_eax, ctx->r_ecx, ctx->r_edx, ctx->r_ebx,

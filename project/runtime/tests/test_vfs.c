@@ -204,6 +204,63 @@ int main(void) {
     }
     printf("7. Verified Button Icon Virtualization (PlayStation + optional Styled Xbox + Stock passthrough)!\n");
 
+    /* 8. Verify PrivateProfile Section & SectionNames APIs (GreenTea / SKSE INI mods) */
+    {
+        const char* ini_rel = "Data\\SKSE\\Plugins\\test_section_api.ini";
+        const char* ini_body =
+            "\xEF\xBB\xBF; UTF-8 BOM + comment\r\n"
+            "[Sec1]\r\n"
+            "k1=v1\r\n"
+            "k2 = v2 ; tail\r\n"
+            "\r\n"
+            "[Sec2]\r\n"
+            "a=b\r\n";
+        HANDLE hw = skyrecom_create_file_a(ini_rel, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
+        assert(hw != INVALID_HANDLE_VALUE);
+        DWORD written = 0;
+        assert(skyrecom_write_file(hw, ini_body, (DWORD)strlen(ini_body), &written, NULL) == TRUE);
+        skyrecom_close_handle(hw);
+
+        char buf[64];
+        memset(buf, 0xAA, sizeof(buf));
+        DWORD n = skyrecom_get_private_profile_section_names_a(buf, sizeof(buf), ini_rel);
+        assert(n == 10u);
+        assert(memcmp(buf, "Sec1\0Sec2\0\0", 11) == 0);
+
+        /* Exact-size buffer (11 bytes) must return nSize-2 = 9 matching real Windows kernel32 */
+        memset(buf, 0xAA, sizeof(buf));
+        n = skyrecom_get_private_profile_section_names_a(buf, 11u, ini_rel);
+        assert(n == 9u && memcmp(buf, "Sec1\0Sec2\0\0", 11) == 0);
+
+        /* Truncated buffer (10 bytes) must return nSize-2 = 8 */
+        memset(buf, 0xAA, sizeof(buf));
+        n = skyrecom_get_private_profile_section_names_a(buf, 10u, ini_rel);
+        assert(n == 8u && memcmp(buf, "Sec1\0Sec\0\0", 10) == 0);
+
+        /* GetPrivateProfileSectionA (case-insensitive section, trims around '=') */
+        memset(buf, 0xAA, sizeof(buf));
+        n = skyrecom_get_private_profile_section_a("sec1", buf, sizeof(buf), ini_rel);
+        assert(n == 19u);
+        assert(memcmp(buf, "k1=v1\0k2=v2 ; tail\0\0", 20) == 0);
+
+        /* Truncated section buffer (20 bytes) returns nSize-2 = 18 */
+        memset(buf, 0xAA, sizeof(buf));
+        n = skyrecom_get_private_profile_section_a("Sec1", buf, 20u, ini_rel);
+        assert(n == 18u && memcmp(buf, "k1=v1\0k2=v2 ; tail\0\0", 20) == 0);
+
+        /* GetPrivateProfileStringA(NULL, ...) and (sec, NULL, ...) enumeration forms */
+        memset(buf, 0xAA, sizeof(buf));
+        n = skyrecom_get_private_profile_string_a(NULL, NULL, "", buf, sizeof(buf), ini_rel);
+        assert(n == 10u && memcmp(buf, "Sec1\0Sec2\0\0", 11) == 0);
+
+        memset(buf, 0xAA, sizeof(buf));
+        n = skyrecom_get_private_profile_string_a("Sec1", NULL, "", buf, sizeof(buf), ini_rel);
+        assert(n == 6u && memcmp(buf, "k1\0k2\0\0", 7) == 0);
+
+        skyrecom_delete_file_a(ini_rel);
+    }
+    printf("8. Verified GetPrivateProfileSectionA / SectionNamesA / StringA enum semantics!\n");
+
     skyrecom_vfs_cleanup();
     printf("=== VFS TEST PASSED! ===\n");
     return 0;

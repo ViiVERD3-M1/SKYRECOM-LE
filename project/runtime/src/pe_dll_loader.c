@@ -263,6 +263,26 @@ uint32_t skyrecom_pe_dll_get_count(void) {
     return c;
 }
 
+uint32_t skyrecom_pe_dll_enum_handles(uint32_t* out_handles, uint32_t max_count) {
+    pe_lock();
+    uint32_t total = 0u;
+    /* Main executable module (TESV.exe) is always module #0 in Win32 EnumProcessModules */
+    if (out_handles && total < max_count) {
+        out_handles[total] = 0x00400000u;
+    }
+    total++;
+    for (uint32_t i = 0u; i < s_dll_hiwater; ++i) {
+        if (s_dlls[i].active) {
+            if (out_handles && total < max_count) {
+                out_handles[total] = s_dlls[i].base_va;
+            }
+            total++;
+        }
+    }
+    pe_unlock();
+    return total;
+}
+
 /* ============================================================================
  * Host Filesystem Path Resolution (Case-Insensitive on Android/POSIX)
  * ============================================================================ */

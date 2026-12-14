@@ -1457,9 +1457,18 @@ int skyrecom_input_is_cursor_menu_open(void) {
         uint32_t imenu_va = ent[1];
         uint32_t next_va  = ent[3];
         if (next_va == 0u || imenu_va == 0u || item_s < 0x00400000u) continue;
-        /* Verify IMenu::flags (+0x10) bit 0x40 (kFlag_Open — exact check from sub_00A5CE90 / MenuManager::IsMenuOpen) */
-        const uint8_t* p_flags = (const uint8_t*)guest_to_host_checked(imenu_va + 0x10u, 1u, 0);
-        if (!p_flags || ((*p_flags) & 0x40u) == 0u) continue;
+        /* Verify IMenu::flags (+0x10, 32-bit, verified in TESV.exe 0x00A5D00D..0x00A5D96C):
+         *   0x01 = kPausesGame, 0x04 = kUsesCursor, 0x08 = kUsesMenuContext,
+         *   0x10 = kModal,      0x40 = kFlag_Open.
+         * Passive HUD overlays from SKSE mods (GreenTea MiniMap/FloatingDamage/StatusDisplay,
+         * iHUD, TrueHUD, MoreHUD, Widget Mod, etc.) have kFlag_Open (0x40) set, but NONE of
+         * the interactive/cursor/modal/pause bits (0x01|0x04|0x08|0x10), so checking those
+         * bits prevents custom HUD overlays from ever blocking Touch-Screen Camera! */
+        const uint32_t* p_flags = (const uint32_t*)guest_to_host_checked(imenu_va + 0x10u, 4u, 0);
+        if (!p_flags) continue;
+        uint32_t mflags = *p_flags;
+        if ((mflags & 0x40u) == 0u) continue;
+        if ((mflags & (0x01u | 0x04u | 0x08u | 0x10u)) == 0u) continue;
         if (!skyrecom_memory_is_readable(item_s, 1u)) continue;
         const char* mname = (const char*)guest_to_host(item_s);
         /* Guard against non-NUL-terminated memory */

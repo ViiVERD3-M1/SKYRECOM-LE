@@ -135,7 +135,18 @@ int main(void) {
 
     /* Verify page of FnC's ENTRY (page 1 = 0x00402000) got marked even though patch was on page 2 (0x00403000)! */
     assert((g_skyrecom_text_page_bm[0] & (1u << 1)) != 0u);
+    assert((g_skyrecom_text_writable_bm[0] & (1u << 2)) != 0u); /* Page 2 still writable (sloppy RWX) */
+    assert((g_skyrecom_text_writable_bm[0] & (1u << 0)) == 0u); /* Page 0 restored to RX -> writable bit 0! */
     assert(skyrecom_text_patch_is_fn_patched(0x00402F00u) == 1);
+
+    /* TEST 3: Repeated queries & rescans on sloppy-RWX page MUST NOT re-invalidate VM/JIT cache! */
+    uint32_t inv_before = skyrecom_text_patch_get_invalidation_count();
+    for (int i = 0; i < 100; ++i) {
+        skyrecom_text_patch_ensure_fresh(0x00403012u);
+        assert(skyrecom_text_patch_is_fn_patched(0x00403012u) == 1);
+    }
+    assert(skyrecom_text_patch_get_invalidation_count() == inv_before);
+    printf("3. [PASS] 100x sloppy-RWX checks caused 0 redundant VM/JIT cache invalidations (inv=%u)!\n", inv_before);
 
     uint32_t retC = 0u;
     assert(skyrecom_x86_vm_call_cdecl(0x00402F00u, 0u, NULL, &retC) == 0);

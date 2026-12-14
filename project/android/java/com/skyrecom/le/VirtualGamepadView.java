@@ -1187,6 +1187,26 @@ public class VirtualGamepadView extends View {
         return best;
     }
 
+    private boolean isInLeftStickCameraGuard(float tx, float ty) {
+        if (activeProfile != PROFILE_GAMEPLAY) return false;
+        List<ControlItem> items = getCurrentItems();
+        for (int i = 0; i < items.size(); i++) {
+            ControlItem c = items.get(i);
+            if (!c.visible || c.kind != KIND_LSTICK) continue;
+            float cx = itemCx(c), cy = itemCy(c);
+            float r = Math.max(1f, itemBaseRadius(c));
+            float dx = tx - cx, dy = ty - cy;
+            /* Reject accidental left-palm / left-thumb touches around Left Stick from grabbing touch camera */
+            if (dx * dx + dy * dy <= (r * 1.95f) * (r * 1.95f)) {
+                return true;
+            }
+            if (c.x < 0.45f && tx <= cx + r * 1.45f && ty >= cy - r * 1.45f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /* ==================== Play-State Dispatch (Zero Redundant Redraws) ==================== */
 
     private int lastDrawnBtns = -1;
@@ -1456,6 +1476,18 @@ public class VirtualGamepadView extends View {
         int pid = ev.getPointerId(idx);
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                /* Fresh single-finger gesture: clear any stale pointer state from OS-cancelled gestures */
+                if (ev.getPointerCount() == 1) {
+                    if (pointerToItem.size() > 0) {
+                        pointerToItem.clear();
+                        recomputeAndDispatchPlayState();
+                    }
+                    touchCamPointerId = -1;
+                    touchCamRemX = touchCamRemY = 0f;
+                    touchCamFiltDx = touchCamFiltDy = 0f;
+                    touchMousePtrId = -1;
+                }
+                /* fall through */
             case MotionEvent.ACTION_POINTER_DOWN: {
                 float x = ev.getX(idx), y = ev.getY(idx);
                 int hit = buttonsHidden ? -1 : hitTest(x, y);
@@ -1488,8 +1520,10 @@ public class VirtualGamepadView extends View {
                     handler.postDelayed(touchMouseLongPressTask, 280);
                     return true;
                 }
-                /* During 3D gameplay: Touch-Screen Camera (100% independent of Right Stick!) */
-                if (!cursorMenuOpen && !buttonsHidden && rightStickTouchCamera && touchCamPointerId == -1) {
+                /* During 3D gameplay: Touch-Screen Camera (100% independent of Right Stick,
+                 * guarded against accidental left-palm/left-thumb touches around Left Stick!) */
+                if (!cursorMenuOpen && !buttonsHidden && rightStickTouchCamera && touchCamPointerId == -1
+                        && !isInLeftStickCameraGuard(x, y)) {
                     touchCamPointerId = pid;
                     touchCamLastX = x;
                     touchCamLastY = y;
@@ -1573,10 +1607,11 @@ public class VirtualGamepadView extends View {
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
+                boolean handled = false;
                 if (pointerToItem.indexOfKey(pid) >= 0) {
                     pointerToItem.delete(pid);
                     recomputeAndDispatchPlayState();
-                    return true;
+                    handled = true;
                 }
                 if (pid == touchMousePtrId) {
                     handler.removeCallbacks(touchMouseLongPressTask);
@@ -1590,7 +1625,7 @@ public class VirtualGamepadView extends View {
                         handler.removeCallbacks(touchMouseClickReleaseTask);
                         handler.postDelayed(touchMouseClickReleaseTask, 55);
                     }
-                    return true;
+                    handled = true;
                 }
                 if (pid == touchCamPointerId) {
                     touchCamPointerId = -1;
@@ -1598,9 +1633,20 @@ public class VirtualGamepadView extends View {
                     touchCamRemY = 0f;
                     touchCamFiltDx = 0f;
                     touchCamFiltDy = 0f;
-                    return true;
+                    handled = true;
                 }
-                return false;
+                /* Final finger lifted (ACTION_UP): guarantee zero stuck pointers or camera lock */
+                if (action == MotionEvent.ACTION_UP) {
+                    if (pointerToItem.size() > 0) {
+                        pointerToItem.clear();
+                        recomputeAndDispatchPlayState();
+                    }
+                    touchCamPointerId = -1;
+                    touchCamRemX = touchCamRemY = 0f;
+                    touchCamFiltDx = touchCamFiltDy = 0f;
+                    touchMousePtrId = -1;
+                }
+                return handled;
             }
             case MotionEvent.ACTION_CANCEL:
                 clearInput();

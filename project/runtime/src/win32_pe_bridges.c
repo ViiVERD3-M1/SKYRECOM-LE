@@ -460,17 +460,99 @@ static void bridge_GetPrivateProfileIntW(void) {
 }
 
 static void bridge_GetPrivateProfileStringW(void) {
-    char app[128], key[128], def[256], file[512], tmp[1024];
-    w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(0), 2u, 0), app, sizeof(app));
-    w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0), key, sizeof(key));
-    w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(2), 2u, 0), def, sizeof(def));
-    uint32_t outv = pe_arg32(3);
-    uint32_t nsz  = pe_arg32(4);
-    w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(5), 2u, 0), file, sizeof(file));
-    DWORD got = skyrecom_get_private_profile_string_a(app, key, def, tmp, sizeof(tmp), file);
+    uint32_t app_va = pe_arg32(0);
+    uint32_t key_va = pe_arg32(1);
+    uint32_t def_va = pe_arg32(2);
+    uint32_t outv   = pe_arg32(3);
+    uint32_t nsz    = pe_arg32(4);
+    uint32_t file_va= pe_arg32(5);
+    char app[128], key[128], def[256], file[512];
+    const char* app_p = NULL;
+    const char* key_p = NULL;
+    if (app_va) { w16_to_ascii((const uint16_t*)guest_to_host_checked(app_va, 2u, 0), app, sizeof(app)); app_p = app; }
+    if (key_va) { w16_to_ascii((const uint16_t*)guest_to_host_checked(key_va, 2u, 0), key, sizeof(key)); key_p = key; }
+    w16_to_ascii((const uint16_t*)guest_to_host_checked(def_va, 2u, 0), def, sizeof(def));
+    w16_to_ascii((const uint16_t*)guest_to_host_checked(file_va, 2u, 0), file, sizeof(file));
+
     uint16_t* out = (outv && nsz) ? (uint16_t*)guest_to_host_checked(outv, nsz * 2u, 1) : NULL;
-    if (out) got = (DWORD)ascii_to_w16(tmp, out, nsz);
+    if (!out) { pe_stdcall_ret(0u, 24u); return; }
+
+    if (!app_p || !key_p) {
+        char stack_tmp[4096];
+        char* tmp = (nsz <= sizeof(stack_tmp)) ? stack_tmp : (char*)malloc(nsz);
+        if (!tmp) { pe_stdcall_ret(0u, 24u); return; }
+        DWORD got = skyrecom_get_private_profile_string_a(app_p, key_p, def, tmp, nsz, file);
+        DWORD copy_n = (got + 2u <= nsz) ? (got + 2u) : nsz;
+        for (DWORD i = 0u; i < copy_n; ++i) out[i] = (uint16_t)(unsigned char)tmp[i];
+        if (tmp != stack_tmp) free(tmp);
+        pe_stdcall_ret(got, 24u);
+        return;
+    }
+
+    char tmp[1024];
+    DWORD got = skyrecom_get_private_profile_string_a(app_p, key_p, def, tmp, sizeof(tmp), file);
+    got = (DWORD)ascii_to_w16(tmp, out, nsz);
     pe_stdcall_ret(got, 24u);
+}
+
+static void bridge_GetPrivateProfileSectionA(void) {
+    /* DWORD GetPrivateProfileSectionA(LPCSTR lpAppName, LPSTR lpReturnedString, DWORD nSize, LPCSTR lpFileName) */
+    const char* app  = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    uint32_t    outv = pe_arg32(1);
+    uint32_t    nsz  = pe_arg32(2);
+    const char* file = (const char*)guest_to_host_checked(pe_arg32(3), 1u, 0);
+    char* out = (outv && nsz) ? (char*)guest_to_host_checked(outv, nsz, 1) : NULL;
+    DWORD res = out ? skyrecom_get_private_profile_section_a(app, out, nsz, file) : 0u;
+    pe_stdcall_ret(res, 16u);
+}
+
+static void bridge_GetPrivateProfileSectionW(void) {
+    char app[128], file[512];
+    uint32_t app_va  = pe_arg32(0);
+    uint32_t outv    = pe_arg32(1);
+    uint32_t nsz     = pe_arg32(2);
+    uint32_t file_va = pe_arg32(3);
+    const char* app_p = NULL;
+    if (app_va) { w16_to_ascii((const uint16_t*)guest_to_host_checked(app_va, 2u, 0), app, sizeof(app)); app_p = app; }
+    w16_to_ascii((const uint16_t*)guest_to_host_checked(file_va, 2u, 0), file, sizeof(file));
+    uint16_t* out = (outv && nsz) ? (uint16_t*)guest_to_host_checked(outv, nsz * 2u, 1) : NULL;
+    if (!out) { pe_stdcall_ret(0u, 16u); return; }
+    char stack_tmp[4096];
+    char* tmp = (nsz <= sizeof(stack_tmp)) ? stack_tmp : (char*)malloc(nsz);
+    if (!tmp) { pe_stdcall_ret(0u, 16u); return; }
+    DWORD got = skyrecom_get_private_profile_section_a(app_p, tmp, nsz, file);
+    DWORD copy_n = (got + 2u <= nsz) ? (got + 2u) : nsz;
+    for (DWORD i = 0u; i < copy_n; ++i) out[i] = (uint16_t)(unsigned char)tmp[i];
+    if (tmp != stack_tmp) free(tmp);
+    pe_stdcall_ret(got, 16u);
+}
+
+static void bridge_GetPrivateProfileSectionNamesA(void) {
+    /* DWORD GetPrivateProfileSectionNamesA(LPSTR lpszReturnBuffer, DWORD nSize, LPCSTR lpFileName) */
+    uint32_t    outv = pe_arg32(0);
+    uint32_t    nsz  = pe_arg32(1);
+    const char* file = (const char*)guest_to_host_checked(pe_arg32(2), 1u, 0);
+    char* out = (outv && nsz) ? (char*)guest_to_host_checked(outv, nsz, 1) : NULL;
+    DWORD res = out ? skyrecom_get_private_profile_section_names_a(out, nsz, file) : 0u;
+    pe_stdcall_ret(res, 12u);
+}
+
+static void bridge_GetPrivateProfileSectionNamesW(void) {
+    char file[512];
+    uint32_t outv    = pe_arg32(0);
+    uint32_t nsz     = pe_arg32(1);
+    uint32_t file_va = pe_arg32(2);
+    w16_to_ascii((const uint16_t*)guest_to_host_checked(file_va, 2u, 0), file, sizeof(file));
+    uint16_t* out = (outv && nsz) ? (uint16_t*)guest_to_host_checked(outv, nsz * 2u, 1) : NULL;
+    if (!out) { pe_stdcall_ret(0u, 12u); return; }
+    char stack_tmp[4096];
+    char* tmp = (nsz <= sizeof(stack_tmp)) ? stack_tmp : (char*)malloc(nsz);
+    if (!tmp) { pe_stdcall_ret(0u, 12u); return; }
+    DWORD got = skyrecom_get_private_profile_section_names_a(tmp, nsz, file);
+    DWORD copy_n = (got + 2u <= nsz) ? (got + 2u) : nsz;
+    for (DWORD i = 0u; i < copy_n; ++i) out[i] = (uint16_t)(unsigned char)tmp[i];
+    if (tmp != stack_tmp) free(tmp);
+    pe_stdcall_ret(got, 12u);
 }
 
 static void bridge_WritePrivateProfileStringW(void) {
@@ -915,6 +997,22 @@ static void bridge_FindFirstFileW(void) {
     pe_stdcall_ret((uint32_t)(uintptr_t)h, 8u);
 }
 
+static void bridge_FindFirstFileExA(void) {
+    /* HANDLE FindFirstFileExA(lpFileName, fInfoLevelId, lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags) */
+    const char* pat = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    uint32_t out_va = pe_arg32(2);
+    SKYRECOM_WIN32_FIND_DATAA* out = out_va
+        ? (SKYRECOM_WIN32_FIND_DATAA*)guest_to_host_checked(out_va, sizeof(SKYRECOM_WIN32_FIND_DATAA), 1)
+        : NULL;
+    if (!pat || !out) {
+        skyrecom_set_last_error(87u); /* ERROR_INVALID_PARAMETER */
+        pe_stdcall_ret((uint32_t)(uintptr_t)INVALID_HANDLE_VALUE, 24u);
+        return;
+    }
+    HANDLE h = skyrecom_find_first_file_a(pat, out);
+    pe_stdcall_ret((uint32_t)(uintptr_t)h, 24u);
+}
+
 static void bridge_FindFirstFileExW(void) {
     char pat[512];
     w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(0), 2u, 0), pat, sizeof(pat));
@@ -924,6 +1022,169 @@ static void bridge_FindFirstFileExW(void) {
     HANDLE h = skyrecom_find_first_file_a(pat, &fd);
     if (h != INVALID_HANDLE_VALUE && out_va != 0u) write_find_data_w(out_va, &fd);
     pe_stdcall_ret((uint32_t)(uintptr_t)h, 24u);
+}
+
+/* ============================================================================
+ * PSAPI / K32 Process Module Query Bridges (GetModuleInformation, EnumProcessModules, etc.)
+ * Used by SKSE plugins (e.g. SkyrimOutfitSystem, GreenTea) during one-time init.
+ * ============================================================================ */
+static uint32_t read_u32_le(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void bridge_GetModuleInformation(void) {
+    /* BOOL GetModuleInformation(HANDLE hProcess, HMODULE hModule, LPMODULEINFO lpmodinfo, DWORD cb) */
+    uint32_t hmod   = pe_arg32(1);
+    uint32_t mi_va  = pe_arg32(2);
+    uint32_t cb     = pe_arg32(3);
+    if (mi_va == 0u || cb < 12u) {
+        skyrecom_set_last_error(87u); /* ERROR_INVALID_PARAMETER */
+        pe_stdcall_ret(0u, 16u);
+        return;
+    }
+    uint32_t* mi = (uint32_t*)guest_to_host_checked(mi_va, 12u, 1);
+    if (!mi) {
+        skyrecom_set_last_error(87u);
+        pe_stdcall_ret(0u, 16u);
+        return;
+    }
+
+    if (hmod == 0u || hmod == SKYRECOM_HMOD_TESV) {
+        uint32_t base  = SKYRECOM_HMOD_TESV;
+        uint32_t size  = 0x01988000u; /* TESV.exe LE 1.9.32.0 default SizeOfImage */
+        uint32_t entry = 0x00F56723u; /* TESV.exe LE 1.9.32.0 default EntryPoint */
+        const uint8_t* dos = (const uint8_t*)guest_to_host_checked(base, 64u, 0);
+        if (dos && dos[0] == 'M' && dos[1] == 'Z') {
+            uint32_t pe_off = read_u32_le(dos + 60u);
+            if (pe_off >= 64u && pe_off < 0x1000u) {
+                const uint8_t* pe = (const uint8_t*)guest_to_host_checked(base + pe_off, 24u + 64u, 0);
+                if (pe && pe[0] == 'P' && pe[1] == 'E' && pe[2] == 0u && pe[3] == 0u) {
+                    const uint8_t* opt = pe + 24u;
+                    uint32_t ep_rva = read_u32_le(opt + 16u);
+                    uint32_t sz_img = read_u32_le(opt + 56u);
+                    if (sz_img != 0u) size = sz_img;
+                    if (ep_rva != 0u) entry = base + ep_rva;
+                }
+            }
+        }
+        mi[0] = base;
+        mi[1] = size;
+        mi[2] = entry;
+        pe_stdcall_ret(1u, 16u);
+        return;
+    }
+
+    const skyrecom_guest_dll_t* d = skyrecom_pe_dll_get_info(hmod);
+    if (d) {
+        mi[0] = d->base_va;
+        mi[1] = d->image_size;
+        mi[2] = d->entry_point_va;
+        pe_stdcall_ret(1u, 16u);
+        return;
+    }
+
+    if (skyrecom_win32_emulated_hmod_name(hmod) != NULL) {
+        mi[0] = hmod;
+        mi[1] = 0x00010000u;
+        mi[2] = hmod;
+        pe_stdcall_ret(1u, 16u);
+        return;
+    }
+
+    skyrecom_set_last_error(6u); /* ERROR_INVALID_HANDLE */
+    pe_stdcall_ret(0u, 16u);
+}
+
+static uint32_t enum_process_modules_common(uint32_t mods_va, uint32_t cb, uint32_t needed_va) {
+    uint32_t* needed = needed_va ? (uint32_t*)guest_to_host_checked(needed_va, 4u, 1) : NULL;
+    if (!needed) {
+        skyrecom_set_last_error(87u);
+        return 0u;
+    }
+    uint32_t max_out = cb / 4u;
+    uint32_t* out = (mods_va && max_out > 0u)
+        ? (uint32_t*)guest_to_host_checked(mods_va, max_out * 4u, 1)
+        : NULL;
+    if (mods_va && max_out > 0u && !out) {
+        skyrecom_set_last_error(87u);
+        return 0u;
+    }
+    uint32_t total = skyrecom_pe_dll_enum_handles(out, out ? max_out : 0u);
+    *needed = total * 4u;
+    return 1u;
+}
+
+static void bridge_EnumProcessModules(void) {
+    /* BOOL EnumProcessModules(HANDLE hProcess, HMODULE* lphModule, DWORD cb, LPDWORD lpcbNeeded) */
+    uint32_t ok = enum_process_modules_common(pe_arg32(1), pe_arg32(2), pe_arg32(3));
+    pe_stdcall_ret(ok, 16u);
+}
+
+static void bridge_EnumProcessModulesEx(void) {
+    /* BOOL EnumProcessModulesEx(HANDLE hProcess, HMODULE* lphModule, DWORD cb, LPDWORD lpcbNeeded, DWORD dwFilterFlag) */
+    uint32_t ok = enum_process_modules_common(pe_arg32(1), pe_arg32(2), pe_arg32(3));
+    pe_stdcall_ret(ok, 20u);
+}
+
+static const char* psapi_resolve_module_name(uint32_t hmod, int base_only, char* scratch, size_t scratch_cap) {
+    if (hmod == 0u || hmod == SKYRECOM_HMOD_TESV) {
+        return base_only ? "TESV.exe" : "C:\\Skyrim\\TESV.exe";
+    }
+    const skyrecom_guest_dll_t* d = skyrecom_pe_dll_get_info(hmod);
+    if (d) {
+        return base_only ? d->basename : d->win_path;
+    }
+    const char* emu = skyrecom_win32_emulated_hmod_name(hmod);
+    if (emu) {
+        if (base_only) return emu;
+        snprintf(scratch, scratch_cap, "C:\\Windows\\System32\\%s", emu);
+        return scratch;
+    }
+    return NULL;
+}
+
+static void bridge_GetModuleBaseNameA(void) {
+    uint32_t hmod = pe_arg32(1), buf_va = pe_arg32(2), nSize = pe_arg32(3);
+    char* buf = (buf_va && nSize) ? (char*)guest_to_host_checked(buf_va, nSize, 1) : NULL;
+    char scratch[256];
+    const char* name = buf ? psapi_resolve_module_name(hmod, 1, scratch, sizeof(scratch)) : NULL;
+    if (!buf || !name) { skyrecom_set_last_error(name ? 87u : 6u); pe_stdcall_ret(0u, 16u); return; }
+    size_t len = strlen(name);
+    if (len >= nSize) len = nSize - 1u;
+    memcpy(buf, name, len);
+    buf[len] = '\0';
+    pe_stdcall_ret((uint32_t)len, 16u);
+}
+
+static void bridge_GetModuleBaseNameW(void) {
+    uint32_t hmod = pe_arg32(1), buf_va = pe_arg32(2), nSize = pe_arg32(3);
+    uint16_t* buf = (buf_va && nSize) ? (uint16_t*)guest_to_host_checked(buf_va, nSize * 2u, 1) : NULL;
+    char scratch[256];
+    const char* name = buf ? psapi_resolve_module_name(hmod, 1, scratch, sizeof(scratch)) : NULL;
+    if (!buf || !name) { skyrecom_set_last_error(name ? 87u : 6u); pe_stdcall_ret(0u, 16u); return; }
+    pe_stdcall_ret((uint32_t)ascii_to_w16(name, buf, nSize), 16u);
+}
+
+static void bridge_GetModuleFileNameExA(void) {
+    uint32_t hmod = pe_arg32(1), buf_va = pe_arg32(2), nSize = pe_arg32(3);
+    char* buf = (buf_va && nSize) ? (char*)guest_to_host_checked(buf_va, nSize, 1) : NULL;
+    char scratch[256];
+    const char* path = buf ? psapi_resolve_module_name(hmod, 0, scratch, sizeof(scratch)) : NULL;
+    if (!buf || !path) { skyrecom_set_last_error(path ? 87u : 6u); pe_stdcall_ret(0u, 16u); return; }
+    size_t len = strlen(path);
+    if (len >= nSize) len = nSize - 1u;
+    memcpy(buf, path, len);
+    buf[len] = '\0';
+    pe_stdcall_ret((uint32_t)len, 16u);
+}
+
+static void bridge_GetModuleFileNameExW(void) {
+    uint32_t hmod = pe_arg32(1), buf_va = pe_arg32(2), nSize = pe_arg32(3);
+    uint16_t* buf = (buf_va && nSize) ? (uint16_t*)guest_to_host_checked(buf_va, nSize * 2u, 1) : NULL;
+    char scratch[256];
+    const char* path = buf ? psapi_resolve_module_name(hmod, 0, scratch, sizeof(scratch)) : NULL;
+    if (!buf || !path) { skyrecom_set_last_error(path ? 87u : 6u); pe_stdcall_ret(0u, 16u); return; }
+    pe_stdcall_ret((uint32_t)ascii_to_w16(path, buf, nSize), 16u);
 }
 
 static void bridge_FindNextFileW(void) {
@@ -1963,9 +2224,13 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "SHGetFolderPathW",              bridge_SHGetFolderPathW },
     { "GetPrivateProfileIntA",         bridge_GetPrivateProfileIntA },
     { "GetPrivateProfileStringA",      bridge_GetPrivateProfileStringA },
+    { "GetPrivateProfileSectionA",     bridge_GetPrivateProfileSectionA },
+    { "GetPrivateProfileSectionNamesA",bridge_GetPrivateProfileSectionNamesA },
     { "WritePrivateProfileStringA",    bridge_WritePrivateProfileStringA },
     { "GetPrivateProfileIntW",         bridge_GetPrivateProfileIntW },
     { "GetPrivateProfileStringW",      bridge_GetPrivateProfileStringW },
+    { "GetPrivateProfileSectionW",     bridge_GetPrivateProfileSectionW },
+    { "GetPrivateProfileSectionNamesW",bridge_GetPrivateProfileSectionNamesW },
     { "WritePrivateProfileStringW",    bridge_WritePrivateProfileStringW },
     { "FlushInstructionCache",         bridge_FlushInstructionCache },
     { "VirtualQuery",                  bridge_VirtualQuery },
@@ -1998,9 +2263,25 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "GetModuleHandleExW",            bridge_GetModuleHandleExW },
     { "GetModuleFileNameW",            bridge_GetModuleFileNameW },
     { "CreateFileW",                   bridge_CreateFileW },
+    { "FindFirstFileExA",              bridge_FindFirstFileExA },
     { "FindFirstFileW",                bridge_FindFirstFileW },
     { "FindFirstFileExW",              bridge_FindFirstFileExW },
     { "FindNextFileW",                 bridge_FindNextFileW },
+    /* PSAPI / K32 Process Module Inspection */
+    { "GetModuleInformation",          bridge_GetModuleInformation },
+    { "K32GetModuleInformation",       bridge_GetModuleInformation },
+    { "EnumProcessModules",            bridge_EnumProcessModules },
+    { "K32EnumProcessModules",         bridge_EnumProcessModules },
+    { "EnumProcessModulesEx",          bridge_EnumProcessModulesEx },
+    { "K32EnumProcessModulesEx",       bridge_EnumProcessModulesEx },
+    { "GetModuleBaseNameA",            bridge_GetModuleBaseNameA },
+    { "K32GetModuleBaseNameA",         bridge_GetModuleBaseNameA },
+    { "GetModuleBaseNameW",            bridge_GetModuleBaseNameW },
+    { "K32GetModuleBaseNameW",         bridge_GetModuleBaseNameW },
+    { "GetModuleFileNameExA",          bridge_GetModuleFileNameExA },
+    { "K32GetModuleFileNameExA",       bridge_GetModuleFileNameExA },
+    { "GetModuleFileNameExW",          bridge_GetModuleFileNameExW },
+    { "K32GetModuleFileNameExW",       bridge_GetModuleFileNameExW },
     { "GetFileAttributesW",            bridge_GetFileAttributesW },
     { "GetFileAttributesExW",          bridge_GetFileAttributesExW },
     { "CreateDirectoryW",              bridge_CreateDirectoryW },

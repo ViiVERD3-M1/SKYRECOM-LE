@@ -31,9 +31,11 @@ extern "C" {
 
 #if defined(__ELF__)
 extern uint8_t g_skyrecom_text_page_bm[SKYRECOM_TEXT_BM_BYTES] __attribute__((visibility("hidden")));
+extern uint8_t g_skyrecom_text_writable_bm[SKYRECOM_TEXT_BM_BYTES] __attribute__((visibility("hidden")));
 extern uint8_t g_skyrecom_text_entry_bm[SKYRECOM_TEXT_ENTRY_BYTES] __attribute__((visibility("hidden")));
 #else
 extern uint8_t g_skyrecom_text_page_bm[SKYRECOM_TEXT_BM_BYTES];
+extern uint8_t g_skyrecom_text_writable_bm[SKYRECOM_TEXT_BM_BYTES];
 extern uint8_t g_skyrecom_text_entry_bm[SKYRECOM_TEXT_ENTRY_BYTES];
 #endif
 
@@ -49,6 +51,18 @@ __attribute__((preserve_all, cold, noinline, visibility("hidden")))
 int  skyrecom_text_patch_is_fn_patched_cold(uint32_t fn_va);
 #endif
 
+/* O(1) L1D check for AOT->VM entry: only rescans if target's 4 KiB page is currently writable (sloppy RWX). */
+void skyrecom_text_patch_rescan_page(uint32_t va);
+static inline void skyrecom_text_patch_ensure_fresh(uint32_t va) {
+    if (__builtin_expect(va >= SKYRECOM_TEXT_BASE_VA && va < SKYRECOM_TEXT_END_VA, 1)) {
+        uint32_t pg = (va - SKYRECOM_TEXT_BASE_VA) >> 12;
+        if (__builtin_expect((__atomic_load_n(&g_skyrecom_text_writable_bm[pg >> 3], __ATOMIC_ACQUIRE) &
+                              (uint8_t)(1u << (pg & 7u))) != 0u, 0)) {
+            skyrecom_text_patch_rescan_page(va);
+        }
+    }
+}
+
 /* Explicit flush/rescan of all currently writable .text pages (called by FlushInstructionCache) */
 void skyrecom_text_patch_rescan_all_dirty(void);
 
@@ -58,6 +72,7 @@ void skyrecom_text_patch_set_test_functions(const uint32_t* sorted_fn_vas, uint3
 /* Telemetry */
 uint32_t skyrecom_text_patch_get_patched_fn_count(void);
 uint32_t skyrecom_text_patch_get_snapshotted_page_count(void);
+uint32_t skyrecom_text_patch_get_invalidation_count(void);
 
 #ifdef __cplusplus
 }

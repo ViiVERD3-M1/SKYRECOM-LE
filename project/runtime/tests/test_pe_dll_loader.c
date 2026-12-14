@@ -247,6 +247,82 @@ int main(void) {
     assert(r32(iatB) == baseA + 0x1020u);
     assert(r32(iatB + 4u) == fwd_fls);
 
+    /* 4b. Verify newly bridged KERNEL32 & PSAPI APIs (SkyrimOutfitSystem / GreenTea / ArmorAppearance) */
+    {
+        const char* must_resolve[][2] = {
+            { "KERNEL32.dll", "FindFirstFileExA" },
+            { "KERNEL32.dll", "GetPrivateProfileSectionA" },
+            { "KERNEL32.dll", "GetPrivateProfileSectionNamesA" },
+            { "KERNEL32.dll", "GetPrivateProfileSectionW" },
+            { "KERNEL32.dll", "GetPrivateProfileSectionNamesW" },
+            { "PSAPI.DLL",    "GetModuleInformation" },
+            { "KERNEL32.dll", "K32GetModuleInformation" },
+            { "PSAPI.DLL",    "EnumProcessModules" },
+            { "KERNEL32.dll", "K32EnumProcessModules" },
+            { "PSAPI.DLL",    "EnumProcessModulesEx" },
+            { "PSAPI.DLL",    "GetModuleBaseNameA" },
+            { "PSAPI.DLL",    "GetModuleFileNameExA" },
+        };
+        for (size_t i = 0; i < sizeof(must_resolve) / sizeof(must_resolve[0]); ++i) {
+            uint32_t va = skyrecom_win32_resolve_import_va(must_resolve[i][0], must_resolve[i][1], 0u, 0);
+            assert(va >= SKYRECOM_WIN32_THUNK_BASE && va < SKYRECOM_WIN32_THUNK_LIMIT);
+            assert(skyrecom_dispatcher_lookup_raw_bridge(va) != NULL);
+        }
+
+        /* Invoke EnumProcessModules + GetModuleInformation + GetModuleBaseNameA live on guest stack */
+        uint32_t scratch = skyrecom_virtual_alloc(0u, 0x2000u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        assert(scratch != 0u);
+        uint32_t stack_va = scratch + 0x1000u;
+        uint32_t mods_va  = scratch + 0x100u;
+        uint32_t need_va  = scratch + 0x200u;
+        uint32_t mi_va    = scratch + 0x240u;
+        uint32_t name_va  = scratch + 0x300u;
+
+        SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+        /* Call EnumProcessModules(-1, mods_va, 64, need_va) */
+        uint32_t enum_va = skyrecom_win32_resolve_import_va("PSAPI.DLL", "EnumProcessModules", 0u, 0);
+        recomp_func_t enum_fn = skyrecom_dispatcher_lookup_raw_bridge(enum_va);
+        uint32_t* sp = (uint32_t*)guest_to_host_checked(stack_va, 24u, 1);
+        sp[0] = 0xDEADBEEFu; sp[1] = 0xFFFFFFFFu; sp[2] = mods_va; sp[3] = 64u; sp[4] = need_va;
+        SKYRECOM_REG_ESP(ctx) = stack_va;
+        enum_fn();
+        assert(SKYRECOM_REG_EAX(ctx) == 1u);
+        assert(SKYRECOM_REG_ESP(ctx) == stack_va + 20u);
+        uint32_t needed_bytes = *(const uint32_t*)guest_to_host_checked(need_va, 4u, 0);
+        assert(needed_bytes == 12u); /* TESV.exe + baseA + baseB */
+        const uint32_t* mods = (const uint32_t*)guest_to_host_checked(mods_va, 12u, 0);
+        assert(mods[0] == 0x00400000u && mods[1] == baseA && mods[2] == baseB);
+
+        /* Call GetModuleInformation(-1, baseA, mi_va, 12) */
+        uint32_t gmi_va = skyrecom_win32_resolve_import_va("PSAPI.DLL", "GetModuleInformation", 0u, 0);
+        recomp_func_t gmi_fn = skyrecom_dispatcher_lookup_raw_bridge(gmi_va);
+        sp[0] = 0xDEADBEEFu; sp[1] = 0xFFFFFFFFu; sp[2] = baseA; sp[3] = mi_va; sp[4] = 12u;
+        SKYRECOM_REG_ESP(ctx) = stack_va;
+        gmi_fn();
+        assert(SKYRECOM_REG_EAX(ctx) == 1u);
+        assert(SKYRECOM_REG_ESP(ctx) == stack_va + 20u);
+        const uint32_t* mi = (const uint32_t*)guest_to_host_checked(mi_va, 12u, 0);
+        assert(mi[0] == baseA && mi[1] == 0x5000u && mi[2] == baseA + 0x1000u);
+
+        /* Call GetModuleInformation(-1, 0, mi_va, 12) -> TESV.exe */
+        sp[0] = 0xDEADBEEFu; sp[1] = 0xFFFFFFFFu; sp[2] = 0u; sp[3] = mi_va; sp[4] = 12u;
+        SKYRECOM_REG_ESP(ctx) = stack_va;
+        gmi_fn();
+        assert(SKYRECOM_REG_EAX(ctx) == 1u);
+        assert(mi[0] == 0x00400000u && mi[1] >= 0x01000000u && mi[2] != 0u);
+
+        /* Call GetModuleBaseNameA(-1, baseA, name_va, 128) */
+        uint32_t gbn_va = skyrecom_win32_resolve_import_va("PSAPI.DLL", "GetModuleBaseNameA", 0u, 0);
+        recomp_func_t gbn_fn = skyrecom_dispatcher_lookup_raw_bridge(gbn_va);
+        sp[0] = 0xDEADBEEFu; sp[1] = 0xFFFFFFFFu; sp[2] = baseA; sp[3] = name_va; sp[4] = 128u;
+        SKYRECOM_REG_ESP(ctx) = stack_va;
+        gbn_fn();
+        assert(SKYRECOM_REG_EAX(ctx) == strlen("skse_1_9_32.dll"));
+        assert(strcmp((const char*)guest_to_host_checked(name_va, 16u, 0), "skse_1_9_32.dll") == 0);
+
+        skyrecom_virtual_free(scratch, 0u, MEM_RELEASE);
+    }
+
     /* 5. Clean FreeLibrary triggers DLL_PROCESS_DETACH */
     assert(skyrecom_pe_dll_free(baseB) == 0);
     assert(g_last_exec_va == baseB + 0x1000u && g_last_exec_reason == 0u);
