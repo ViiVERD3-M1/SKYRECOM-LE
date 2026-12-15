@@ -120,15 +120,6 @@ O **SKYRECOM LE** é resultado de estudo técnico contínuo em recompilação es
 
 ---
 
-## Como Reportar Problemas
-
-Ao abrir uma issue relatando um bug ou incompatibilidade, inclua se possível:
-- Modelo do aparelho, versão do Android e GPU (ex.: Mali-G615, Mali-G72, etc.)
-- Versão do APK (ex.: `v0.6b r5`) e se está usando mods/SKSE
-- O arquivo de log da sessão gerado em `SKYRECOM/Recomp/Logs/skyrecom_session.log`
-
----
-
 ## Licença e Créditos
 
 Copyright (C) 2026 **ViiVERD3** — Colaboradores do SKYRECOM LE.
