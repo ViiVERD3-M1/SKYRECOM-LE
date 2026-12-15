@@ -104,11 +104,11 @@ Enquanto soluções tradicionais de emulação costumam sofrer em GPUs Mali por 
 O **SKYRECOM LE** é resultado de estudo técnico contínuo em recompilação estática x86→ARM64, engenharia de runtimes Win32 HLE, paralelismo multicore e otimização de pipelines Vulkan 1.1 para GPUs móveis baseadas em tile (**ARM Mali TBDR**).
 
 ### Pesquisa, Análise e Recompilação (Ambiente de Desenvolvimento)
-- **PCRecomp:** base de cabeçalhos e pipeline de recompilação estática de código Win32 x86 (32 bits) para C nativo.
+- **PCRecomp (`sp00nznet`):** base de cabeçalhos e pipeline de recompilação estática de código Win32 x86 (32 bits) para C nativo.
 - **LLVM / Clang + Android NDK (ThinLTO-O3):** compilação nativa para `aarch64-linux-android28` com alinhamento de 16 KiB, zero `TEXTREL`, ordenação de símbolos quentes (L1I/iTLB) e registradores x86 fixados em hardware ARM64.
 - **Ghidra, Capstone, pefile e pyelftools:** análise estática offline de estruturas PE32, tabelas de despacho, convenções de chamada e verificação automática de binários ELF.
 - **Unicorn Engine:** validação diferencial isolada no host (sem vínculo no APK Android) para garantir fidelidade semântica x86↔ARM64 em instruções críticas de CPU, FPU x87 e SSE.
-- **Estudo conceitual clean-room (ModSanity):** referência de estudo conceitual para a organização do Gerenciador de Mods e do instalador FOMOD (implementação 100% original).
+- **Estudo conceitual clean-room (`sc2-android-recomp` e `ModSanity`):** referências de estudo conceitual para a arquitetura de recompilação estática Win32 x86 → Android ARM64 e para a organização do Gerenciador de Mods / instalador FOMOD (implementação 100% original, sem compartilhamento de código).
 
 ### Bibliotecas e Componentes Open-Source Integrados
 - **MALVYR 9 & MALVYR Texture Engine (MTE):** renderizador gráfico nativo Direct3D 9 → Vulkan 1.1 e transcodificador BC1/BC2/BC3 → ASTC 4x4 (NEON + Vulkan Compute) desenvolvidos sob medida para o projeto.
