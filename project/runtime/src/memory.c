@@ -277,18 +277,24 @@ int skyrecom_memory_init(void) {
 
 void skyrecom_memory_cleanup(void) {
     mem_lock();
-    if (g_mem_base != 0) {
-#if defined(_WIN32)
-        VirtualFree((void*)(uintptr_t)g_mem_base, 0, MEM_RELEASE);
-#else
-        munmap((void*)(uintptr_t)g_mem_base, (size_t)GUEST_SPACE_SIZE);
-#endif
-        g_mem_base = 0;
+    ptrdiff_t old_base = g_mem_base;
+    /* Publish NULL base and clear page permission table BEFORE unmapping so concurrent UI
+     * polling threads (e.g. skyrecom_input_is_cursor_menu_open) never dereference unmapped RAM. */
+    __atomic_store_n(&g_mem_base, (ptrdiff_t)0, __ATOMIC_SEQ_CST);
 #if defined(__aarch64__) && !defined(_WIN32)
-        g_skyrecom_mem_base_local = 0;
+    __atomic_store_n(&g_skyrecom_mem_base_local, (ptrdiff_t)0, __ATOMIC_SEQ_CST);
+#endif
+    memset(s_page_perm, 0, sizeof(s_page_perm));
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (old_base != 0) {
+#if !defined(_WIN32)
+        /* Brief grace window (2 ms, shutdown-only) for any in-flight UI JNI query to finish */
+        usleep(2000);
+        munmap((void*)(uintptr_t)old_base, (size_t)GUEST_SPACE_SIZE);
+#else
+        VirtualFree((void*)(uintptr_t)old_base, 0, MEM_RELEASE);
 #endif
     }
-    memset(s_page_perm, 0, sizeof(s_page_perm));
     memset(s_regions, 0, sizeof(s_regions));
     s_region_hiwater = 0;
     s_committed_bytes = 0;

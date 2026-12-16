@@ -51,6 +51,15 @@ int  skyrecom_x86_vm_call_cdecl(uint32_t fn_va, uint32_t argc,
 int  skyrecom_x86_vm_call_thiscall(uint32_t fn_va, uint32_t this_va, uint32_t argc,
                                    const uint32_t* args, uint32_t* out_eax);
 
+/* Win32 x86-32 SEH dispatch & unwinding (FS:[0] chain -> MSVC __CxxFrameHandler3 / __except).
+ * skyrecom_x86_vm_seh_raise returns:
+ *   0 = unhandled (no SEH handler caught it; caller should fall through to fatal exit)
+ *   1 = caught & unwound to outer RECOMP_VM_RETADDR (do NOT overwrite live regs / stdcall_return)
+ *   2 = ExceptionContinueExecution (CONTEXT restored; caller should return without stdcall_return) */
+int  skyrecom_x86_vm_seh_raise(uint32_t code, uint32_t flags, uint32_t argc, uint32_t argv_va);
+void skyrecom_x86_vm_seh_unwind(uint32_t target_frame, uint32_t target_ip,
+                                uint32_t exrec_va, uint32_t ret_val, uint32_t caller_ret);
+
 /* Dispatcher fallback resolver (registered with skyrecom_dispatcher_set_vm_resolver) */
 recomp_func_t skyrecom_x86_vm_resolve_va(uint32_t va);
 

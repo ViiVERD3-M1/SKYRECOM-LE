@@ -42,7 +42,7 @@ import java.util.zip.Inflater;
  */
 public final class ButtonIconAssetInjector {
     private static final String TAG = "SKYRECOM_ICONS";
-    private static final String STAMP_VERSION = "v6_exact_nested_sprite_bounds";
+    private static final String STAMP_VERSION = "v7_racemenu_buttonart";
     private static final String[] THEMES = { "xbox", "playstation", "nintendo" };
 
     /* Exact colors sampled from SKYRECOM Virtual Gamepad assets/ui/vbtn/default/abxy/ */
@@ -675,6 +675,13 @@ public final class ButtonIconAssetInjector {
         if (ifaceBsa == null || !ifaceBsa.isFile()) return;
         File updateBsa = findChildCaseInsensitive(dataDir, "Update.bsa");
         File skyUiBsa = skyUiActive ? findChildCaseInsensitive(dataDir, "SkyUI.bsa") : null;
+        File raceMenuLooseExp = findPathCaseInsensitive(dataDir, "Interface", "exported", "racesex_menu.swf");
+        File raceMenuLooseRoot = findPathCaseInsensitive(dataDir, "Interface", "racesex_menu.swf");
+        File raceMenuBsa = findChildCaseInsensitive(dataDir, "RaceMenu.bsa");
+        File raceMenuSrcFile = (raceMenuLooseExp != null && raceMenuLooseExp.isFile()) ? raceMenuLooseExp
+            : ((raceMenuLooseRoot != null && raceMenuLooseRoot.isFile()) ? raceMenuLooseRoot
+            : ((raceMenuBsa != null && raceMenuBsa.isFile()) ? raceMenuBsa : null));
+        boolean raceMenuActive = (raceMenuSrcFile != null);
 
         List<String> targetVanillaMenus = new ArrayList<>(ALWAYS_VANILLA_MENUS.length + NON_SKYUI_VANILLA_MENUS.length);
         for (String m : ALWAYS_VANILLA_MENUS) targetVanillaMenus.add(m);
@@ -685,7 +692,8 @@ public final class ButtonIconAssetInjector {
         String baseStamp = STAMP_VERSION + "|skyui=" + (skyUiActive ? "1" : "0")
             + "|iface=" + ifaceBsa.length() + ":" + ifaceBsa.lastModified()
             + "|upd=" + (updateBsa != null && updateBsa.isFile() ? (updateBsa.length() + ":" + updateBsa.lastModified()) : "0")
-            + "|skyuiBsa=" + (skyUiBsa != null && skyUiBsa.isFile() ? (skyUiBsa.length() + ":" + skyUiBsa.lastModified()) : "0");
+            + "|skyuiBsa=" + (skyUiBsa != null && skyUiBsa.isFile() ? (skyUiBsa.length() + ":" + skyUiBsa.lastModified()) : "0")
+            + "|rm=" + (raceMenuSrcFile != null ? (raceMenuSrcFile.getName() + ":" + raceMenuSrcFile.length() + ":" + raceMenuSrcFile.lastModified()) : "0");
         boolean anyNeeded = false;
         for (String theme : THEMES) {
             File vdir = new File(new File(baseCacheDir, theme), "vanilla");
@@ -789,9 +797,13 @@ public final class ButtonIconAssetInjector {
         }
 
         /* 3. Scaleform exported .gfx menus (tutorialmenu.gfx, hudmenu.gfx, textentry.gfx,
-         *    racesex_menu.gfx, plus quest_journal.gfx when vanilla) -> Update.bsa first, then Interface.bsa */
+         *    racesex_menu.gfx when RaceMenu is not installed, plus quest_journal.gfx when vanilla)
+         *    -> Update.bsa first, then Interface.bsa */
         List<String> targetGfx = new ArrayList<>(EXPORTED_GFX_MENUS.length + 1);
-        for (String g : EXPORTED_GFX_MENUS) targetGfx.add(g);
+        for (String g : EXPORTED_GFX_MENUS) {
+            if (raceMenuActive && "racesex_menu.gfx".equalsIgnoreCase(g)) continue;
+            targetGfx.add(g);
+        }
         if (!skyUiActive) targetGfx.add("quest_journal.gfx");
         for (String gfxName : targetGfx) {
             byte[] srcGfx = extractFromBsasInOrder("interface\\exported\\" + gfxName, updateBsa, ifaceBsa);
@@ -808,6 +820,57 @@ public final class ButtonIconAssetInjector {
                 } catch (Throwable t) {
                     Log.w(TAG, "Exported GFX patch skipped for " + gfxName + " (" + theme + "): " + t.getMessage());
                 }
+            }
+        }
+
+        /* 4. RaceMenu racesex_menu.swf (loose or inside RaceMenu.bsa): patch BOTH embedded
+         *    ButtonArt (frames 270..281) and 360_* sprites so injected button icons show in
+         *    RaceMenu Sliders, Presets, Camera and Sculpt! */
+        if (raceMenuActive) {
+            byte[] rmSwf = null;
+            try {
+                if (raceMenuLooseExp != null && raceMenuLooseExp.isFile()) {
+                    rmSwf = readAllBytes(raceMenuLooseExp);
+                } else if (raceMenuLooseRoot != null && raceMenuLooseRoot.isFile()) {
+                    rmSwf = readAllBytes(raceMenuLooseRoot);
+                } else if (raceMenuBsa != null && raceMenuBsa.isFile()) {
+                    rmSwf = extractFromBsasInOrder("interface\\exported\\racesex_menu.swf", raceMenuBsa);
+                    if (rmSwf == null) rmSwf = extractFromBsasInOrder("interface\\racesex_menu.swf", raceMenuBsa);
+                }
+            } catch (Throwable ignored) {}
+            for (String theme : THEMES) {
+                File themeDir = new File(baseCacheDir, theme);
+                File oldGfx = new File(new File(themeDir, "exported"), "racesex_menu.gfx");
+                if (oldGfx.isFile()) oldGfx.delete();
+                if (rmSwf != null && rmSwf.length >= 64) {
+                    try {
+                        byte[] cur = rmSwf;
+                        boolean anyPatched = false;
+                        byte[] pSky = injectCustomIconsIntoSkyUiSwf(cur, theme);
+                        if (pSky != null && pSky.length >= 128) { cur = pSky; anyPatched = true; }
+                        byte[] pVan = injectCustomIconsIntoVanillaSwf(cur, theme);
+                        if (pVan != null && pVan.length >= 128) { cur = pVan; anyPatched = true; }
+                        if (anyPatched) {
+                            File edir = new File(themeDir, "exported");
+                            File vdir = new File(themeDir, "vanilla");
+                            if (!edir.isDirectory()) edir.mkdirs();
+                            if (!vdir.isDirectory()) vdir.mkdirs();
+                            writeAllBytes(new File(edir, "racesex_menu.swf"), cur);
+                            writeAllBytes(new File(vdir, "racesex_menu.swf"), cur);
+                            patchedCount++;
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "RaceMenu SWF patch skipped (" + theme + "): " + t.getMessage());
+                    }
+                }
+            }
+        } else {
+            for (String theme : THEMES) {
+                File themeDir = new File(baseCacheDir, theme);
+                File f1 = new File(new File(themeDir, "exported"), "racesex_menu.swf");
+                File f2 = new File(new File(themeDir, "vanilla"), "racesex_menu.swf");
+                if (f1.isFile()) f1.delete();
+                if (f2.isFile()) f2.delete();
             }
         }
 

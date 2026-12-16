@@ -10,12 +10,20 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
@@ -92,6 +100,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final int REQ_EXPORT_INI = 1006;
     private static final int REQ_IMPORT_SAVE = 1007;
     private static final int REQ_PICK_LAUNCHER_BG = 1008;
+    private static final int REQ_PICK_SKSE_ARCHIVE = 1009;
 
     private static final String PREFS_NAME = "skyrecom_launcher";
     private static final String KEY_GAME_ROOT = "game_root";
@@ -215,8 +224,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private List<ModManager.PluginEntry> cachedPlugins = new ArrayList<>();
     private boolean modsMultiSelect = false;
     private final Set<String> multiModIds = new HashSet<>();
+    private volatile String lastLegacyDedupRoot = "";
     private final Set<String> pendingReenabledPlugins = new HashSet<>();
     private final Map<String, Bitmap> modPreviewCache = new LinkedHashMap<>();
+    private final java.util.concurrent.ExecutorService modThumbExecutor =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+    private Bitmap cachedFallbackThumb = null;
+    private String cachedFallbackThumbKey = "";
+    private volatile boolean cachedSkseAvailable = false;
     private String lastModalScrollKey = "";
     private Dialog physMapperDialog = null;
     private Runnable physMapperRebuild = null;
@@ -363,7 +378,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         /* Onda 1: Release heavy launcher Bitmaps (~25-40 MB) while SkyrimSDLActivity is in foreground */
         if (bgImageView != null) bgImageView.setImageBitmap(null);
         if (logoImageView != null) logoImageView.setImageBitmap(null);
-        modPreviewCache.clear();
+        synchronized (modPreviewCache) { modPreviewCache.clear(); }
+        cachedFallbackThumb = null;
+        cachedFallbackThumbKey = "";
         LauncherTheme.clearBitmapCache();
         bitmapsReleasedOnStop = true;
     }
@@ -382,20 +399,60 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         lastStorageGranted = grantedNow;
         if (installValid && !gameRoot.isEmpty()) {
-            try {
-                int[] c = nativeLoadConfig(gameRoot, physicalW, physicalH);
-                if (c != null && c.length >= 5) {
-                    cfgFxaa = c[4];
-                    if (cfgFxaa != 0) {
-                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean("malvyr_post_smaa", false).apply();
+            final String rootSnap = gameRoot;
+            final int pw = physicalW, ph = physicalH;
+            launcherIoExecutor.execute(() -> {
+                try {
+                    int[] c = nativeLoadConfig(rootSnap, pw, ph);
+                    if (c != null && c.length >= 6) {
+                        final int fx = c[4];
+                        final int fl = (c[5] == 30 || c[5] == 45) ? c[5] : 60;
+                        runOnUiThread(() -> {
+                            cfgFxaa = fx;
+                            cfgFps = fl;
+                            if (cfgFxaa != 0) {
+                                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean("malvyr_post_smaa", false).apply();
+                            }
+                            updateHomeStatusText();
+                        });
                     }
-                }
-            } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {}
+            });
+        }
+        if (installValid && !gameRoot.isEmpty() && grantedNow && !gameRoot.equals(lastLegacyDedupRoot)) {
+            final String dedupRoot = gameRoot;
+            lastLegacyDedupRoot = dedupRoot;
+            /* Dedicated low-priority background thread: NEVER starve launcherIoExecutor (Load/Mods/Options)! */
+            Thread dedupThread = new Thread(() -> {
+                try {
+                    new ModManager(dedupRoot).reclaimLegacyDuplicates();
+                } catch (Throwable ignored) {}
+            }, "skyrecom-mod-dedup");
+            dedupThread.setPriority(Thread.MIN_PRIORITY);
+            dedupThread.setDaemon(true);
+            dedupThread.start();
         }
         updateLoadButtonCounter();
         if ("load".equals(currentModal)) {
-            rescanSaves();
-            renderModal();
+            final String rootSnap = gameRoot;
+            final boolean hasPerm = grantedNow;
+            launcherIoExecutor.execute(() -> {
+                final List<EssSaveParser.SaveEntry> fresh = (hasPerm && !rootSnap.isEmpty())
+                    ? EssSaveParser.scanSaves(rootSnap) : Collections.emptyList();
+                runOnUiThread(() -> {
+                    cachedSaves = fresh;
+                    if (selectedSaveFile == null && !cachedSaves.isEmpty()) {
+                        selectedSaveFile = cachedSaves.get(0).fileName;
+                    } else if (selectedSaveFile != null) {
+                        boolean still = false;
+                        for (EssSaveParser.SaveEntry s : cachedSaves) {
+                            if (s.fileName.equals(selectedSaveFile)) { still = true; break; }
+                        }
+                        if (!still) selectedSaveFile = cachedSaves.isEmpty() ? null : cachedSaves.get(0).fileName;
+                    }
+                    if ("load".equals(currentModal)) renderModal();
+                });
+            });
         }
         registerPhysPadDeviceListener();
     }
@@ -563,6 +620,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             launcherIoExecutor.execute(() -> {
                 final List<ModManager.ModEntry> freshMods;
                 final List<ModManager.PluginEntry> freshPlugins;
+                final boolean freshSkse = !rootSnap.isEmpty() && hasPerm && hasSkse173Installed(rootSnap);
                 if (!rootSnap.isEmpty() && hasPerm) {
                     ModManager mm = new ModManager(rootSnap);
                     freshMods = mm.loadMods();
@@ -574,6 +632,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 runOnUiThread(() -> {
                     cachedMods = freshMods;
                     cachedPlugins = freshPlugins;
+                    cachedSkseAvailable = freshSkse;
                     if ("mods".equals(currentModal)) {
                         renderModal();
                     }
@@ -759,7 +818,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalFooterBar = new LinearLayout(this);
         modalFooterBar.setOrientation(LinearLayout.HORIZONTAL);
         modalFooterBar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        modalFooterBar.setPadding(dp(12), dp(5), dp(12), dp(5));
+        modalFooterBar.setPadding(dp(12), dp(3), dp(12), dp(3));
         modalBox.addView(modalFooterBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -834,11 +893,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (currentModal != null) renderModal();
     }
 
+    private Bitmap getFallbackThumbBitmap() {
+        String key = (theme != null ? theme.name : "chuva") + "|" + LauncherTheme.hasCustomBg(this);
+        if (cachedFallbackThumb != null && !cachedFallbackThumb.isRecycled() && key.equals(cachedFallbackThumbKey)) {
+            return cachedFallbackThumb;
+        }
+        Bitmap full = LauncherTheme.loadLauncherBg(this, theme);
+        if (full == null || full.isRecycled()) return null;
+        try {
+            Bitmap small = Bitmap.createScaledBitmap(full, 160, 90, true);
+            cachedFallbackThumb = small;
+            cachedFallbackThumbKey = key;
+            return small;
+        } catch (Throwable ignored) {
+            return full;
+        }
+    }
+
     private void applyModalBlurBackdrop(boolean frostedLoad) {
         if (bgImageView != null && Build.VERSION.SDK_INT >= 31) {
             try {
+                /* Cache blurred wallpaper in a single GPU hardware layer so scrolling never re-blurs Full HD! */
+                bgImageView.setLayerType(frostedLoad ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
                 bgImageView.setRenderEffect(frostedLoad
-                    ? RenderEffect.createBlurEffect(26f, 26f, Shader.TileMode.CLAMP)
+                    ? RenderEffect.createBlurEffect(20f, 20f, Shader.TileMode.CLAMP)
                     : null);
             } catch (Throwable ignored) {}
         }
@@ -1694,22 +1772,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalTitleTv.setText(tr("CARREGAR JOGO (LOAD)"));
         modalTabsBar.setVisibility(View.GONE);
 
-        /* Header Top-Left: Importar Save button */
-        Button importSaveBtn = theme.makeActionButton(this, "Importar Save", false, false);
-        importSaveBtn.setMinHeight(dp(30));
-        importSaveBtn.setMinimumWidth(dp(96));
-        importSaveBtn.setTextSize(11f);
-        importSaveBtn.setOnClickListener(v -> pickSaveToImport());
-        modalHeaderLeftBox.addView(importSaveBtn);
-
-        /* Header Top-Right Meta: save count + Multiseleção toggle */
-        TextView cntTv = new TextView(this);
-        cntTv.setText(cachedSaves.size() + " " + tr("Saves"));
-        cntTv.setTextColor(theme.muted);
-        cntTv.setTextSize(12f);
-        cntTv.setPadding(0, 0, dp(10), 0);
-        modalMetaBox.addView(cntTv);
-
+        /* Header Top-Left: Multiseleção toggle */
         Button multiBtn = theme.makeActionButton(
             this, loadMultiSelect ? "✓ Multiseleção Ativa" : "Multiseleção", loadMultiSelect, false);
         multiBtn.setMinHeight(dp(30));
@@ -1720,7 +1783,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             if (!loadMultiSelect) multiSaveFiles.clear();
             renderModal();
         });
-        modalMetaBox.addView(multiBtn);
+        modalHeaderLeftBox.addView(multiBtn);
+
+        /* Header Top-Right Meta: save count + Importar Save button */
+        TextView cntTv = new TextView(this);
+        cntTv.setText(cachedSaves.size() + " " + tr("Saves"));
+        cntTv.setTextColor(theme.muted);
+        cntTv.setTextSize(12f);
+        cntTv.setPadding(0, 0, dp(10), 0);
+        modalMetaBox.addView(cntTv);
+
+        Button importSaveBtn = theme.makeActionButton(this, "Importar Save", false, false);
+        importSaveBtn.setMinHeight(dp(30));
+        importSaveBtn.setMinimumWidth(dp(96));
+        importSaveBtn.setTextSize(11f);
+        importSaveBtn.setOnClickListener(v -> pickSaveToImport());
+        modalMetaBox.addView(importSaveBtn);
 
         /* Footer buttons declared before card loop so card clicks update selection IN-PLACE without rebuilding or scrolling to top */
         final Button btnDel = theme.makeActionButton(this, "Excluir", false, false);
@@ -1758,7 +1836,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             empty.setPadding(dp(20), dp(40), dp(20), dp(40));
             modalBodyContainer.addView(empty);
         } else {
-            Bitmap fallbackThumb = LauncherTheme.loadLauncherBg(this, theme);
+            Bitmap fallbackThumb = getFallbackThumbBitmap();
             for (final EssSaveParser.SaveEntry s : cachedSaves) {
                 final boolean isSel = loadMultiSelect
                     ? multiSaveFiles.contains(s.fileName)
@@ -1945,11 +2023,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (gameRoot.isEmpty() || !hasAllStorageAccess()) {
             cachedMods = new ArrayList<>();
             cachedPlugins = new ArrayList<>();
+            cachedSkseAvailable = false;
             return;
         }
         ModManager mm = new ModManager(gameRoot);
         cachedMods = mm.loadMods();
         cachedPlugins = mm.loadPlugins();
+        cachedSkseAvailable = hasSkse173Installed(gameRoot);
     }
 
     private void renderModsModal() {
@@ -1970,29 +2050,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalHeaderLeftBox.addView(metaTv);
 
         if ("mods".equals(activeModsTab)) {
-            boolean skseAvailable = hasSkse173Installed(gameRoot);
+            boolean skseAvailable = cachedSkseAvailable;
             TextView skseBadge = skseAvailable
                 ? makeStatusBadge("✓ " + tr("SKSE ENCONTRADO"), 0x3316A34A, 0xFF22C55E, 0xFF4ADE80)
                 : makeStatusBadge("✕ " + tr("SKSE NÃO ENCONTRADO"), 0x33DC2626, 0xFFEF4444, 0xFFFCA5A5);
+            skseBadge.setTextSize(10.5f);
+            skseBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
             modalMetaBox.addView(skseBadge);
 
-            Button modMultiBtn = theme.makeActionButton(
-                this, modsMultiSelect ? "✓ Multiseleção Ativa" : "Multiseleção", modsMultiSelect, false);
-            modMultiBtn.setMinHeight(dp(28));
-            modMultiBtn.setMinimumWidth(dp(86));
-            modMultiBtn.setTextSize(11f);
-            modMultiBtn.setOnClickListener(v -> {
-                modsMultiSelect = !modsMultiSelect;
-                if (!modsMultiSelect) multiModIds.clear();
-                renderModal();
-            });
-            LinearLayout.LayoutParams mmlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            mmlp.leftMargin = dp(8);
-            modalMetaBox.addView(modMultiBtn, mmlp);
+            if (!skseAvailable && installValid) {
+                Button btnInstallSkse = theme.makeActionButton(this, "Instalar SKSE", true, false);
+                btnInstallSkse.setMinHeight(dp(25));
+                btnInstallSkse.setMinimumHeight(dp(25));
+                btnInstallSkse.setMinWidth(dp(84));
+                btnInstallSkse.setMinimumWidth(dp(84));
+                btnInstallSkse.setTextSize(10.5f);
+                btnInstallSkse.setPadding(dp(9), dp(2), dp(9), dp(2));
+                btnInstallSkse.setOnClickListener(v -> promptAndPickSkseArchive());
+                LinearLayout.LayoutParams skLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                skLp.leftMargin = dp(6);
+                modalMetaBox.addView(btnInstallSkse, skLp);
+            }
         }
 
-        /* Exclusive 2-tab bar: Mods | Plugins */
+        /* Exclusive 2-tab bar: Mods | Plugins  +  [Multiseleção]  +  [↻ Atualizar] */
         Button tMods = theme.makeTabButton(this, "Mods", "mods".equals(activeModsTab));
         Button tPlg  = theme.makeTabButton(this, "Plugins", "plugins".equals(activeModsTab));
         tMods.setOnClickListener(v -> { activeModsTab = "mods"; renderModal(); });
@@ -2003,6 +2085,58 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             renderModal();
         });
         addTabButtons(tMods, tPlg);
+
+        View tabSpacer = new View(this);
+        modalTabsBar.addView(tabSpacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
+
+        if ("mods".equals(activeModsTab)) {
+            Button modMultiBtn = theme.makeActionButton(
+                this, modsMultiSelect ? "✓ Multiseleção Ativa" : "Multiseleção", modsMultiSelect, false);
+            modMultiBtn.setMinHeight(dp(26));
+            modMultiBtn.setMinimumHeight(dp(26));
+            modMultiBtn.setMinWidth(dp(84));
+            modMultiBtn.setMinimumWidth(dp(84));
+            modMultiBtn.setTextSize(10.5f);
+            modMultiBtn.setPadding(dp(10), dp(2), dp(10), dp(2));
+            modMultiBtn.setOnClickListener(v -> {
+                modsMultiSelect = !modsMultiSelect;
+                if (!modsMultiSelect) multiModIds.clear();
+                renderModal();
+            });
+            LinearLayout.LayoutParams mmlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mmlp.leftMargin = dp(8);
+            modalTabsBar.addView(modMultiBtn, mmlp);
+        }
+
+        View refreshWheelBtn = makeModRefreshWheelButton();
+        refreshWheelBtn.setOnClickListener(v -> {
+            final String rootSnap = gameRoot;
+            final boolean hasPerm = hasAllStorageAccess();
+            launcherIoExecutor.execute(() -> {
+                final List<ModManager.ModEntry> fm;
+                final List<ModManager.PluginEntry> fp;
+                final boolean fSkse = !rootSnap.isEmpty() && hasPerm && hasSkse173Installed(rootSnap);
+                if (!rootSnap.isEmpty() && hasPerm) {
+                    ModManager mmr = new ModManager(rootSnap);
+                    fm = mmr.loadMods();
+                    fp = mmr.loadPlugins();
+                } else {
+                    fm = new ArrayList<>();
+                    fp = new ArrayList<>();
+                }
+                runOnUiThread(() -> {
+                    cachedMods = fm;
+                    cachedPlugins = fp;
+                    cachedSkseAvailable = fSkse;
+                    if ("mods".equals(currentModal)) renderModal();
+                    Toast.makeText(this, tr("Lista de mods e plugins atualizada."), Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
+        LinearLayout.LayoutParams rflp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        rflp.leftMargin = dp(8);
+        modalTabsBar.addView(refreshWheelBtn, rflp);
 
         if ("mods".equals(activeModsTab)) {
             renderModsTabBody();
@@ -2034,48 +2168,240 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    private FrameLayout makeModActiveDot(boolean enabled) {
-        FrameLayout wrap = new FrameLayout(this);
-        wrap.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-        View dot = new View(this);
+    /** Crisp circular refresh wheel icon button (↻) matching the active launcher theme */
+    private View makeModRefreshWheelButton() {
+        final int strokeCol = theme.frost;
+        final int bgCol = theme.panelBg;
+        final int borderCol = theme.rowBorder;
+        View v = new View(this) {
+            private final Paint pArc = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint pArrow = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final RectF oval = new RectF();
+            private final Path arrow = new Path();
+            @Override
+            protected void onDraw(Canvas c) {
+                super.onDraw(c);
+                float w = getWidth(), h = getHeight();
+                float cx = w * 0.5f, cy = h * 0.5f;
+                float r = Math.min(w, h) * 0.28f;
+                pArc.setStyle(Paint.Style.STROKE);
+                pArc.setStrokeWidth(Math.max(2f, dp(1.8f)));
+                pArc.setStrokeCap(Paint.Cap.ROUND);
+                pArc.setColor(strokeCol);
+                oval.set(cx - r, cy - r, cx + r, cy + r);
+                c.drawArc(oval, -55f, 285f, false, pArc);
+
+                /* Arrowhead at the end of the clockwise wheel arc (~-55 deg) */
+                double rad = Math.toRadians(-55.0);
+                float ax = cx + (float) (r * Math.cos(rad));
+                float ay = cy + (float) (r * Math.sin(rad));
+                float sz = Math.max(3.5f, dp(3.4f));
+                pArrow.setStyle(Paint.Style.FILL);
+                pArrow.setColor(strokeCol);
+                arrow.reset();
+                arrow.moveTo(ax + sz * 0.55f, ay + sz * 0.55f);
+                arrow.lineTo(ax - sz * 0.95f, ay + sz * 0.15f);
+                arrow.lineTo(ax + sz * 0.15f, ay - sz * 0.95f);
+                arrow.close();
+                c.drawPath(arrow, pArrow);
+            }
+        };
         GradientDrawable gd = new GradientDrawable();
         gd.setShape(GradientDrawable.OVAL);
+        gd.setColor(bgCol);
+        gd.setStroke(dp(1.2f), borderCol);
+        v.setBackground(gd);
+        v.setContentDescription(tr("Atualizar"));
+        LauncherTheme.attachPressFeedback(v);
+        return v;
+    }
+
+    /** Green/Gray ON-OFF pill switch paired with Ativo/Inativo status text right next to it */
+    private LinearLayout makeModActiveSwitchControl(boolean enabled) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.HORIZONTAL);
+        wrap.setGravity(Gravity.CENTER_VERTICAL);
+        wrap.setPadding(dp(2), dp(2), dp(6), dp(2));
+
+        FrameLayout track = new FrameLayout(this);
+        GradientDrawable tgd = new GradientDrawable();
+        tgd.setCornerRadius(dp(10));
         if (enabled) {
-            gd.setColor(0xFF22C55E);
-            gd.setStroke(dp(2f), 0xFF86EFAC);
+            tgd.setColor(0xFF16A34A);
+            tgd.setStroke(dp(1f), 0xFF4ADE80);
         } else {
-            gd.setColor(0x2264748B);
-            gd.setStroke(dp(2f), theme.isNeve ? 0xFF94A3B8 : 0xFF64748B);
+            tgd.setColor(theme.isNeve ? 0xFF94A3B8 : 0xFF475569);
+            tgd.setStroke(dp(1f), theme.isNeve ? 0xFF64748B : 0xFF64748B);
         }
-        dot.setBackground(gd);
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER);
-        wrap.addView(dot, dlp);
+        track.setBackground(tgd);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(dp(36), dp(19));
+        wrap.addView(track, trLp);
+
+        View thumb = new View(this);
+        GradientDrawable thGd = new GradientDrawable();
+        thGd.setShape(GradientDrawable.OVAL);
+        thGd.setColor(0xFFFFFFFF);
+        thumb.setBackground(thGd);
+        FrameLayout.LayoutParams thLp = new FrameLayout.LayoutParams(
+            dp(13), dp(13), (enabled ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL);
+        if (enabled) thLp.rightMargin = dp(3);
+        else thLp.leftMargin = dp(3);
+        track.addView(thumb, thLp);
+
+        TextView stTv = new TextView(this);
+        stTv.setText(tr(enabled ? "Ativo" : "Inativo"));
+        stTv.setTextColor(enabled ? theme.activeGreen : theme.muted);
+        stTv.setTextSize(10.5f);
+        stTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        stTv.setSingleLine(true);
+        stTv.setMinWidth(dp(42));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.leftMargin = dp(6);
+        wrap.addView(stTv, sLp);
+
         LauncherTheme.attachPressFeedback(wrap);
         return wrap;
+    }
+
+    /** Custom launcher-themed blue progress bar modal (replaces legacy Android ProgressDialog) */
+    private final class LauncherProgressModal {
+        final AlertDialog dialog;
+        final TextView titleTv;
+        final TextView statusTv;
+        final TextView pctTv;
+        final ProgressBar pb;
+
+        LauncherProgressModal(String title, String initialStatus) {
+            LinearLayout box = new LinearLayout(MainActivity.this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(16), dp(14), dp(16), dp(14));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(theme.panelBg);
+            bg.setStroke(dp(1.2f), theme.frost);
+            bg.setCornerRadius(dp(6));
+            box.setBackground(bg);
+
+            LinearLayout topRow = new LinearLayout(MainActivity.this);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            titleTv = new TextView(MainActivity.this);
+            titleTv.setText(title);
+            titleTv.setTextColor(theme.text);
+            titleTv.setTextSize(13.5f);
+            titleTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            topRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            pctTv = new TextView(MainActivity.this);
+            pctTv.setText("");
+            pctTv.setTextColor(theme.frost);
+            pctTv.setTextSize(11.5f);
+            pctTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            topRow.addView(pctTv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            box.addView(topRow);
+
+            statusTv = new TextView(MainActivity.this);
+            statusTv.setText(initialStatus);
+            statusTv.setTextColor(theme.muted);
+            statusTv.setTextSize(11.5f);
+            statusTv.setMaxLines(2);
+            statusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            stLp.topMargin = dp(6);
+            box.addView(statusTv, stLp);
+
+            pb = new ProgressBar(MainActivity.this, null, android.R.attr.progressBarStyleHorizontal);
+            pb.setMax(100);
+            pb.setIndeterminate(true);
+
+            /* Launcher blue bar drawable (matching sky/frost blue progress theme) */
+            GradientDrawable trackDr = new GradientDrawable();
+            trackDr.setCornerRadius(dp(5));
+            trackDr.setColor(theme.isNeve ? 0xFFDCE6F2 : 0xFF1E293B);
+            trackDr.setStroke(dp(1f), theme.isNeve ? 0xFFB6C8DC : 0xFF334155);
+
+            GradientDrawable fillDr = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{ 0xFF0284C7, 0xFF38BDF8 });
+            fillDr.setCornerRadius(dp(5));
+            ClipDrawable clipDr = new ClipDrawable(fillDr, Gravity.START, ClipDrawable.HORIZONTAL);
+            LayerDrawable layer = new LayerDrawable(new Drawable[]{ trackDr, clipDr });
+            layer.setId(0, android.R.id.background);
+            layer.setId(1, android.R.id.progress);
+            pb.setProgressDrawable(layer);
+            if (pb.getIndeterminateDrawable() != null) {
+                pb.getIndeterminateDrawable().mutate().setColorFilter(0xFF0EA5E9, PorterDuff.Mode.SRC_IN);
+            }
+
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
+            pbLp.topMargin = dp(10);
+            box.addView(pb, pbLp);
+
+            dialog = new AlertDialog.Builder(MainActivity.this)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            }
+            dialog.show();
+        }
+
+        void update(String msg, int pct) {
+            if (msg != null) statusTv.setText(msg);
+            if (pct < 0) {
+                pb.setIndeterminate(true);
+                pctTv.setText("");
+            } else {
+                int clamped = Math.max(0, Math.min(100, pct));
+                pb.setIndeterminate(false);
+                pb.setProgress(clamped);
+                pctTv.setText(clamped + "%");
+            }
+        }
+
+        void dismiss() {
+            try { if (dialog != null && dialog.isShowing()) dialog.dismiss(); } catch (Throwable ignored) {}
+        }
     }
 
     private void renderModsTabBody() {
         final List<LinearLayout> modRows = new ArrayList<>(cachedMods.size());
         final List<CheckBox> modMultiChecks = new ArrayList<>(cachedMods.size());
-        final Button btnBatchDisable = theme.makeActionButton(this, "Desativar (0)", false, false);
-        final Button btnBatchDelete  = theme.makeActionButton(this, "Excluir (0)", false, true);
-        final Button btnSelectAllMods = theme.makeActionButton(this, "Sel. Todos", false, false);
+        final Button btnBatchEnable  = theme.makeFooterButton(this, "Ativar (0)", true);
+        final Button btnBatchDisable = theme.makeFooterButton(this, "Desativar (0)", false);
+        final Button btnBatchDelete  = theme.makeFooterButton(this, "Excluir (0)", false);
+        final Button btnSelectAllMods = theme.makeFooterButton(this, "Sel. Todos", false);
 
         final Runnable syncModMultiUi = () -> {
             if (!modsMultiSelect) return;
             int selCount = 0;
+            int selDisabledCount = 0;
+            int selEnabledCount = 0;
             for (int i = 0; i < modRows.size() && i < cachedMods.size(); i++) {
                 ModManager.ModEntry me = cachedMods.get(i);
                 boolean sel = multiModIds.contains(me.id);
-                if (sel) selCount++;
+                if (sel) {
+                    selCount++;
+                    if (me.enabled) selEnabledCount++;
+                    else selDisabledCount++;
+                }
                 modRows.get(i).setBackground(theme.rowCardBg(this, sel));
                 if (i < modMultiChecks.size() && modMultiChecks.get(i) != null) {
                     modMultiChecks.get(i).setChecked(sel);
                 }
             }
-            btnBatchDisable.setText(tr("Desativar") + " (" + selCount + ")");
+            btnBatchEnable.setText(tr("Ativar") + " (" + selDisabledCount + ")");
+            btnBatchDisable.setText(tr("Desativar") + " (" + selEnabledCount + ")");
             btnBatchDelete.setText(tr("Excluir") + " (" + selCount + ")");
-            theme.styleActionButton(this, btnBatchDisable, false, selCount == 0, false);
+            theme.styleActionButton(this, btnBatchEnable, true, selDisabledCount == 0, false);
+            theme.styleActionButton(this, btnBatchDisable, false, selEnabledCount == 0, false);
             theme.styleActionButton(this, btnBatchDelete, false, selCount == 0, selCount > 0);
             boolean allSel = !cachedMods.isEmpty() && selCount == cachedMods.size();
             btnSelectAllMods.setText(tr(allSel ? "Limpar" : "Sel. Todos"));
@@ -2097,8 +2423,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             tv.setPadding(dp(20), dp(40), dp(20), dp(40));
             modalBodyContainer.addView(tv);
         } else {
-            ModManager mm = new ModManager(gameRoot);
-            Bitmap fallback = LauncherTheme.loadLauncherBg(this, theme);
+            final ModManager mm = new ModManager(gameRoot);
+            final Bitmap fallback = getFallbackThumbBitmap();
+            final int thumbW = dp(52), thumbH = dp(38);
             for (int i = 0; i < cachedMods.size(); i++) {
                 final int idx = i;
                 final ModManager.ModEntry m = cachedMods.get(i);
@@ -2108,10 +2435,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setBackground(theme.rowCardBg(this, modsMultiSelect ? isMultiSel : m.enabled));
-                row.setPadding(dp(12), dp(8), dp(12), dp(8));
+                row.setPadding(dp(10), dp(5), dp(10), dp(5));
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rlp.bottomMargin = dp(8);
+                rlp.bottomMargin = dp(5);
 
                 CheckBox mChkRef = null;
                 if (modsMultiSelect) {
@@ -2122,14 +2449,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     mChk.setFocusable(false);
                     LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    chLp.rightMargin = dp(6);
+                    chLp.rightMargin = dp(4);
                     row.addView(mChk, chLp);
                     mChkRef = mChk;
                 }
 
-                /* Round green active-status indicator (clearly distinct from square multi-select checkbox) */
-                FrameLayout activeDot = makeModActiveDot(m.enabled);
-                activeDot.setOnClickListener(v -> {
+                /* Green/Gray ON-OFF Switch + Ativo/Inativo status label right beside it */
+                LinearLayout activeSwitch = makeModActiveSwitchControl(m.enabled);
+                activeSwitch.setOnClickListener(v -> {
                     if (modsMultiSelect) {
                         if (multiModIds.contains(m.id)) multiModIds.remove(m.id);
                         else multiModIds.add(m.id);
@@ -2148,27 +2475,46 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             }
                         }
                     }
-                    renderModal();
-                });
-                row.addView(activeDot);
-
-                ImageView iv = new ImageView(this);
-                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                File pf = mm.getPreviewFile(m);
-                if (pf != null) {
-                    String cacheKey = pf.getAbsolutePath();
-                    Bitmap b = modPreviewCache.get(cacheKey);
-                    if (b == null || b.isRecycled()) {
-                        b = decodeSampledFile(pf, dp(64), dp(48));
-                        if (b != null) modPreviewCache.put(cacheKey, b);
+                    if (installValid) {
+                        applyModsDeploymentAsync(m.name + (m.enabled ? " " + tr("ativado.") : " " + tr("desativado.")));
+                    } else {
+                        renderModal();
                     }
-                    iv.setImageBitmap(b != null ? b : fallback);
-                } else if (fallback != null) {
-                    iv.setImageBitmap(fallback);
+                });
+                row.addView(activeSwitch);
+
+                final ImageView iv = new ImageView(this);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                final String modThumbKey = m.id;
+                Bitmap cachedThumb;
+                synchronized (modPreviewCache) {
+                    cachedThumb = modPreviewCache.get(modThumbKey);
                 }
-                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(56), dp(42));
-                ilp.leftMargin = dp(6);
-                ilp.rightMargin = dp(12);
+                if (cachedThumb != null && !cachedThumb.isRecycled()) {
+                    iv.setImageBitmap(cachedThumb);
+                } else {
+                    if (fallback != null) iv.setImageBitmap(fallback);
+                    iv.setTag(modThumbKey);
+                    modThumbExecutor.execute(() -> {
+                        try {
+                            File pf = mm.getPreviewFile(m);
+                            if (pf == null) return;
+                            Bitmap decoded = decodeSampledFile(pf, thumbW, thumbH);
+                            if (decoded != null) {
+                                synchronized (modPreviewCache) {
+                                    if (modPreviewCache.size() > 64) modPreviewCache.clear();
+                                    modPreviewCache.put(modThumbKey, decoded);
+                                }
+                                runOnUiThread(() -> {
+                                    if (modThumbKey.equals(iv.getTag())) iv.setImageBitmap(decoded);
+                                });
+                            }
+                        } catch (Throwable ignored) {}
+                    });
+                }
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(44), dp(32));
+                ilp.leftMargin = dp(4);
+                ilp.rightMargin = dp(10);
                 row.addView(iv, ilp);
 
                 LinearLayout info = new LinearLayout(this);
@@ -2178,7 +2524,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 String fomodTag = m.hasFomod ? "  [FOMOD]" : "";
                 nameTv.setText(m.name + ver + fomodTag);
                 nameTv.setTextColor(theme.text);
-                nameTv.setTextSize(13.5f);
+                nameTv.setTextSize(12.5f);
+                nameTv.setSingleLine(true);
+                nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 nameTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
                 info.addView(nameTv);
 
@@ -2187,33 +2535,34 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (!m.author.isEmpty()) meta = tr("por") + " " + m.author + " — " + meta;
                 descTv.setText(meta);
                 descTv.setTextColor(theme.muted);
-                descTv.setTextSize(11.5f);
-                descTv.setMaxLines(2);
+                descTv.setTextSize(10.5f);
+                descTv.setMaxLines(1);
+                descTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 info.addView(descTv);
                 row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                TextView stTv = new TextView(this);
-                stTv.setText(tr(m.enabled ? "Ativo" : "Inativo"));
-                stTv.setTextColor(m.enabled ? theme.activeGreen : theme.muted);
-                stTv.setTextSize(12f);
-                stTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-                stTv.setPadding(dp(8), 0, dp(8), 0);
-                row.addView(stTv);
 
                 if (!modsMultiSelect) {
                     Button upBtn = makeSmallOrderBtn("▲");
                     upBtn.setOnClickListener(v -> {
-                        if (idx > 0) { Collections.swap(cachedMods, idx, idx - 1); renderModal(); }
+                        if (idx > 0) {
+                            Collections.swap(cachedMods, idx, idx - 1);
+                            if (installValid) applyModsDeploymentAsync(tr("Ordem de mods atualizada."));
+                            else renderModal();
+                        }
                     });
                     Button dnBtn = makeSmallOrderBtn("▼");
                     dnBtn.setOnClickListener(v -> {
-                        if (idx + 1 < cachedMods.size()) { Collections.swap(cachedMods, idx, idx + 1); renderModal(); }
+                        if (idx + 1 < cachedMods.size()) {
+                            Collections.swap(cachedMods, idx, idx + 1);
+                            if (installValid) applyModsDeploymentAsync(tr("Ordem de mods atualizada."));
+                            else renderModal();
+                        }
                     });
                     Button rmBtn = makeSmallOrderBtn("✕");
                     rmBtn.setTextColor(theme.danger);
                     rmBtn.setOnClickListener(v -> confirmUninstallMod(m));
 
-                    LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(dp(28), dp(26));
+                    LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(dp(26), dp(24));
                     obLp.leftMargin = dp(4);
                     row.addView(upBtn, obLp);
                     row.addView(dnBtn, obLp);
@@ -2245,6 +2594,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
                 syncModMultiUi.run();
             });
+            btnBatchEnable.setOnClickListener(v -> batchEnableSelectedMods());
             btnBatchDisable.setOnClickListener(v -> batchDisableSelectedMods());
             btnBatchDelete.setOnClickListener(v -> confirmBatchDeleteSelectedMods());
             Button btnExitMulti = theme.makeFooterButton(this, "Cancelar", false);
@@ -2253,22 +2603,47 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 multiModIds.clear();
                 renderModal();
             });
-            addFooterButtons(btnSelectAllMods, btnBatchDisable, btnBatchDelete, btnExitMulti);
+            addFooterButtons(btnSelectAllMods, btnBatchEnable, btnBatchDisable, btnBatchDelete, btnExitMulti);
         } else {
-            /* Footer: INSTALAR | Aplicar | Voltar */
+            /* Footer: INSTALAR | Voltar (toggles, reorder and multi-select apply immediately) */
             Button btnInstall = theme.makeFooterButton(this, "Instalar", true);
             theme.styleActionButton(this, btnInstall, true, !installValid, false);
             btnInstall.setOnClickListener(v -> pickModArchive());
 
-            Button btnApply = theme.makeFooterButton(this, "Aplicar", true);
-            theme.styleActionButton(this, btnApply, true, !installValid, false);
-            btnApply.setOnClickListener(v -> applyModsDeploymentAsync());
-
             Button btnBack = theme.makeFooterButton(this, "Voltar", false);
             btnBack.setOnClickListener(v -> closeModal());
 
-            addFooterButtons(btnInstall, btnApply, btnBack);
+            addFooterButtons(btnInstall, btnBack);
         }
+    }
+
+    private void batchEnableSelectedMods() {
+        if (multiModIds.isEmpty()) return;
+        int enabledCount = 0;
+        for (ModManager.ModEntry m : cachedMods) {
+            if (multiModIds.contains(m.id) && !m.enabled) {
+                m.enabled = true;
+                enabledCount++;
+                if (!m.plugins.isEmpty()) {
+                    for (String pl : m.plugins) {
+                        pendingReenabledPlugins.add(pl);
+                        for (ModManager.PluginEntry pe : cachedPlugins) {
+                            if (pe.filename.equalsIgnoreCase(pl)) {
+                                pe.active = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        modsMultiSelect = false;
+        multiModIds.clear();
+        if (enabledCount == 0) {
+            renderModal();
+            Toast.makeText(this, tr("Os mods selecionados já estavam ativados."), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        applyModsDeploymentAsync();
     }
 
     private void batchDisableSelectedMods() {
@@ -2298,10 +2673,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             .setTitle(tr("Excluir Mods Selecionados"))
             .setMessage(tr("Remover permanentemente ") + cnt + tr(" mod(s) selecionado(s) e restaurar eventuais arquivos vanilla?"))
             .setPositiveButton(tr("Excluir"), (d, w) -> {
-                final ProgressDialog pd = new ProgressDialog(this);
-                pd.setMessage(tr("Removendo ") + cnt + tr(" mod(s)..."));
-                pd.setCancelable(false);
-                pd.show();
+                final LauncherProgressModal pd = new LauncherProgressModal(
+                    tr("Desinstalar Mod"), tr("Removendo ") + cnt + tr(" mod(s)..."));
                 new Thread(() -> {
                     try {
                         int removed = new ModManager(gameRoot).uninstallMods(toDelete);
@@ -2342,10 +2715,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setBackground(theme.rowCardBg(this, p.active));
-                row.setPadding(dp(12), dp(7), dp(12), dp(7));
+                row.setPadding(dp(10), dp(4), dp(10), dp(4));
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rlp.bottomMargin = dp(6);
+                rlp.bottomMargin = dp(4);
 
                 CheckBox chk = new CheckBox(this);
                 theme.styleCheckBox(chk);
@@ -2354,6 +2727,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 chk.setOnCheckedChangeListener((b, c) -> {
                     if (!p.locked) {
                         p.active = c;
+                        persistPluginsNow();
                         renderModal();
                     }
                 });
@@ -2403,24 +2777,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
         }
 
-        /* Footer: Aplicar | Voltar (NO INSTALAR button on Plugins tab!) */
-        Button btnApply = theme.makeFooterButton(this, "Aplicar", true);
-        theme.styleActionButton(this, btnApply, true, !installValid, false);
-        btnApply.setOnClickListener(v -> {
-            try {
-                new ModManager(gameRoot).savePlugins(cachedPlugins);
-                rescanModsAndPlugins();
-                renderModal();
-                Toast.makeText(this, tr("Ordem de plugins (plugins.txt + loadorder.txt) salva!"), Toast.LENGTH_SHORT).show();
-            } catch (Exception e) {
-                Toast.makeText(this, tr("Erro ao salvar plugins: ") + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        });
-
+        /* Footer: Voltar (plugin toggle & reorder persist automatically) */
         Button btnBack = theme.makeFooterButton(this, "Voltar", false);
         btnBack.setOnClickListener(v -> closeModal());
 
-        addFooterButtons(btnApply, btnBack);
+        addFooterButtons(btnBack);
+    }
+
+    private void persistPluginsNow() {
+        if (!installValid) return;
+        try {
+            new ModManager(gameRoot).savePlugins(cachedPlugins);
+        } catch (Exception e) {
+            Toast.makeText(this, tr("Erro ao salvar plugins: ") + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private boolean canMovePlugin(int idx, int delta) {
@@ -2436,6 +2806,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void movePlugin(int idx, int delta) {
         if (!canMovePlugin(idx, delta)) return;
         Collections.swap(cachedPlugins, idx, idx + delta);
+        persistPluginsNow();
         renderModal();
     }
 
@@ -2462,10 +2833,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void handleSelectedModArchiveUri(final Uri uri) {
-        final ProgressDialog pd = new ProgressDialog(this);
-        pd.setMessage(tr("Analisando arquivo de mod (.zip/.7z/.rar)..."));
-        pd.setCancelable(false);
-        pd.show();
+        final LauncherProgressModal pd = new LauncherProgressModal(
+            tr("Instalando Mod"), tr("Analisando arquivo de mod (.zip/.7z/.rar)..."));
 
         new Thread(() -> {
             File tmpFile = null;
@@ -2491,7 +2860,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     if (ins.hasFomod && ins.fomodConfig != null) {
                         FomodWizardDialog wiz = new FomodWizardDialog(
                             MainActivity.this, theme, ins, mm.createFomodEnvContext(),
-                            (modName, plan) -> confirmConflictsAndInstallMod(mm, ins, modName, plan, finalTmp));
+                            (modName, plan) -> confirmConflictsAndInstallMod(mm, ins, modName, plan, finalTmp),
+                            () -> {
+                                finalTmp.delete();
+                                Toast.makeText(MainActivity.this, tr("Instalação cancelada."), Toast.LENGTH_SHORT).show();
+                            });
                         wiz.show();
                     } else {
                         String summary = tr("Nome: ") + ins.info.name
@@ -2678,17 +3051,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             final String modName,
             final Map<String, String> dstToSrcPlan,
             final File cleanupTmp) {
-        final ProgressDialog pd = new ProgressDialog(this);
-        pd.setMessage("Extraindo e instalando '" + modName + "'...");
-        pd.setCancelable(false);
-        pd.show();
+        final LauncherProgressModal pd = new LauncherProgressModal(
+            tr("Instalando Mod") + " — " + modName, tr("Extraindo e verificando arquivos..."));
 
         new Thread(() -> {
             try {
                 final ModManager.ModEntry installed = mm.installFromPlan(
                     ins, modName, dstToSrcPlan, true,
-                    (done, total, cur) -> runOnUiThread(() ->
-                        pd.setMessage("Extraindo (" + done + "/" + total + ")...\n" + cur)));
+                    (done, total, cur) -> {
+                        final boolean isDeploy = cur != null && cur.startsWith("Data/");
+                        final int rawPct = total > 0 ? (done * 100 / total) : 0;
+                        final int pct = isDeploy ? (75 + (rawPct * 25) / 100) : ((rawPct * 75) / 100);
+                        final String label = isDeploy
+                            ? tr("Verificando e aplicando arquivos em Data/...")
+                            : (tr("Extraindo") + " (" + done + "/" + total + ")...");
+                        runOnUiThread(() -> pd.update(label, pct));
+                    });
                 if (cleanupTmp != null) cleanupTmp.delete();
                 runOnUiThread(() -> {
                     pd.dismiss();
@@ -2696,7 +3074,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     renderModal();
                     Toast.makeText(MainActivity.this,
                         "Mod instalado: " + installed.name + " (" + installed.files.size() + " arquivos)",
-                        Toast.LENGTH_LONG).show();
+                        Toast.LENGTH_SHORT).show();
                 });
             } catch (final Exception e) {
                 if (cleanupTmp != null) cleanupTmp.delete();
@@ -2713,10 +3091,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void applyModsDeploymentAsync() {
-        final ProgressDialog pd = new ProgressDialog(this);
-        pd.setMessage(tr("Aplicando mods na pasta Data/..."));
-        pd.setCancelable(false);
-        pd.show();
+        applyModsDeploymentAsync(tr("Mods aplicados e plugins.txt atualizado!"));
+    }
+
+    private void applyModsDeploymentAsync(final String doneToastMsg) {
+        final LauncherProgressModal pd = new LauncherProgressModal(
+            tr("GERENCIADOR DE MODS"), tr("Aplicando mods na pasta Data/..."));
 
         final Set<String> reenableSet = new HashSet<>(pendingReenabledPlugins);
         pendingReenabledPlugins.clear();
@@ -2725,17 +3105,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             try {
                 ModManager mm = new ModManager(gameRoot);
                 mm.saveMods(cachedMods);
-                mm.applyDeployment(cachedMods, reenableSet);
+                mm.applyDeployment(cachedMods, reenableSet, (done, total, cur) -> {
+                    final int pct = total > 0 ? (done * 100 / total) : 100;
+                    runOnUiThread(() -> pd.update(tr("Verificando e aplicando arquivos em Data/..."), pct));
+                });
                 runOnUiThread(() -> {
                     pd.dismiss();
                     rescanModsAndPlugins();
                     renderModal();
-                    Toast.makeText(MainActivity.this, tr("Mods aplicados e plugins.txt atualizado!"), Toast.LENGTH_SHORT).show();
+                    if (doneToastMsg != null && !doneToastMsg.isEmpty()) {
+                        Toast.makeText(MainActivity.this, doneToastMsg, Toast.LENGTH_SHORT).show();
+                    }
                 });
             } catch (final Exception e) {
                 runOnUiThread(() -> {
                     pd.dismiss();
-                    Toast.makeText(MainActivity.this, tr("Erro: ") + e.getMessage(), Toast.LENGTH_LONG).show();
+                    rescanModsAndPlugins();
+                    renderModal();
+                    new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(tr("Falha na Instalação"))
+                        .setMessage(e.getMessage() != null ? e.getMessage() : e.toString())
+                        .setPositiveButton("OK", null)
+                        .show();
                 });
             }
         }).start();
@@ -2746,10 +3137,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             .setTitle(tr("Desinstalar Mod"))
             .setMessage(tr("Remover '") + mod.name + tr("' e restaurar eventuais arquivos vanilla?"))
             .setPositiveButton(tr("Remover"), (d, w) -> {
-                final ProgressDialog pd = new ProgressDialog(this);
-                pd.setMessage(tr("Removendo '") + mod.name + "'...");
-                pd.setCancelable(false);
-                pd.show();
+                final LauncherProgressModal pd = new LauncherProgressModal(
+                    tr("Desinstalar Mod"), tr("Removendo '") + mod.name + "'...");
                 new Thread(() -> {
                     try {
                         new ModManager(gameRoot).uninstallMod(mod.id);
@@ -2769,6 +3158,121 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             })
             .setNegativeButton(tr("Cancelar"), null)
             .show();
+    }
+
+    private void promptAndPickSkseArchive() {
+        new AlertDialog.Builder(this)
+            .setTitle(tr("Instalar SKSE 1.7.3 Oficial"))
+            .setMessage(tr("Selecione o pacote oficial do SKSE 1.7.3 (.7z, .zip ou .rar) baixado da Silverlock (ou skse_1_9_32.dll).\n\nO instalador varre todas as subpastas, instala cada arquivo no local correto da pasta do jogo e autentica a integridade arquivo por arquivo."))
+            .setPositiveButton(tr("Selecionar Arquivo"), (d, w) -> {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                startActivityForResult(intent, REQ_PICK_SKSE_ARCHIVE);
+            })
+            .setNegativeButton(tr("Cancelar"), null)
+            .show();
+    }
+
+    private void handleSelectedSkseArchiveUri(final Uri uri) {
+        final LauncherProgressModal pd = new LauncherProgressModal(
+            tr("Instalando SKSE 1.7.3"), tr("Analisando pacote oficial do SKSE 1.7.3..."));
+        new Thread(() -> {
+            File tmpFile = null;
+            try {
+                String origName = queryDisplayName(uri);
+                if (origName == null || origName.isEmpty()) origName = "skse_1_07_03.7z";
+                File cacheDir = new File(getCacheDir(), "skse_import");
+                cacheDir.mkdirs();
+                tmpFile = new File(cacheDir, origName.replaceAll("[^a-zA-Z0-9._-]", "_"));
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     FileOutputStream out = new FileOutputStream(tmpFile)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+
+                final File rootDir = new File(gameRoot);
+                final boolean isLooseDll = origName.toLowerCase(Locale.US).endsWith(".dll");
+                final SkseArchiveInstaller.ProgressListener pl = msg -> runOnUiThread(() -> {
+                    int pct = -1;
+                    if (msg != null) {
+                        int op = msg.indexOf('('), sl = msg.indexOf('/'), cl = msg.indexOf(')');
+                        if (op >= 0 && sl > op && cl > sl) {
+                            try {
+                                int a = Integer.parseInt(msg.substring(op + 1, sl).trim());
+                                int b = Integer.parseInt(msg.substring(sl + 1, cl).trim());
+                                if (b > 0) {
+                                    pct = msg.startsWith("Verificando")
+                                        ? (50 + (a * 50) / b)
+                                        : ((a * 50) / b);
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                    pd.update(msg, pct);
+                });
+
+                final SkseArchiveInstaller.InstallResult res = isLooseDll
+                    ? SkseArchiveInstaller.installLooseDll(tmpFile, rootDir, pl)
+                    : SkseArchiveInstaller.installFromArchive(tmpFile, rootDir, pl);
+
+                if (tmpFile != null) tmpFile.delete();
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    rescanModsAndPlugins();
+                    renderModal();
+                    if (res.ok) {
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("✓ skse_1_9_32.dll (PE32 32-bit, SHA-256: ").append(res.dllSha256Short).append("...)\n");
+                        if (res.pexVerified > 0) {
+                            sb.append("✓ Data/Scripts/: ").append(res.pexVerified)
+                              .append(" script(s) .pex verificados")
+                              .append(res.sksePexVerified ? " (SKSE.pex OK)" : "").append("\n");
+                        }
+                        if (res.pscVerified > 0) {
+                            sb.append("✓ Data/Scripts/Source/: ").append(res.pscVerified).append(" arquivo(s) .psc\n");
+                        }
+                        if (res.auxVerified > 0) {
+                            sb.append("✓ Arquivos auxiliares verificados: ").append(res.auxVerified).append("\n");
+                        }
+                        sb.append("\nTotal autenticado: ").append(res.totalVerified).append("/").append(res.totalPlanned).append(" arquivo(s).");
+                        for (String w : res.warnings) {
+                            sb.append("\n\n⚠ ").append(w);
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                            .setTitle(tr("SKSE 1.7.3 instalado e verificado!"))
+                            .setMessage(sb.toString())
+                            .setPositiveButton("OK", null)
+                            .show();
+                    } else {
+                        StringBuilder err = new StringBuilder();
+                        err.append(res.errorMessage);
+                        if (!res.failedFiles.isEmpty()) {
+                            err.append("\n\nArquivos com falha:");
+                            int lim = Math.min(res.failedFiles.size(), 6);
+                            for (int k = 0; k < lim; k++) err.append("\n• ").append(res.failedFiles.get(k));
+                            if (res.failedFiles.size() > lim) err.append("\n• ... (+").append(res.failedFiles.size() - lim).append(")");
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                            .setTitle(tr("Falha ao Instalar SKSE"))
+                            .setMessage(err.toString())
+                            .setPositiveButton("OK", null)
+                            .show();
+                    }
+                });
+            } catch (final Exception e) {
+                if (tmpFile != null) tmpFile.delete();
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(tr("Falha ao Instalar SKSE"))
+                        .setMessage(e.getMessage() != null ? e.getMessage() : e.toString())
+                        .setPositiveButton("OK", null)
+                        .show();
+                });
+            }
+        }).start();
     }
 
     /* =========================================================================
@@ -2965,14 +3469,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             if (aspectModeByUiIdx[i] == cfgAspect) { curAspUiIdx = i; break; }
         }
         Spinner spAsp = makeStyledSpinner(new String[]{ "16:9", "21:9", "4:3", "Nativa" }, curAspUiIdx, dp(90), pos -> {
+            boolean wasUw = isUltrawideFixAllowed();
             cfgAspect = aspectModeByUiIdx[Math.max(0, Math.min(aspectModeByUiIdx.length - 1, pos))];
+            if (!wasUw && isUltrawideFixAllowed()) cfgUltrawideFix = 1;
             syncPreviewRenderDimensions();
             renderModal();
         });
         Spinner spRes = makeStyledSpinner(
             buildResLabelsForAspect(cfgAspect),
             cfgRes, dp(172), pos -> {
+                boolean wasUw = isUltrawideFixAllowed();
                 cfgRes = pos;
+                if (!wasUw && isUltrawideFixAllowed()) cfgUltrawideFix = 1;
                 syncPreviewRenderDimensions();
                 renderModal();
             });
@@ -3256,6 +3764,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             "Compilação Assíncrona de Shaders (M9Async)",
             "Compila pipelines 3D em segundo plano (M9Async) sem travar a tela ou menus",
             cfgMalvyrAsync != 0, c -> cfgMalvyrAsync = c ? 1 : 0);
+
+        /* 5b. Relógio Calibrado pelo Sistema (CLOCK_MONOTONIC — ativo por padrão) */
+        boolean curMonoClock = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("use_monotonic_clock", true);
+        addOptCheckRow(
+            "Relógio Calibrado pelo Sistema (CLOCK_MONOTONIC)",
+            "Corrige câmera lenta ou animações travadas em Exynos/Custom ROMs (ativo por padrão)",
+            curMonoClock,
+            c -> getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean("use_monotonic_clock", c).apply());
+
+        /* 5c. RAM Saver (desligado por padrão; ativo por padrão em aparelhos <= 4 GB RAM) */
+        boolean curRamSaver = isRamSaverEnabled();
+        addOptCheckRow(
+            "RAM Saver (Limpeza Dinâmica)",
+            "Libera memória ociosa automaticamente (ativo por padrão em ≤ 4 GB)",
+            curRamSaver,
+            c -> getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean("ram_saver_enabled", c).apply());
 
         /* 6. Grade de Células (uGridsToLoad + uExterior Cell Buffer) — ÚLTIMA opção da lista Desempenho */
         int ugIdx = (cfgUgrids == 3) ? 1 : 0;
@@ -4601,6 +5125,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
      * Config Load / Save / Presets / MALVYR 9 & Audio Persistence
      * ========================================================================= */
 
+    private boolean isRamSaverEnabled() {
+        SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (sp.contains("ram_saver_enabled")) {
+            return sp.getBoolean("ram_saver_enabled", false);
+        }
+        /* Default ON for <= 4 GB devices (~<= 4608 MiB physical RAM); OFF by default for 6 GB+ */
+        long ramMb = GpuPresetDetector.totalRamMb(this);
+        return (ramMb > 0L && ramMb <= 4608L);
+    }
+
     private void applyQualityPresetFromNative(int quality) {
         try {
             int[] p = nativeGetPresetValues(quality);
@@ -4626,7 +5160,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         cfgCustomW = prof.customW;
         cfgCustomH = prof.customH;
         cfgStretch = 0;
-        cfgUltrawideFix = 0;
+        cfgUltrawideFix = 1;
         cfgUgrids = 5;
         cfgTexQ = prof.texQuality;
         cfgShadow = prof.shadowDetail;
@@ -4726,7 +5260,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 String gl = nativeGetGameLanguage(gameRoot);
                 if (gl != null && !gl.trim().isEmpty()) pendingGameLang = gl.trim().toUpperCase(Locale.US);
             } catch (Throwable ignored) {}
-            rescanModsAndPlugins();
+            final String rootAsync = gameRoot;
+            launcherIoExecutor.execute(() -> {
+                ModManager mm = new ModManager(rootAsync);
+                final List<ModManager.ModEntry> fm = mm.loadMods();
+                final List<ModManager.PluginEntry> fp = mm.loadPlugins();
+                final boolean fSkse = hasSkse173Installed(rootAsync);
+                runOnUiThread(() -> {
+                    cachedMods = fm;
+                    cachedPlugins = fp;
+                    cachedSkseAvailable = fSkse;
+                    if ("mods".equals(currentModal)) renderModal();
+                });
+            });
         }
         updateLoadButtonCounter();
         updateHomeStatusText();
@@ -5526,6 +6072,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         intent.putExtra("audio_amp", 0);
         intent.putExtra("stretch_to_screen", cfgStretch != 0 ? 1 : 0);
         intent.putExtra("ultrawide_fix", (isUltrawideFixAllowed() && cfgUltrawideFix != 0) ? 1 : 0);
+        intent.putExtra("use_monotonic_clock",
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("use_monotonic_clock", true));
+        intent.putExtra("ram_saver_enabled", isRamSaverEnabled());
         intent.putExtra("show_shader_indicator", isShaderIndicatorEnabled());
         int largeFontLvl = getLargeFontLevel();
         intent.putExtra("large_fonts_enabled", largeFontLvl > 0);
@@ -5573,7 +6122,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v0.6b r5";
+        return "v0.7b";
     }
 
     private boolean isTouchMapEnabled() {
@@ -5687,8 +6236,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void updateLoadButtonCounter() {
-        int count = (hasAllStorageAccess() && !gameRoot.isEmpty()) ? EssSaveParser.countSaves(gameRoot) : 0;
-        if (btnMainLoad != null) btnMainLoad.setText(tr("LOAD") + " (" + count + ")");
+        final String rootSnap = gameRoot;
+        final boolean hasPerm = hasAllStorageAccess();
+        if (!hasPerm || rootSnap == null || rootSnap.isEmpty()) {
+            if (btnMainLoad != null) btnMainLoad.setText(tr("LOAD") + " (0)");
+            return;
+        }
+        launcherIoExecutor.execute(() -> {
+            final int count = EssSaveParser.countSaves(rootSnap);
+            runOnUiThread(() -> {
+                if (btnMainLoad != null) btnMainLoad.setText(tr("LOAD") + " (" + count + ")");
+            });
+        });
     }
 
     private void updateHomeStatusText() {
@@ -5920,6 +6479,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
         } else if (requestCode == REQ_PICK_MOD_ARCHIVE) {
             handleSelectedModArchiveUri(uri);
+        } else if (requestCode == REQ_PICK_SKSE_ARCHIVE) {
+            handleSelectedSkseArchiveUri(uri);
         } else if (requestCode == REQ_IMPORT_INI) {
             handleImportIniUri(uri);
         } else if (requestCode == REQ_EXPORT_INI) {

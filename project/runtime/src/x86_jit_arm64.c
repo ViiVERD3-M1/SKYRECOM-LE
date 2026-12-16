@@ -408,6 +408,35 @@ static inline void em_zip2_2d(arm64_emit_t* e, int vd, int vn, int vm) { em_put(
 static inline void em_trn1_4s(arm64_emit_t* e, int vd, int vn, int vm) { em_put(e, 0x4E802800u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
 static inline void em_trn2_4s(arm64_emit_t* e, int vd, int vn, int vm) { em_put(e, 0x4E806800u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
 
+static inline void em_add16b(arm64_emit_t* e, int vd, int vn, int vm)  { em_put(e, 0x4E208400u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
+static inline void em_sub16b(arm64_emit_t* e, int vd, int vn, int vm)  { em_put(e, 0x6E208400u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
+static inline void em_add8h(arm64_emit_t* e, int vd, int vn, int vm)   { em_put(e, 0x4E608400u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
+static inline void em_sub8h(arm64_emit_t* e, int vd, int vn, int vm)   { em_put(e, 0x6E608400u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
+static inline void em_shl8h(arm64_emit_t* e, int vd, int vn, int sh)   { em_put(e, 0x4F105400u | ((uint32_t)(sh & 15) << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
+static inline void em_ushr8h(arm64_emit_t* e, int vd, int vn, int sh)  { em_put(e, 0x6F000400u | ((uint32_t)(32 - sh) << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
+static inline void em_sshr8h(arm64_emit_t* e, int vd, int vn, int sh)  { em_put(e, 0x4F000400u | ((uint32_t)(32 - sh) << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
+static inline void em_ext16b(arm64_emit_t* e, int vd, int vn, int vm, int imm4) {
+    em_put(e, 0x6E000000u | ((uint32_t)vm << 16) | ((uint32_t)(imm4 & 15) << 11) | ((uint32_t)vn << 5) | (uint32_t)vd);
+}
+static inline void em_ins_h_gpr(arm64_emit_t* e, int vd, int lane, int rn) {
+    em_put(e, 0x4E021C00u | ((uint32_t)(lane & 7) << 18) | ((uint32_t)rn << 5) | (uint32_t)vd);
+}
+static inline void em_sbc32(arm64_emit_t* e, int s, int rd, int rn, int rm) {
+    em_put(e, (s ? 0x7A000000u : 0x5A000000u) | ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | (uint32_t)rd);
+}
+static inline void em_adc32(arm64_emit_t* e, int s, int rd, int rn, int rm) {
+    em_put(e, (s ? 0x3A000000u : 0x1A000000u) | ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | (uint32_t)rd);
+}
+static inline void em_clear_bit0_32(arm64_emit_t* e, int rd, int rn) {
+    em_put(e, 0x121F7800u | ((uint32_t)rn << 5) | (uint32_t)rd);
+}
+static inline void em_and_bit0_32(arm64_emit_t* e, int rd, int rn) {
+    em_put(e, 0x12000000u | ((uint32_t)rn << 5) | (uint32_t)rd);
+}
+static inline void em_sxtw(arm64_emit_t* e, int xd, int wn) {
+    em_put(e, 0x93407C00u | ((uint32_t)wn << 5) | (uint32_t)xd);
+}
+
 static inline void em_add4s(arm64_emit_t* e, int vd, int vn, int vm)   { em_put(e, 0x4EA08400u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
 static inline void em_sub4s(arm64_emit_t* e, int vd, int vn, int vm)   { em_put(e, 0x6EA08400u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
 static inline void em_cmeq4s(arm64_emit_t* e, int vd, int vn, int vm)  { em_put(e, 0x6EA08C00u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5) | (uint32_t)vd); }
@@ -1525,6 +1554,70 @@ static int emit_sse_insn(arm64_emit_t* e, const ZydisDecodedInstruction* insn,
             return 1;
         }
 
+        /* Integer 8/16/32-bit SIMD + Byte Shifts + Insert + MXCSR (ARMv8.0 verified) */
+        case ZYDIS_MNEMONIC_PADDB: case ZYDIS_MNEMONIC_PSUBB:
+        case ZYDIS_MNEMONIC_PADDW: case ZYDIS_MNEMONIC_PSUBW: {
+            int vd = map_xmm(ops[0].reg.value), vs = emit_load_xmm128(e, &ops[1], 16);
+            if (vd < 0 || vs < 0) return 0;
+            if (m == ZYDIS_MNEMONIC_PADDB)      em_add16b(e, vd, vd, vs);
+            else if (m == ZYDIS_MNEMONIC_PSUBB) em_sub16b(e, vd, vd, vs);
+            else if (m == ZYDIS_MNEMONIC_PADDW) em_add8h(e, vd, vd, vs);
+            else                                em_sub8h(e, vd, vd, vs);
+            return 1;
+        }
+        case ZYDIS_MNEMONIC_PSLLW: case ZYDIS_MNEMONIC_PSRLW: case ZYDIS_MNEMONIC_PSRAW: {
+            if (ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return 0;
+            int vd = map_xmm(ops[0].reg.value);
+            if (vd < 0) return 0;
+            uint32_t cnt = (uint32_t)ops[1].imm.value.u;
+            if (cnt == 0u) return 1;
+            if (cnt >= 16u) {
+                if (m == ZYDIS_MNEMONIC_PSRAW) em_sshr8h(e, vd, vd, 15);
+                else em_vzero(e, vd);
+                return 1;
+            }
+            if (m == ZYDIS_MNEMONIC_PSLLW)      em_shl8h(e, vd, vd, (int)cnt);
+            else if (m == ZYDIS_MNEMONIC_PSRLW) em_ushr8h(e, vd, vd, (int)cnt);
+            else                                em_sshr8h(e, vd, vd, (int)cnt);
+            return 1;
+        }
+        case ZYDIS_MNEMONIC_PSRLDQ: case ZYDIS_MNEMONIC_PSLLDQ: {
+            if (ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return 0;
+            int vd = map_xmm(ops[0].reg.value);
+            if (vd < 0) return 0;
+            uint32_t cnt = (uint32_t)ops[1].imm.value.u;
+            if (cnt == 0u) return 1;
+            if (cnt >= 16u) {
+                em_vzero(e, vd);
+                return 1;
+            }
+            em_vzero(e, 16);
+            if (m == ZYDIS_MNEMONIC_PSRLDQ) em_ext16b(e, vd, vd, 16, (int)cnt);
+            else                            em_ext16b(e, vd, 16, vd, 16 - (int)cnt);
+            return 1;
+        }
+        case ZYDIS_MNEMONIC_PINSRW: {
+            if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER || ops[2].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return 0;
+            int vd = map_xmm(ops[0].reg.value);
+            if (vd < 0) return 0;
+            uint32_t src_bits = (ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY) ? 16u : ops[1].size;
+            if (src_bits != 16u && src_bits != 32u) return 0;
+            if (!emit_read_op(e, &ops[1], src_bits, R10)) return 0;
+            em_ins_h_gpr(e, vd, (int)(ops[2].imm.value.u & 7u), R10);
+            return 1;
+        }
+        case ZYDIS_MNEMONIC_STMXCSR: {
+            if (ops[0].type != ZYDIS_OPERAND_TYPE_MEMORY) return 0;
+            em_ldr_w_uoff(e, R10, R_CTX, (uint32_t)offsetof(SKYRECOM_CPU_CONTEXT, mxcsr));
+            return emit_write_op(e, &ops[0], 32u, R10);
+        }
+        case ZYDIS_MNEMONIC_LDMXCSR: {
+            if (ops[0].type != ZYDIS_OPERAND_TYPE_MEMORY) return 0;
+            if (!emit_read_op(e, &ops[0], 32u, R10)) return 0;
+            em_str_w_uoff(e, R10, R_CTX, (uint32_t)offsetof(SKYRECOM_CPU_CONTEXT, mxcsr));
+            return 1;
+        }
+
         /* Integer 32-bit SIMD */
         case ZYDIS_MNEMONIC_PADDD: case ZYDIS_MNEMONIC_PSUBD:
         case ZYDIS_MNEMONIC_PCMPEQD: case ZYDIS_MNEMONIC_PCMPGTD: {
@@ -1676,6 +1769,7 @@ static int insn_reads_flags(ZydisMnemonic m) {
         case ZYDIS_MNEMONIC_LAHF: case ZYDIS_MNEMONIC_LOOPE: case ZYDIS_MNEMONIC_LOOPNE:
         case ZYDIS_MNEMONIC_RCL: case ZYDIS_MNEMONIC_RCR:
         case ZYDIS_MNEMONIC_INC: case ZYDIS_MNEMONIC_DEC: /* Preserves CF! */
+        case ZYDIS_MNEMONIC_BT: /* Preserves ZF/SF/OF/PF! */
             return 1;
         default:
             return 0;
@@ -2125,10 +2219,78 @@ static void* jit_compile_block_locked(uint32_t entry_eip, uintptr_t mem_base) {
                 }
                 break;
             }
+            case ZYDIS_MNEMONIC_SBB:
+            case ZYDIS_MNEMONIC_ADC: {
+                if (ops[0].size != 32u) { ok = 0; break; }
+                emit_materialize_eflags(&e, &flags_mode);
+                int rd = (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) ? map_gpr32(ops[0].reg.value) : -1;
+                if (!emit_read_op(&e, &ops[1], 32u, R11)) { ok = 0; break; }
+                if (rd >= 0) {
+                    em_and_bit0_32(&e, R12, R_EFLAGS);
+                    if (m == ZYDIS_MNEMONIC_SBB) {
+                        em_sub_reg(&e, 0, 1, RZR, RZR, R12, 0, 0); /* ARM64 C = !x86_CF */
+                        em_sbc32(&e, flive ? 1 : 0, rd, rd, R11);
+                        if (flive) { em_mov_reg(&e, 0, R_PF_RES, rd); flags_mode = FLAGS_ARM64_CMP; }
+                    } else {
+                        em_sub_imm(&e, 0, 1, RZR, R12, 1u, 0);     /* ARM64 C = x86_CF */
+                        em_adc32(&e, flive ? 1 : 0, rd, rd, R11);
+                        if (flive) { em_mov_reg(&e, 0, R_PF_RES, rd); flags_mode = FLAGS_ARM64_ADD; }
+                    }
+                } else {
+                    if (!emit_calc_ea(&e, &ops[0], 1, R9)) { ok = 0; break; }
+                    em_ldr32_reg(&e, R10, R_MEM, R9);
+                    if (!is_private_stack_op(&ops[0])) em_dmb_ishld(&e);
+                    em_and_bit0_32(&e, R12, R_EFLAGS);
+                    if (m == ZYDIS_MNEMONIC_SBB) {
+                        em_sub_reg(&e, 0, 1, RZR, RZR, R12, 0, 0);
+                        em_sbc32(&e, flive ? 1 : 0, R_PF_RES, R10, R11);
+                    } else {
+                        em_sub_imm(&e, 0, 1, RZR, R12, 1u, 0);
+                        em_adc32(&e, flive ? 1 : 0, R_PF_RES, R10, R11);
+                    }
+                    if (!is_private_stack_op(&ops[0])) em_dmb_ishst(&e);
+                    em_str32_reg(&e, R_PF_RES, R_MEM, R9);
+                    if (flive) flags_mode = (m == ZYDIS_MNEMONIC_SBB) ? FLAGS_ARM64_CMP : FLAGS_ARM64_ADD;
+                }
+                break;
+            }
+            case ZYDIS_MNEMONIC_BT: {
+                if (ops[0].size != 32u) { ok = 0; break; }
+                if (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                    int rs = map_gpr32(ops[0].reg.value);
+                    if (rs < 0) { ok = 0; break; }
+                    emit_materialize_eflags(&e, &flags_mode);
+                    if (ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                        int bit = (int)(ops[1].imm.value.u & 31u);
+                        em_ubfm32(&e, R10, rs, bit, bit);
+                    } else if (ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                        int ri = map_gpr32(ops[1].reg.value);
+                        if (ri < 0) { ok = 0; break; }
+                        em_shift32_var(&e, R10, rs, ri, 1); /* LSRV w10, rs, ri (uses ri & 31) */
+                        em_and_bit0_32(&e, R10, R10);
+                    } else {
+                        ok = 0; break;
+                    }
+                    em_clear_bit0_32(&e, R_EFLAGS, R_EFLAGS);
+                    em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R10, 0, 0);
+                } else if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY && ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                    emit_materialize_eflags(&e, &flags_mode);
+                    if (!emit_read_op(&e, &ops[0], 32u, R11)) { ok = 0; break; }
+                    int bit = (int)(ops[1].imm.value.u & 31u);
+                    em_ubfm32(&e, R10, R11, bit, bit);
+                    em_clear_bit0_32(&e, R_EFLAGS, R_EFLAGS);
+                    em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R10, 0, 0);
+                } else {
+                    ok = 0;
+                }
+                break;
+            }
             case ZYDIS_MNEMONIC_SHL: case ZYDIS_MNEMONIC_SHR:
             case ZYDIS_MNEMONIC_SAR: case ZYDIS_MNEMONIC_ROR: {
-                /* Emit ultra-fast native shift when flags are dead (95%+ of shifts!) */
-                if (ops[0].size != 32u || flive) { ok = 0; break; }
+                if (ops[0].size != 32u) { ok = 0; break; }
+                if (flive && (ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || m == ZYDIS_MNEMONIC_ROR)) {
+                    ok = 0; break;
+                }
                 int rd = (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) ? map_gpr32(ops[0].reg.value) : -1;
                 int dst_r = (rd >= 0) ? rd : R10;
                 if (rd < 0) {
@@ -2138,36 +2300,104 @@ static void* jit_compile_block_locked(uint32_t entry_eip, uintptr_t mem_base) {
                 }
                 if (ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
                     int n = (int)(ops[1].imm.value.u & 31u);
+                    if (n == 0) {
+                        /* Shift by 0: preserves value and ALL flags */
+                        break;
+                    }
+                    if (flive) {
+                        /* Capture exact x86 CF into R12 (and SHR ,1 OF source into R1) BEFORE shift */
+                        if (m == ZYDIS_MNEMONIC_SHL) em_ubfm32(&e, R12, dst_r, 32 - n, 32 - n);
+                        else                         em_ubfm32(&e, R12, dst_r, n - 1, n - 1);
+                        if (m == ZYDIS_MNEMONIC_SHR && n == 1) em_lsr32_imm(&e, R1, dst_r, 31);
+                    }
                     if (m == ZYDIS_MNEMONIC_SHL)      em_lsl32_imm(&e, dst_r, dst_r, n);
                     else if (m == ZYDIS_MNEMONIC_SHR) em_lsr32_imm(&e, dst_r, dst_r, n);
                     else if (m == ZYDIS_MNEMONIC_SAR) em_asr32_imm(&e, dst_r, dst_r, n);
                     else                              em_ror32_imm(&e, dst_r, dst_r, n);
+                    if (rd < 0) {
+                        if (!is_private_stack_op(&ops[0])) em_dmb_ishst(&e);
+                        em_str32_reg(&e, R10, R_MEM, R9);
+                    }
+                    if (flive) {
+                        /* Exact ZF/SF/PF via FLAGS_ARM64_LOGIC, then splice exact CF (R12) & OF (n==1) */
+                        em_and_reg(&e, 0, 1, RZR, dst_r, dst_r, 0, 0);
+                        em_mov_reg(&e, 0, R_PF_RES, dst_r);
+                        flags_mode = FLAGS_ARM64_LOGIC;
+                        emit_materialize_eflags(&e, &flags_mode); /* clobbers R10/R11; preserves R12/R1 */
+                        em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R12, 0, 0); /* CF */
+                        if (n == 1) {
+                            if (m == ZYDIS_MNEMONIC_SHL) {
+                                em_lsr32_imm(&e, R1, R_PF_RES, 31);
+                                em_eor_reg(&e, 0, R1, R1, R12, 0, 0);
+                                em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R1, 0, 11); /* OF = MSB(res) ^ CF */
+                            } else if (m == ZYDIS_MNEMONIC_SHR) {
+                                em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R1, 0, 11); /* OF = MSB(old) */
+                            }
+                            /* SAR ,1: OF = 0 (already cleared by materialize) */
+                        }
+                    }
                 } else {
                     int op2 = (m == ZYDIS_MNEMONIC_SHL) ? 0 : ((m == ZYDIS_MNEMONIC_SHR) ? 1 : ((m == ZYDIS_MNEMONIC_SAR) ? 2 : 3));
                     em_shift32_var(&e, dst_r, dst_r, G_ECX, op2);
-                }
-                if (rd < 0) {
-                    if (!is_private_stack_op(&ops[0])) em_dmb_ishst(&e);
-                    em_str32_reg(&e, R10, R_MEM, R9);
+                    if (rd < 0) {
+                        if (!is_private_stack_op(&ops[0])) em_dmb_ishst(&e);
+                        em_str32_reg(&e, R10, R_MEM, R9);
+                    }
                 }
                 break;
             }
             case ZYDIS_MNEMONIC_IMUL: {
-                if (ops[0].size != 32u || flive) { ok = 0; break; }
+                if (ops[0].size != 32u) { ok = 0; break; }
                 if (insn->operand_count_visible == 1u) {
                     if (!emit_read_op(&e, &ops[0], 32u, R10)) { ok = 0; break; }
-                    em_smull(&e, R11, G_EAX, R10);
-                    em_mov_reg(&e, 0, G_EAX, R11);
-                    em_ubfm64(&e, G_EDX, R11, 32, 63);
+                    em_smull(&e, R12, G_EAX, R10);
+                    em_mov_reg(&e, 0, G_EAX, R12);
+                    em_ubfm64(&e, G_EDX, R12, 32, 63);
+                    if (flive) {
+                        em_sxtw(&e, R1, R12);
+                        emit_materialize_eflags(&e, &flags_mode);
+                        em_sub_reg(&e, 1, 1, RZR, R12, R1, 0, 0);
+                        em_cset32(&e, R10, CC_NE);
+                        em_mov_imm32(&e, R11, ~0x0801u);
+                        em_and_reg(&e, 0, 0, R_EFLAGS, R_EFLAGS, R11, 0, 0);
+                        em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R10, 0, 0);
+                        em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R10, 0, 11);
+                    }
                 } else if (insn->operand_count_visible == 2u) {
                     int rd = map_gpr32(ops[0].reg.value);
                     if (rd < 0 || !emit_read_op(&e, &ops[1], 32u, R10)) { ok = 0; break; }
-                    em_mul32(&e, rd, rd, R10);
+                    if (!flive) {
+                        em_mul32(&e, rd, rd, R10);
+                    } else {
+                        em_smull(&e, R12, rd, R10);
+                        em_mov_reg(&e, 0, rd, R12);
+                        em_sxtw(&e, R1, R12);
+                        emit_materialize_eflags(&e, &flags_mode);
+                        em_sub_reg(&e, 1, 1, RZR, R12, R1, 0, 0);
+                        em_cset32(&e, R10, CC_NE);
+                        em_mov_imm32(&e, R11, ~0x0801u);
+                        em_and_reg(&e, 0, 0, R_EFLAGS, R_EFLAGS, R11, 0, 0);
+                        em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R10, 0, 0);
+                        em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R10, 0, 11);
+                    }
                 } else {
                     int rd = map_gpr32(ops[0].reg.value);
                     if (rd < 0 || !emit_read_op(&e, &ops[1], 32u, R10)) { ok = 0; break; }
                     em_mov_imm32(&e, R11, (uint32_t)(int32_t)ops[2].imm.value.s);
-                    em_mul32(&e, rd, R10, R11);
+                    if (!flive) {
+                        em_mul32(&e, rd, R10, R11);
+                    } else {
+                        em_smull(&e, R12, R10, R11);
+                        em_mov_reg(&e, 0, rd, R12);
+                        em_sxtw(&e, R1, R12);
+                        emit_materialize_eflags(&e, &flags_mode);
+                        em_sub_reg(&e, 1, 1, RZR, R12, R1, 0, 0);
+                        em_cset32(&e, R10, CC_NE);
+                        em_mov_imm32(&e, R11, ~0x0801u);
+                        em_and_reg(&e, 0, 0, R_EFLAGS, R_EFLAGS, R11, 0, 0);
+                        em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R10, 0, 0);
+                        em_orr_reg(&e, 0, R_EFLAGS, R_EFLAGS, R10, 0, 11);
+                    }
                 }
                 break;
             }

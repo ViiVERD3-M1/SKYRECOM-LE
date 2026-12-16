@@ -8,6 +8,8 @@
 #include "skyrecom/cpu_context.h"
 #include "skyrecom/dispatcher.h"
 #include "skyrecom/text_patch_tracker.h"
+#include "skyrecom/x86_vm.h"
+#include "skyrecom/graphics_interface.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -1923,8 +1925,14 @@ static void bridge_UnregisterWaitEx(void) { pe_stdcall_ret(1u, 8u); }
 static void bridge_GetThreadContext(void) { skyrecom_set_last_error(5u); pe_stdcall_ret(0u, 8u); }
 static void bridge_SetThreadContext(void) { skyrecom_set_last_error(5u); pe_stdcall_ret(0u, 8u); }
 static void bridge_RtlUnwind(void) {
-    /* Minimal safe SEH unwind: return cleanly with ReturnValue in EAX */
-    uint32_t ret_val = pe_arg32(3);
+    uint32_t target_frame = pe_arg32(0);
+    uint32_t target_ip    = pe_arg32(1);
+    uint32_t exrec_va     = pe_arg32(2);
+    uint32_t ret_val      = pe_arg32(3);
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    const uint32_t* p_ret = (const uint32_t*)guest_to_host_checked(SKYRECOM_REG_ESP(ctx), 4u, 0);
+    uint32_t caller_ret = p_ret ? *p_ret : 0u;
+    skyrecom_x86_vm_seh_unwind(target_frame, target_ip, exrec_va, ret_val, caller_ret);
     pe_stdcall_ret(ret_val, 16u);
 }
 
@@ -2129,8 +2137,8 @@ static void bridge_D3DXMatrixScaling(void) {
     }
     pe_stdcall_ret(out_va, 16u);
 }
-static void bridge_D3DXCreateTexture(void)       { pe_stdcall_ret(0x80004005u, 32u); }
-static void bridge_D3DXCreateEffect(void)        { pe_stdcall_ret(0x80004005u, 36u); }
+static void bridge_D3DXCreateTexture(void)       { skyrecom_d3dx9_bridge_CreateTexture_stdcall(); }
+static void bridge_D3DXCreateEffect(void)        { skyrecom_d3dx9_bridge_CreateEffect_stdcall(); }
 static void bridge_D3DXSaveTextureToFileA(void)  { pe_stdcall_ret(0x80004005u, 16u); }
 
 /* dbghelp.dll safe stubs (used by Havok StackTracer in hdtPhysicsExtensions.dll & CrashFixes) */

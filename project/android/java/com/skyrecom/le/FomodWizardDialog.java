@@ -45,6 +45,9 @@ public final class FomodWizardDialog {
     private final FomodParser.ModuleConfig cfg;
     private final FomodParser.EnvContext env;
     private final OnCompleteListener listener;
+    private final Runnable onCancelListener;
+    private boolean cancelled = false;
+    private boolean completed = false;
 
     /* Per-step, per-group selected plugin indices */
     private final Map<Integer, Map<Integer, Set<Integer>>> selections = new HashMap<>();
@@ -67,13 +70,15 @@ public final class FomodWizardDialog {
             LauncherTheme theme,
             ModManager.ArchiveInspection inspection,
             FomodParser.EnvContext env,
-            OnCompleteListener listener) {
+            OnCompleteListener listener,
+            Runnable onCancelListener) {
         this.activity = activity;
         this.theme = theme;
         this.inspection = inspection;
         this.cfg = inspection.fomodConfig;
         this.env = env;
         this.listener = listener;
+        this.onCancelListener = onCancelListener;
         initDefaultSelections();
     }
 
@@ -172,15 +177,33 @@ public final class FomodWizardDialog {
         return vis;
     }
 
+    private void cancelWizard() {
+        if (completed || cancelled) return;
+        cancelled = true;
+        if (dialog != null && dialog.isShowing()) {
+            try { dialog.dismiss(); } catch (Throwable ignored) {}
+        }
+        if (onCancelListener != null) onCancelListener.run();
+    }
+
     public void show() {
-        /* If FOMOD has 0 visible steps (only required/conditional files), finish immediately! */
+        /* If FOMOD has 0 visible steps (only required/conditional files), ask explicit confirmation instead of auto-installing */
         if (getVisibleStepIndices().isEmpty()) {
-            finishWizard();
+            new android.app.AlertDialog.Builder(activity)
+                .setTitle(LauncherI18n.t(activity, "Instalar Mod (FOMOD)"))
+                .setMessage(LauncherI18n.t(activity, "Nome: ") + inspection.info.name
+                    + "\n" + LauncherI18n.t(activity, "Este pacote FOMOD não possui opções extras para escolher. Deseja instalar?"))
+                .setCancelable(false)
+                .setPositiveButton(LauncherI18n.t(activity, "Instalar"), (d, w) -> finishWizard())
+                .setNegativeButton(LauncherI18n.t(activity, "Cancelar"), (d, w) -> cancelWizard())
+                .show();
             return;
         }
 
         dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnCancelListener(d -> cancelWizard());
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         }
@@ -269,7 +292,7 @@ public final class FomodWizardDialog {
 
         Button cancelBtn = theme.makeFooterButton(activity, "Cancelar", false);
         cancelBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { dialog.dismiss(); }
+            @Override public void onClick(View v) { cancelWizard(); }
         });
         prevBtn = theme.makeFooterButton(activity, "Anterior", false);
         prevBtn.setOnClickListener(new View.OnClickListener() {
@@ -283,13 +306,13 @@ public final class FomodWizardDialog {
         nextBtn = theme.makeFooterButton(activity, "Próximo", true);
         nextBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
+                if (cancelled || completed) return;
                 if (!validateCurrentStep()) return;
                 List<Integer> vis = getVisibleStepIndices();
                 if (currentVisibleIdx + 1 < vis.size()) {
                     currentVisibleIdx++;
                     renderCurrentStep();
                 } else {
-                    dialog.dismiss();
                     finishWizard();
                 }
             }
@@ -315,8 +338,11 @@ public final class FomodWizardDialog {
     private void renderCurrentStep() {
         List<Integer> vis = getVisibleStepIndices();
         if (vis.isEmpty()) {
-            dialog.dismiss();
-            finishWizard();
+            /* Never auto-install if dynamic visibility leaves 0 steps — keep dialog open for explicit Install or Cancel */
+            stepMetaTv.setText(LauncherI18n.t(activity, "Pronto para instalar"));
+            theme.styleActionButton(activity, prevBtn, false, true, false);
+            nextBtn.setText(LauncherI18n.t(activity, "Instalar ✓"));
+            groupsContainer.removeAllViews();
             return;
         }
         if (currentVisibleIdx >= vis.size()) currentVisibleIdx = vis.size() - 1;
@@ -497,6 +523,11 @@ public final class FomodWizardDialog {
     }
 
     private void finishWizard() {
+        if (cancelled || completed) return;
+        completed = true;
+        if (dialog != null && dialog.isShowing()) {
+            try { dialog.dismiss(); } catch (Throwable ignored) {}
+        }
         List<FomodParser.PluginOption> chosen = new ArrayList<>();
         Map<String, String> finalFlags = new HashMap<>();
         List<Integer> vis = getVisibleStepIndices();

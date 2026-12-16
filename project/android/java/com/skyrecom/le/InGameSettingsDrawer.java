@@ -590,6 +590,51 @@ public final class InGameSettingsDrawer {
         aaNote.setTextColor(0xFF94A3B8);
         aaNote.setTextSize(10f);
         tabBody.addView(aaNote);
+
+        /* 4. Limite de FPS ao vivo (30 / 45 / 60 FPS + Havok fMaxTime sync — zero stutter, synced with Launcher!) */
+        addDivider();
+        addSectionTitle("Limite de FPS");
+        int liveFps = 60;
+        try { liveFps = SkyrimSDLActivity.nativeGetLiveFpsLimit(); } catch (Throwable ignored) {}
+        final int[] fpsChoices = { 30, 45, 60 };
+        final int[] curFps = { (liveFps == 30 || liveFps == 45) ? liveFps : 60 };
+        LinearLayout fpsRow = new LinearLayout(activity);
+        fpsRow.setOrientation(LinearLayout.HORIZONTAL);
+        final Button[] fpsBtns = new Button[3];
+        Runnable refreshFpsBtns = () -> {
+            for (int i = 0; i < 3; i++) styleChoiceChip(fpsBtns[i], fpsChoices[i] == curFps[0]);
+        };
+        for (int i = 0; i < 3; i++) {
+            final int targetFps = fpsChoices[i];
+            Button fb = new Button(activity);
+            fb.setText(targetFps + " FPS");
+            fb.setAllCaps(false);
+            fb.setTextSize(11f);
+            fb.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            fb.setMinimumWidth(0);
+            fb.setMinimumHeight(dp(30));
+            fb.setPadding(dp(6), dp(2), dp(6), dp(2));
+            fb.setOnClickListener(v -> {
+                curFps[0] = targetFps;
+                refreshFpsBtns.run();
+                try { SkyrimSDLActivity.nativeSetLiveFpsLimit(gameRoot, targetFps); } catch (Throwable ignored) {}
+            });
+            fpsBtns[i] = fb;
+            LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, dp(32), 1f);
+            if (i > 0) flp.leftMargin = dp(6);
+            fpsRow.addView(fb, flp);
+        }
+        LinearLayout.LayoutParams frlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        frlp.bottomMargin = dp(6);
+        tabBody.addView(fpsRow, frlp);
+        refreshFpsBtns.run();
+
+        TextView fpsNote = new TextView(activity);
+        fpsNote.setText(tr("Aplica na hora com física Havok sincronizada e salva no Launcher."));
+        fpsNote.setTextColor(0xFF94A3B8);
+        fpsNote.setTextSize(10f);
+        tabBody.addView(fpsNote);
     }
 
     /* =========================================================================

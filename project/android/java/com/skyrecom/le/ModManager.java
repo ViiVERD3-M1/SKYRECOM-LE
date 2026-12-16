@@ -28,9 +28,11 @@ import java.util.Set;
  * Clean-room Skyrim Legendary Edition Mod Manager & Load Order Engine.
  *
  * Responsibilities:
- *  - Isolated mod staging under <GAME_ROOT>/SKYRECOM/Mods/staging/<mod_id>/
+ *  - Zero-duplication move-based mod staging under <GAME_ROOT>/SKYRECOM/Mods/staging/<mod_id>/
+ *    (active winning files are moved into <GAME_ROOT>/Data/; disabled or overridden files
+ *    are parked back in staging so zero bytes are duplicated on disk)
  *  - Vanilla/pre-existing file backup under <GAME_ROOT>/SKYRECOM/Mods/vanilla_backup/
- *    so disabling or uninstalling any mod cleanly restores vanilla files
+ *    (also move-based so disabling or uninstalling any mod cleanly restores vanilla files)
  *  - Smart Skyrim LE directory normalization (Data/, meshes/, textures/, scripts/,
  *    interface/, sound/, music/, seq/, SKSE/Plugins/, .esm/.esp/.bsa/.bsl)
  *  - FOMOD detection (fomod/ModuleConfig.xml + fomod/info.xml)
@@ -530,10 +532,38 @@ public final class ModManager {
             }
         }
 
+        Map<String, Long> expectedSizes = new HashMap<>();
+        if (ins != null && ins.entries != null) {
+            for (ArchiveExtractor.EntryInfo ei : ins.entries) {
+                if (ei != null && !ei.isDir && ei.path != null && ei.size >= 0L) {
+                    expectedSizes.put(ei.path, ei.size);
+                }
+            }
+        }
+
         int extracted = ArchiveExtractor.extractMapped(ins.archiveFile, srcPaths, dstAbsPaths, cb);
         if (extracted <= 0) {
             deleteRecursive(modStageDir);
             throw new IllegalStateException("Falha ao extrair arquivos do mod (codigo=" + extracted + ").");
+        }
+
+        /* Silent per-file staging verification: confirm every mapped file landed intact */
+        List<String> stageFailed = new ArrayList<>();
+        for (int i = 0; i < dstAbsPaths.size(); i++) {
+            File f = new File(dstAbsPaths.get(i));
+            Long expSz = expectedSizes.get(srcPaths.get(i));
+            boolean ok = f.isFile() && (expSz == null || expSz <= 0L || f.length() == expSz.longValue());
+            if (!ok) {
+                stageFailed.add(relFiles.get(i));
+            }
+        }
+        if (!stageFailed.isEmpty()) {
+            deleteRecursive(modStageDir);
+            String sample = stageFailed.size() <= 3
+                ? String.join(", ", stageFailed)
+                : (stageFailed.get(0) + ", " + stageFailed.get(1) + " (+" + (stageFailed.size() - 2) + ")");
+            throw new IllegalStateException("Falha na verificacao de extracao (" + stageFailed.size()
+                + " arquivo(s) incompleto(s)): " + sample);
         }
 
         /* Optional preview thumbnail saved cleanly under SKYRECOM/Mods/previews/<id>.img */
@@ -570,7 +600,16 @@ public final class ModManager {
 
         mods.add(entry);
         saveMods(mods);
-        applyDeployment(mods, enableImmediately ? ownedPlugins : Collections.<String>emptySet());
+        try {
+            applyDeployment(mods, enableImmediately ? ownedPlugins : Collections.<String>emptySet(), cb);
+        } catch (Exception deployEx) {
+            /* Roll back mod entry cleanly and restore any files moved during partial deployment */
+            mods.remove(entry);
+            try { saveMods(mods); } catch (Exception ignored) {}
+            try { applyDeployment(mods, Collections.<String>emptySet(), null); } catch (Exception ignored) {}
+            deleteRecursive(modStageDir);
+            throw deployEx;
+        }
         return entry;
     }
 
@@ -607,8 +646,19 @@ public final class ModManager {
      * ========================================================================= */
 
     public synchronized void applyDeployment(List<ModEntry> mods, Set<String> autoEnablePlugins) throws Exception {
+        applyDeployment(mods, autoEnablePlugins, null);
+    }
+
+    public synchronized void applyDeployment(
+            List<ModEntry> mods,
+            Set<String> autoEnablePlugins,
+            ArchiveExtractor.ProgressCallback cb) throws Exception {
         ensureDirs();
         Map<String, String> prevDeployed = loadDeployedIndex(); /* relLower -> "modId|relExact" */
+        Set<String> installedModIds = new HashSet<>();
+        for (ModEntry m : mods) {
+            if (m != null && m.id != null && !m.id.isEmpty()) installedModIds.add(m.id);
+        }
 
         /* Desired state: later enabled mods win file conflicts */
         LinkedHashMap<String, String[]> desired = new LinkedHashMap<>(); /* relLower -> [modId, relExact] */
@@ -619,27 +669,39 @@ public final class ModManager {
             }
         }
 
-        /* 1. Undeploy files that are no longer provided by any enabled mod */
+        /* 1. Undeploy files that are no longer provided by any enabled mod (move back to staging or delete) */
         for (Map.Entry<String, String> prev : prevDeployed.entrySet()) {
             String relLow = prev.getKey();
             if (!desired.containsKey(relLow)) {
                 String[] parts = prev.getValue().split("\\|", 2);
+                String prevModId = parts.length == 2 ? parts[0] : "";
                 String relExact = parts.length == 2 ? parts[1] : relLow;
                 File target = resolveCaseInsensitiveFile(dataDir, relExact);
-                if (target == null) target = new File(dataDir, relExact);
-                File backup = new File(backupRoot, relExact);
-                if (backup.isFile()) {
-                    copyFile(backup, target);
-                    backup.delete();
-                } else if (target.isFile()) {
-                    target.delete();
+                if (target != null && target.isFile()) {
+                    if (!prevModId.isEmpty() && installedModIds.contains(prevModId)) {
+                        /* Mod is disabled (still installed): park file back into its staging folder (0% duplication) */
+                        File stageDst = new File(new File(stagingRoot, prevModId), relExact);
+                        moveFile(target, stageDst);
+                    } else {
+                        /* Mod was uninstalled: remove active file from Data/ */
+                        target.delete();
+                    }
                     pruneEmptyParents(target.getParentFile(), dataDir);
+                }
+                File backup = resolveCaseInsensitiveFile(backupRoot, relExact);
+                if (backup != null && backup.isFile()) {
+                    File restoreDst = new File(dataDir, relExact);
+                    moveFile(backup, restoreDst);
+                    pruneEmptyParents(backup.getParentFile(), backupRoot);
                 }
             }
         }
 
-        /* 2. Deploy new or updated/overridden files */
+        /* 2. Move-deploy new or updated/overridden files & silently verify every destination file in Data/ */
         LinkedHashMap<String, String> nextDeployed = new LinkedHashMap<>();
+        List<String> failedDeploy = new ArrayList<>();
+        int totalDesired = desired.size();
+        int doneDeploy = 0;
         for (Map.Entry<String, String[]> want : desired.entrySet()) {
             String relLow = want.getKey();
             String modId = want.getValue()[0];
@@ -647,27 +709,155 @@ public final class ModManager {
             String prevVal = prevDeployed.get(relLow);
             String wantVal = modId + "|" + relExact;
 
-            File src = new File(new File(stagingRoot, modId), relExact);
-            if (!src.isFile()) continue;
+            File modStageDir = new File(stagingRoot, modId);
+            File src = resolveCaseInsensitiveFile(modStageDir, relExact);
+            if (src == null) src = new File(modStageDir, relExact);
             File dst = resolveCaseInsensitiveFile(dataDir, relExact);
-            if (dst == null) dst = new File(dataDir, relExact);
 
-            boolean alreadyCorrect = wantVal.equals(prevVal) && dst.isFile() && dst.length() == src.length();
-            if (!alreadyCorrect) {
-                /* If file exists in Data/ and was NOT previously deployed by us, back up vanilla copy! */
-                if (prevVal == null && dst.isFile()) {
-                    File bk = new File(backupRoot, relExact);
+            if (wantVal.equals(prevVal)) {
+                /* Same mod is already the active owner in Data/ */
+                if (dst != null && dst.isFile()) {
+                    if (src.isFile()) {
+                        /* Clean up any legacy copy-based duplicate left in staging/ */
+                        if (src.length() == dst.length()) {
+                            src.delete();
+                            pruneEmptyParents(src.getParentFile(), stagingRoot);
+                            nextDeployed.put(relLow, wantVal);
+                        } else {
+                            long expectedLen = src.length();
+                            moveFile(src, dst);
+                            pruneEmptyParents(src.getParentFile(), stagingRoot);
+                            if (dst.isFile() && dst.length() == expectedLen) {
+                                nextDeployed.put(relLow, wantVal);
+                            } else {
+                                failedDeploy.add("Data/" + relExact);
+                            }
+                        }
+                    } else {
+                        nextDeployed.put(relLow, wantVal);
+                    }
+                } else if (src.isFile()) {
+                    /* File vanished from Data/ manually, recover by moving from staging/ */
+                    File finalDst = new File(dataDir, relExact);
+                    long expectedLen = src.length();
+                    moveFile(src, finalDst);
+                    pruneEmptyParents(src.getParentFile(), stagingRoot);
+                    if (finalDst.isFile() && finalDst.length() == expectedLen) {
+                        nextDeployed.put(relLow, wantVal);
+                    } else {
+                        failedDeploy.add("Data/" + relExact);
+                    }
+                } else {
+                    failedDeploy.add("Data/" + relExact + " (ausente em Data/ e staging)");
+                }
+            } else {
+                /* New file or ownership changed (conflict override / re-enabled mod) */
+                if (!src.isFile()) {
+                    failedDeploy.add("Data/" + relExact + " (origem ausente)");
+                    if (prevVal != null) nextDeployed.put(relLow, prevVal);
+                    doneDeploy++;
+                    continue;
+                }
+                if (prevVal != null) {
+                    /* Park previous mod's active file back to its staging folder if still installed */
+                    String[] prevParts = prevVal.split("\\|", 2);
+                    String prevModId = prevParts.length == 2 ? prevParts[0] : "";
+                    String prevRelExact = prevParts.length == 2 ? prevParts[1] : relLow;
+                    File prevTarget = resolveCaseInsensitiveFile(dataDir, prevRelExact);
+                    if (prevTarget != null && prevTarget.isFile()) {
+                        if (!prevModId.isEmpty() && installedModIds.contains(prevModId)) {
+                            File prevStageDst = new File(new File(stagingRoot, prevModId), prevRelExact);
+                            moveFile(prevTarget, prevStageDst);
+                        } else {
+                            prevTarget.delete();
+                        }
+                        pruneEmptyParents(prevTarget.getParentFile(), dataDir);
+                    }
+                } else if (dst != null && dst.isFile()) {
+                    /* Pre-existing unmanaged/vanilla file in Data/: move to vanilla_backup/ (0% duplication) */
+                    File bk = resolveCaseInsensitiveFile(backupRoot, relExact);
+                    if (bk == null) bk = new File(backupRoot, relExact);
                     if (!bk.isFile()) {
-                        copyFile(dst, bk);
+                        moveFile(dst, bk);
+                    } else {
+                        dst.delete();
                     }
                 }
-                copyFile(src, dst);
+
+                File finalDst = new File(dataDir, relExact);
+                long expectedLen = src.length();
+                moveFile(src, finalDst);
+                pruneEmptyParents(src.getParentFile(), stagingRoot);
+
+                /* Silent post-move confirmation: verify file landed at exact Data/ destination with matching length */
+                if (!finalDst.isFile() || finalDst.length() != expectedLen) {
+                    failedDeploy.add("Data/" + relExact);
+                } else {
+                    nextDeployed.put(relLow, wantVal);
+                }
             }
-            nextDeployed.put(relLow, wantVal);
+            doneDeploy++;
+            if (cb != null && (doneDeploy == 1 || doneDeploy == totalDesired || (doneDeploy % 12) == 0)) {
+                cb.onProgress(doneDeploy, Math.max(1, totalDesired), "Data/" + relExact);
+            }
         }
 
         saveDeployedIndex(nextDeployed);
         reconcilePluginsAfterDeployment(mods, autoEnablePlugins);
+        if (!failedDeploy.isEmpty()) {
+            String sample = failedDeploy.size() <= 3
+                ? String.join(", ", failedDeploy)
+                : (failedDeploy.get(0) + ", " + failedDeploy.get(1) + " (+" + (failedDeploy.size() - 2) + ")");
+            throw new IllegalStateException("Falha ao mover/verificar " + failedDeploy.size()
+                + " arquivo(s) na pasta Data/ do jogo: " + sample);
+        }
+    }
+
+    /**
+     * Automatically reclaims duplicated disk space from legacy copy-based installs:
+     * for any file already deployed in Data/ by its active owner in deployed_index.json,
+     * deletes the redundant identical-size copy in SKYRECOM/Mods/staging/<modId>/ and
+     * prunes empty staging directories. Zero risk: never deletes unless Data/ already
+     * holds the active file with matching byte length.
+     *
+     * @return total bytes reclaimed
+     */
+    public synchronized long reclaimLegacyDuplicates() {
+        if (!stagingRoot.isDirectory() || !deployedIndexFile.isFile()) return 0L;
+        Map<String, String> deployed = loadDeployedIndex();
+        if (deployed.isEmpty()) return 0L;
+        long freed = 0L;
+        Map<String, Boolean> modDirExists = new HashMap<>();
+        for (Map.Entry<String, String> e : deployed.entrySet()) {
+            String val = e.getValue();
+            if (val == null || val.isEmpty()) continue;
+            String[] parts = val.split("\\|", 2);
+            if (parts.length != 2) continue;
+            String modId = parts[0];
+            String relExact = parts[1];
+            File modStage = new File(stagingRoot, modId);
+            Boolean hasDir = modDirExists.get(modId);
+            if (hasDir == null) {
+                hasDir = modStage.isDirectory();
+                modDirExists.put(modId, hasDir);
+            }
+            if (!hasDir) continue;
+            /* Staging files were written by ModManager at exact relExact: O(1) stat, never triggers O(N) listFiles() */
+            File src = new File(modStage, relExact);
+            if (!src.isFile()) continue;
+            File dst = new File(dataDir, relExact);
+            if (!dst.isFile()) {
+                dst = resolveCaseInsensitiveFile(dataDir, relExact);
+            }
+            if (dst != null && dst.isFile() && dst.length() == src.length()) {
+                long sz = src.length();
+                if (src.delete()) {
+                    freed += sz;
+                    pruneEmptyParents(src.getParentFile(), stagingRoot);
+                }
+            }
+        }
+        return freed;
     }
 
     private Map<String, String> loadDeployedIndex() {
@@ -878,6 +1068,38 @@ public final class ModManager {
         if (s.isEmpty()) s = "mod";
         if (s.length() > 48) s = s.substring(0, 48);
         return s;
+    }
+
+    /**
+     * Moves a file with zero space duplication: uses instantaneous same-volume renameTo()
+     * first, falling back to safe copy + length verify + source delete only if cross-volume.
+     */
+    private static void moveFile(File src, File dst) throws Exception {
+        if (src == null || dst == null) return;
+        if (src.equals(dst)) return;
+        try {
+            if (src.getCanonicalFile().equals(dst.getCanonicalFile())) return;
+        } catch (Exception ignored) {}
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        long expectedLen = src.length();
+        /* 1. Try direct atomic POSIX rename */
+        if (src.renameTo(dst) && dst.isFile() && dst.length() == expectedLen) {
+            return;
+        }
+        /* 2. Some Android FUSE/exFAT mounts reject rename over existing target: delete dst & retry rename */
+        if (dst.exists()) {
+            dst.delete();
+            if (src.renameTo(dst) && dst.isFile() && dst.length() == expectedLen) {
+                return;
+            }
+        }
+        /* 3. Cross-filesystem fallback: copy -> verify -> remove source */
+        copyFile(src, dst);
+        if (!dst.isFile() || dst.length() != expectedLen) {
+            throw new IllegalStateException("Falha ao mover arquivo: " + dst.getName());
+        }
+        src.delete();
     }
 
     private static void copyFile(File src, File dst) throws Exception {

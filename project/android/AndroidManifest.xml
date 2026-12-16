@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.skyrecom.le.exp"
-    android:versionCode="65"
-    android:versionName="v0.6b r5">
+    android:versionCode="70"
+    android:versionName="v0.7b">
 
     <uses-sdk
         android:minSdkVersion="28"
@@ -31,6 +31,7 @@
         <activity
             android:name="com.skyrecom.le.MainActivity"
             android:exported="true"
+            android:hardwareAccelerated="true"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.SkyrecomFullscreen"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode">

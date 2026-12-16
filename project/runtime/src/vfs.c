@@ -1325,13 +1325,17 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
     const char* tdir = button_icon_theme_dir(theme);
     if (!tdir) return 0;
 
-    /* 1. SkyUI buttonart.swf / buttonart.gfx + patched skyui/*.swf (itemcard.swf, inventorylists.swf) */
+    /* 1. SkyUI/RaceMenu buttonart.swf / buttonart.gfx + patched skyui/*.swf */
     if (ascii_strcasecmp_local(rel, "Data/Interface/skyui/buttonart.swf") == 0 ||
         ascii_strcasecmp_local(rel, "Interface/skyui/buttonart.swf") == 0 ||
         ascii_strcasecmp_local(rel, "Data/Interface/skyui/buttonart.gfx") == 0 ||
         ascii_strcasecmp_local(rel, "Interface/skyui/buttonart.gfx") == 0 ||
         ascii_strcasecmp_local(rel, "Data/Interface/exported/skyui/buttonart.swf") == 0 ||
-        ascii_strcasecmp_local(rel, "Interface/exported/skyui/buttonart.swf") == 0) {
+        ascii_strcasecmp_local(rel, "Interface/exported/skyui/buttonart.swf") == 0 ||
+        ascii_strcasecmp_local(rel, "Data/Interface/exported/skyui/buttonart.gfx") == 0 ||
+        ascii_strcasecmp_local(rel, "Interface/exported/skyui/buttonart.gfx") == 0 ||
+        ascii_strcasecmp_local(rel, "Data/Interface/racemenu/buttonart.swf") == 0 ||
+        ascii_strcasecmp_local(rel, "Interface/racemenu/buttonart.swf") == 0) {
         int n = snprintf(out, out_cap, "%s/SKYRECOM/Recomp/Cache/btn_icons/%s/skyui_buttonart.swf",
                          s_game_root, tdir);
         if (n <= 0 || (size_t)n >= out_cap) return 0;
@@ -1391,8 +1395,8 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
         }
     }
 
-    /* 1b. Patched Scaleform exported .gfx menus (tutorialmenu.gfx, hudmenu.gfx, textentry.gfx,
-     *     racesex_menu.gfx, quest_journal.gfx) */
+    /* 1b. Patched Scaleform exported .gfx / .swf menus (tutorialmenu.gfx, hudmenu.gfx, textentry.gfx,
+     *     racesex_menu.gfx, racesex_menu.swf [RaceMenu], quest_journal.gfx) */
     const char* exp_gfx = NULL;
     if (ascii_strncasecmp(rel, "Data/Interface/exported/", 24) == 0) {
         exp_gfx = rel + 24;
@@ -1401,14 +1405,20 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
     }
     if (exp_gfx && exp_gfx[0] && !strchr(exp_gfx, '/') && !strchr(exp_gfx, '\\')) {
         size_t elen = strlen(exp_gfx);
-        if (elen > 4u && elen < 48u && ascii_strcasecmp_local(exp_gfx + elen - 4u, ".gfx") == 0) {
+        int is_gfx_or_swf = (elen > 4u && elen < 48u &&
+            (ascii_strcasecmp_local(exp_gfx + elen - 4u, ".gfx") == 0 ||
+             ascii_strcasecmp_local(exp_gfx + elen - 4u, ".swf") == 0));
+        if (is_gfx_or_swf) {
+            int allow_over_loose = (ascii_strcasecmp_local(exp_gfx, "racesex_menu.swf") == 0);
+            if (!allow_over_loose) {
 #if defined(_WIN32)
-            struct _stat64 orig_st;
-            if (_stat64(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
+                struct _stat64 orig_st;
+                if (_stat64(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
 #else
-            struct stat orig_st;
-            if (stat(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
+                struct stat orig_st;
+                if (stat(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
 #endif
+            }
             char low[64];
             for (size_t i = 0; i < elen && i + 1 < sizeof(low); ++i) {
                 char c = exp_gfx[i];
@@ -1505,14 +1515,17 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
     if (swf_name && swf_name[0] && !strchr(swf_name, '/') && !strchr(swf_name, '\\')) {
         size_t slen = strlen(swf_name);
         if (slen > 4u && slen < 48u && ascii_strcasecmp_local(swf_name + slen - 4u, ".swf") == 0) {
-            /* Respect any real loose mod .swf in Data/Interface/ */
+            /* Respect any real loose mod .swf in Data/Interface/ EXCEPT racesex_menu.swf
+             * (which ButtonIconAssetInjector patches directly from RaceMenu's own loose/BSA SWF). */
+            if (ascii_strcasecmp_local(swf_name, "racesex_menu.swf") != 0) {
 #if defined(_WIN32)
-            struct _stat64 orig_st;
-            if (_stat64(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
+                struct _stat64 orig_st;
+                if (_stat64(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
 #else
-            struct stat orig_st;
-            if (stat(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
+                struct stat orig_st;
+                if (stat(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
 #endif
+            }
             char low[64];
             for (size_t i = 0; i < slen && i + 1 < sizeof(low); ++i) {
                 char c = swf_name[i];
@@ -2546,7 +2559,8 @@ HANDLE skyrecom_find_first_file_a(const char* lpFileName, SKYRECOM_WIN32_FIND_DA
                     struct dirent* de;
                     while ((de = readdir(edp)) != NULL && snap_n < 30u) {
                         size_t nlen = strlen(de->d_name);
-                        if (nlen <= 4u || ascii_strcasecmp_local(de->d_name + nlen - 4u, ".gfx") != 0) continue;
+                        if (nlen <= 4u || (ascii_strcasecmp_local(de->d_name + nlen - 4u, ".gfx") != 0 &&
+                                           ascii_strcasecmp_local(de->d_name + nlen - 4u, ".swf") != 0)) continue;
                         if (!wildmatch_ci(pat, de->d_name)) continue;
                         char fp[512];
                         snprintf(fp, sizeof(fp), "%s/%s", edir_path, de->d_name);

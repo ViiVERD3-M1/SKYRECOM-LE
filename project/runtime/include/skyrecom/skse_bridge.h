@@ -106,6 +106,15 @@ void     skyrecom_request_quickload(void);
 void     skyrecom_request_menu_toggle(int menu_id);
 int      skyrecom_set_live_fxaa(int enabled);
 int      skyrecom_get_live_fxaa(void);
+int      skyrecom_set_live_fps_limit(int fps);
+int      skyrecom_get_live_fps_limit(void);
+
+/* Optional RAM Saver (off by default on >4 GB; on by default on <=4 GB devices):
+ * Safe cell-transition & idle-menu memory trim hook (never fires mid-combat/mid-frame). */
+typedef void (*skyrecom_ram_saver_trim_cb_t)(int urgency);
+void     skyrecom_set_ram_saver_enabled(int enabled);
+int      skyrecom_get_ram_saver_enabled(void);
+void     skyrecom_set_ram_saver_trim_cb(skyrecom_ram_saver_trim_cb_t cb);
 
 #ifdef __cplusplus
 }

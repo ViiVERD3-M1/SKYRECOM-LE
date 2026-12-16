@@ -86,6 +86,22 @@ public final class LauncherI18n {
         add("Cancelar Instalação", "Cancel Installation", "Cancelar Instalación", "Отменить установку");
         add("Sel. Todos", "Sel. All", "Sel. Todos", "Выбрать все");
         add("Desativar (0)", "Disable (0)", "Desactivar (0)", "Отключить (0)");
+        add("Ativar", "Enable", "Activar", "Включить");
+        add("Ativar (0)", "Enable (0)", "Activar (0)", "Включить (0)");
+        add("Instalar SKSE", "Install SKSE", "Instalar SKSE", "Установить SKSE");
+        add("Instalar SKSE 1.7.3 Oficial", "Install Official SKSE 1.7.3", "Instalar SKSE 1.7.3 Oficial", "Установка официального SKSE 1.7.3");
+        add("Selecione o pacote oficial do SKSE 1.7.3 (.7z, .zip ou .rar) baixado da Silverlock (ou skse_1_9_32.dll).\n\nO instalador varre todas as subpastas, instala cada arquivo no local correto da pasta do jogo e autentica a integridade arquivo por arquivo.",
+            "Select the official SKSE 1.7.3 package (.7z, .zip or .rar) downloaded from Silverlock (or skse_1_9_32.dll).\n\nThe installer scans all subfolders, places each file in its proper game directory, and verifies integrity file by file.",
+            "Selecciona el paquete oficial de SKSE 1.7.3 (.7z, .zip o .rar) descargado de Silverlock (o skse_1_9_32.dll).\n\nEl instalador analiza todas las subcarpetas, instala cada archivo en su ubicación correcta y verifica la integridad archivo por archivo.",
+            "Выберите официальный архив SKSE 1.7.3 (.7z, .zip или .rar), скачанный с Silverlock (или skse_1_9_32.dll).\n\nУстановщик проверит все подпапки, разместит каждый файл в нужной папке игры и проверит целостность каждого файла.");
+        add("Selecionar Arquivo", "Select File", "Seleccionar Archivo", "Выбрать файл");
+        add("Lista de mods e plugins atualizada.", "Mod and plugin list refreshed.", "Lista de mods y plugins actualizada.", "Список модов и плагинов обновлён.");
+        add("Os mods selecionados já estavam ativados.", "Selected mods were already enabled.", "Los mods seleccionados ya estaban activados.", "Выбранные моды уже были включены.");
+        add("Instalando Mod", "Installing Mod", "Instalando Mod", "Установка мода");
+        add("Instalando SKSE 1.7.3", "Installing SKSE 1.7.3", "Instalando SKSE 1.7.3", "Установка SKSE 1.7.3");
+        add("Verificando e aplicando arquivos em Data/...", "Verifying and deploying files to Data/...", "Verificando y aplicando archivos en Data/...", "Проверка и применение файлов в Data/...");
+        add("SKSE 1.7.3 instalado e verificado!", "SKSE 1.7.3 installed and verified!", "¡SKSE 1.7.3 instalado y verificado!", "SKSE 1.7.3 установлен и проверен!");
+        add("Falha ao Instalar SKSE", "Failed to Install SKSE", "Error al Instalar SKSE", "Ошибка установки SKSE");
         add("Excluir (0)", "Delete (0)", "Eliminar (0)", "Удалить (0)");
 
         /* ==================== OPTIONS TABS & SUB-TABS ==================== */
@@ -369,6 +385,22 @@ public final class LauncherI18n {
             "Compiles 3D pipelines in the background (M9Async) without freezing screen or menus",
             "Compila pipelines 3D en segundo plano (M9Async) sin congelar pantalla o menús",
             "Компилирует 3D-конвейеры в фоне (M9Async) без зависаний экрана и меню");
+        add("Relógio Calibrado pelo Sistema (CLOCK_MONOTONIC)",
+            "System-Calibrated Clock (CLOCK_MONOTONIC)",
+            "Reloj Calibrado por el Sistema (CLOCK_MONOTONIC)",
+            "Системные калиброванные часы (CLOCK_MONOTONIC)");
+        add("Corrige câmera lenta ou animações travadas em Exynos/Custom ROMs (ativo por padrão)",
+            "Fixes slow-motion or stuck animations on Exynos/Custom ROMs (on by default)",
+            "Corrige cámara lenta o animaciones trabadas en Exynos/Custom ROMs (activado por defecto)",
+            "Исправляет замедление или зависшие анимации на Exynos/кастомных прошивках (вкл. по умолчанию)");
+        add("RAM Saver (Limpeza Dinâmica)",
+            "RAM Saver (Dynamic Cleanup)",
+            "RAM Saver (Limpieza Dinámica)",
+            "RAM Saver (Динамическая очистка)");
+        add("Libera memória ociosa automaticamente (ativo por padrão em ≤ 4 GB)",
+            "Automatically reclaims idle memory (on by default on ≤ 4 GB)",
+            "Libera memoria inactiva automáticamente (activo por defecto en ≤ 4 GB)",
+            "Автоматически освобождает неиспользуемую память (вкл. по умолчанию при ≤ 4 ГБ)");
         add("MALVYR 9 HUD", "MALVYR 9 HUD", "MALVYR 9 HUD", "MALVYR 9 HUD");
         add("Exibe barra nativa Vulkan (FPS, frametime, GPU, memória)", "Shows native Vulkan HUD (FPS, frametime, GPU, memory)", "Muestra barra nativa Vulkan (FPS, frametime, GPU, memoria)", "Показывает нативный HUD Vulkan (FPS, время кадра, GPU, память)");
 
@@ -1151,6 +1183,27 @@ public final class LauncherI18n {
         add("Falha ao instalar driver em ", "Failed to install driver in ", "Error al instalar controlador en ", "Не удалось установить драйвер в ");
         add("Driver importado: ", "Driver imported: ", "Controlador importado: ", "Драйвер импортирован: ");
         add("Erro ao importar driver .zip: ", "Error importing driver .zip: ", "Error al importar controlador .zip: ", "Ошибка импорта драйвера .zip: ");
+
+        /* Mod Manager, FOMOD, SKSE Installer & Live FPS additions */
+        add("Cancelar", "Cancel", "Cancelar", "Отмена");
+        add("Atualizar", "Refresh", "Actualizar", "Обновить");
+        add("Extraindo", "Extracting", "Extrayendo", "Распаковка");
+        add("Extraindo e verificando arquivos...", "Extracting and verifying files...", "Extrayendo y verificando archivos...", "Распаковка и проверка файлов...");
+        add("Analisando pacote oficial do SKSE 1.7.3...", "Analyzing official SKSE 1.7.3 package...", "Analizando paquete oficial de SKSE 1.7.3...", "Анализ официального пакета SKSE 1.7.3...");
+        add("Instalação cancelada.", "Installation cancelled.", "Instalación cancelada.", "Установка отменена.");
+        add("Ordem de mods atualizada.", "Mod load order updated.", "Orden de mods actualizado.", "Порядок модов обновлён.");
+        add("ativado.", "enabled.", "activado.", "включён.");
+        add("desativado.", "disabled.", "desactivado.", "отключён.");
+        add("Instalar Mod (FOMOD)", "Install Mod (FOMOD)", "Instalar Mod (FOMOD)", "Установить мод (FOMOD)");
+        add("Pronto para instalar", "Ready to install", "Listo para instalar", "Готово к установке");
+        add("Este pacote FOMOD não possui opções extras para escolher. Deseja instalar?",
+            "This FOMOD package has no extra options to choose. Do you want to install?",
+            "Este paquete FOMOD no tiene opciones adicionales para elegir. ¿Deseas instalar?",
+            "В этом пакете FOMOD нет дополнительных параметров. Установить?");
+        add("Aplica na hora com física Havok sincronizada e salva no Launcher.",
+            "Applies immediately with synced Havok physics and saves to Launcher.",
+            "Se aplica al instante con física Havok sincronizada y se guarda en el Launcher.",
+            "Применяется сразу с синхронизацией физики Havok и сохраняется в лаунчере.");
     }
 
     private static void add(String pt, String en, String es, String ru) {

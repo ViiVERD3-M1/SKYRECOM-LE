@@ -55,9 +55,12 @@ public class SkyrimSDLActivity extends SDLActivity {
     public static native void nativeSetLiveHudMode(int mode);
     public static native boolean nativeSetLiveFxaa(String gameRoot, boolean enabled);
     public static native boolean nativeGetLiveFxaa();
+    public static native boolean nativeSetLiveFpsLimit(String gameRoot, int fps);
+    public static native int nativeGetLiveFpsLimit();
     public static native void nativeSetLargeFonts(boolean enabled);
     public static native void nativeOnSurfacePaused();
     public static native void nativeOnSurfaceReady(android.view.Surface surface);
+    public static native void nativeOnTrimMemory(int level);
     public static native void nativeSetLiveButtonIconMode(int mode);
 
     private static final int DIK_ESCAPE = 0x01;
@@ -928,6 +931,8 @@ public class SkyrimSDLActivity extends SDLActivity {
         boolean loadSaveForce = i != null && i.getBooleanExtra("load_save_force", false);
         int stretchToScreen = i != null ? i.getIntExtra("stretch_to_screen", 0) : 0;
         int ultrawideFix = i != null ? i.getIntExtra("ultrawide_fix", 1) : 1;
+        boolean useMonotonicClock = i == null || i.getBooleanExtra("use_monotonic_clock", true);
+        boolean ramSaverEnabled = i != null && i.getBooleanExtra("ram_saver_enabled", false);
         int bcnCacheMb = 0; /* Unlimited cache by default */
         String gfxBackend = "malvyr9";
         boolean malvyrTrace = false;
@@ -1000,7 +1005,17 @@ public class SkyrimSDLActivity extends SDLActivity {
             String.valueOf(bcnCacheMb),
             gfxBackend,
             malvyrTrace ? "1" : "0",
-            customDriverId
+            customDriverId,
+            useMonotonicClock ? "1" : "0",
+            ramSaverEnabled ? "1" : "0"
         };
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            try { nativeOnTrimMemory(level); } catch (Throwable ignored) {}
+        }
     }
 }

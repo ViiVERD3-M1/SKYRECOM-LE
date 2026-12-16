@@ -16,6 +16,7 @@
 #include "skyrecom/vfs.h"
 #include "skyrecom/win32_imports.h"
 #include <math.h>
+#include "skyrecom/graphics_interface.h"
 #include <stdio.h>
 #include <string.h>
 #if defined(_WIN32)
@@ -406,6 +407,57 @@ static volatile int s_pending_quick_action = 0; /* 1 = QuickSave, 2 = QuickLoad 
 static volatile int s_pending_fxaa         = -1; /* -1 = none, 0 = off, 1 = on (applied at frame boundary!) */
 static volatile int s_pending_menu_toggle  = 0; /* 1=Inventory, 2=Map, 3=Journal, 4=Magic, 5=Favorites */
 static uint64_t     s_last_menu_toggle_ms  = 0u;
+static volatile int s_ram_saver_enabled    = 0;
+static skyrecom_ram_saver_trim_cb_t s_ram_saver_trim_cb = NULL;
+static uint32_t     s_ram_saver_tick_div   = 0u;
+static int          s_ram_saver_was_loading = 0;
+static uint64_t     s_ram_saver_last_trim_ms = 0u;
+
+__attribute__((visibility("default")))
+void skyrecom_set_ram_saver_enabled(int enabled) {
+    __atomic_store_n(&s_ram_saver_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+__attribute__((visibility("default")))
+int skyrecom_get_ram_saver_enabled(void) {
+    return __atomic_load_n(&s_ram_saver_enabled, __ATOMIC_ACQUIRE);
+}
+
+__attribute__((visibility("default")))
+void skyrecom_set_ram_saver_trim_cb(skyrecom_ram_saver_trim_cb_t cb) {
+    __atomic_store_n(&s_ram_saver_trim_cb, cb, __ATOMIC_RELEASE);
+}
+
+static uint64_t monotonic_ms_now(void);
+
+static inline void maybe_run_ram_saver_main_thread(void) {
+    if (__builtin_expect(__atomic_load_n(&s_ram_saver_enabled, __ATOMIC_RELAXED) == 0, 1)) return;
+    if ((++s_ram_saver_tick_div & 31u) != 0u) return; /* Poll ~1-2x/sec: zero hot-loop cost */
+    skyrecom_ram_saver_trim_cb_t cb = __atomic_load_n(&s_ram_saver_trim_cb, __ATOMIC_ACQUIRE);
+    if (!cb) return;
+
+    int is_loading = skyrecom_input_is_named_menu_open("Loading Menu");
+    uint64_t now_ms = monotonic_ms_now();
+    if (s_ram_saver_was_loading && !is_loading) {
+        /* Cell/save/interior load just finished: safe transition window to reclaim idle RAM */
+        s_ram_saver_was_loading = 0;
+        if (now_ms == 0u || s_ram_saver_last_trim_ms == 0u || (now_ms - s_ram_saver_last_trim_ms) >= 15000u) {
+            s_ram_saver_last_trim_ms = now_ms;
+            cb(1);
+        }
+        return;
+    }
+    s_ram_saver_was_loading = is_loading;
+    if (!is_loading && now_ms > 0u &&
+        (s_ram_saver_last_trim_ms == 0u || (now_ms - s_ram_saver_last_trim_ms) >= 60000u)) {
+        if (skyrecom_input_is_named_menu_open("Journal Menu") ||
+            skyrecom_input_is_named_menu_open("InventoryMenu") ||
+            skyrecom_input_is_named_menu_open("MapMenu")) {
+            s_ram_saver_last_trim_ms = now_ms;
+            cb(1);
+        }
+    }
+}
 
 static uint64_t monotonic_ms_now(void) {
 #if defined(_WIN32)
@@ -475,6 +527,40 @@ static void maybe_apply_pending_fxaa_main_thread(void) {
     }
     fprintf(stderr, "[SKYRECOM:FXAA] Applied live native FXAA -> %u at frame boundary (applied=%d)\n",
             (unsigned)val, applied);
+}
+
+static volatile int s_pending_fps_limit = 0;
+
+/* Safe Live FPS Limit + Havok fMaxTime Sync (30 / 45 / 60 FPS):
+ * Updates the atomic D3D9 deadline limiter immediately and queues Havok's fMaxTime:HAVOK float
+ * (verified TESV.exe 1.9.32.0 Setting VA 0x012D19E8, read live every Havok physics step)
+ * to be written strictly on the Main Render thread at sub_00CAECB0 entry. */
+__attribute__((visibility("default")))
+int skyrecom_set_live_fps_limit(int fps) {
+    int norm = (fps == 30) ? 30 : ((fps == 45) ? 45 : 60);
+    skyrecom_graphics_set_fps_limit((uint32_t)norm);
+    __atomic_store_n(&s_pending_fps_limit, norm, __ATOMIC_RELEASE);
+    fprintf(stderr, "[SKYRECOM:FPS] Live FPS limit -> %d (Havok fMaxTime sync queued)\n", norm);
+    return 1;
+}
+
+__attribute__((visibility("default")))
+int skyrecom_get_live_fps_limit(void) {
+    int pend = __atomic_load_n(&s_pending_fps_limit, __ATOMIC_ACQUIRE);
+    if (pend == 30 || pend == 45 || pend == 60) return pend;
+    uint32_t cur = skyrecom_graphics_get_fps_limit();
+    return (cur == 30u) ? 30 : ((cur == 45u) ? 45 : 60);
+}
+
+static void maybe_apply_pending_fps_limit_main_thread(void) {
+    int want = __atomic_exchange_n(&s_pending_fps_limit, 0, __ATOMIC_ACQ_REL);
+    if (__builtin_expect(want == 0, 1)) return;
+    if (g_mem_base == 0) return;
+    float max_time = (want == 30) ? 0.033333f : ((want == 45) ? 0.022222f : 0.016667f);
+    if (skyrecom_memory_is_writable(0x012D19E8u, 4u)) {
+        *(float*)guest_to_host(0x012D19E8u) = max_time;
+        fprintf(stderr, "[SKYRECOM:FPS] Applied live Havok fMaxTime=%.6f (0x012D19E8) for %d FPS\n", max_time, want);
+    }
 }
 
 static void send_ui_holder_msg_main_thread(SKYRECOM_CPU_CONTEXT* cpu, uint32_t ui_va,
@@ -754,6 +840,7 @@ static void skse_body_sub_00682400(void) {
     maybe_handle_clean_quit_main_thread();
     maybe_run_pending_quick_action();
     maybe_run_pending_menu_toggle_main_thread();
+    maybe_run_ram_saver_main_thread();
     recomp_func_t hk = __atomic_load_n(&s_skse_hooks[SKYRECOM_SKSE_HOOK_SAVELOAD_PROCESS], __ATOMIC_ACQUIRE);
     if (__builtin_expect(hk != NULL, 0)) {
         hk();
@@ -793,6 +880,7 @@ SKSE_DEFINE_WRAPPER(sub_00892AB0, SKYRECOM_SKSE_HOOK_SUBTITLE_UPDATE)
 static void skse_body_sub_00CAECB0(void) {
     maybe_handle_clean_quit_main_thread();
     maybe_apply_pending_fxaa_main_thread();
+    maybe_apply_pending_fps_limit_main_thread();
     recomp_func_t hk = __atomic_load_n(&s_skse_hooks[SKYRECOM_SKSE_HOOK_PRE_RENDER], __ATOMIC_ACQUIRE);
     if (__builtin_expect(hk != NULL, 0)) {
         hk();

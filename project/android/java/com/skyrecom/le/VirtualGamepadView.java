@@ -1564,40 +1564,75 @@ public class VirtualGamepadView extends View {
                             }
                         }
                     } else if (!cursorMenuOpen && rightStickTouchCamera && p == touchCamPointerId) {
-                        float cxPos = ev.getX(i), cyPos = ev.getY(i);
-                        float dx = cxPos - touchCamLastX;
-                        float dy = cyPos - touchCamLastY;
-                        touchCamLastX = cxPos;
-                        touchCamLastY = cyPos;
-
                         float minDim = Math.max(120f, Math.min(getWidth(), getHeight()));
                         float maxStep = minDim * 0.75f;
-                        if (Math.abs(dx) < maxStep && Math.abs(dy) < maxStep) {
-                            float effDx = dx;
-                            float effDy = dy;
-                            /* Optional "Aprimorar Precisão" (exclusively for Touch-Screen Camera):
-                             * Velocity-adaptive micro-jitter filter: smooths fine < 4dp micro-aiming
-                             * while keeping fast camera turns 100% raw & zero-latency. */
-                            if (screenCamPrecision) {
-                                float density = Math.max(1.0f, getResources().getDisplayMetrics().density);
+                        float countsPerPx = (11500f / minDim) * screenCamSensitivity;
+                        if (!screenCamPrecision) {
+                            /* Raw 1:1 path (unchanged when "Aprimorar Precisão" is OFF) */
+                            float cxPos = ev.getX(i), cyPos = ev.getY(i);
+                            float dx = cxPos - touchCamLastX;
+                            float dy = cyPos - touchCamLastY;
+                            touchCamLastX = cxPos;
+                            touchCamLastY = cyPos;
+                            if (Math.abs(dx) < maxStep && Math.abs(dy) < maxStep) {
+                                float fdx = dx * countsPerPx + touchCamRemX;
+                                float fdy = dy * countsPerPx + touchCamRemY;
+                                int mdx = Math.round(fdx);
+                                int mdy = Math.round(fdy);
+                                touchCamRemX = fdx - mdx;
+                                touchCamRemY = fdy - mdy;
+                                if (mdx != 0 || mdy != 0) {
+                                    try { nativeInjectTouchCameraMouse(mdx, mdy); } catch (Throwable ignored) {}
+                                    movedCursor = true;
+                                }
+                            }
+                        } else {
+                            /* "Aprimorar Precisão" ON:
+                             * 1) Replays Android batched history (ev.getHistoricalX/Y) so high-Hz touch
+                             *    stays smooth and consistent at 30/45/60 FPS without batching jerks.
+                             * 2) Capacitive micro-noise anchor deadzone (~0.28 dp) filters static finger
+                             *    tremor without swallowing slow intentional aiming.
+                             * 3) Velocity-adaptive smoothing for fine < 4 dp aim, raw 1:1 on fast turns. */
+                            float density = Math.max(1.0f, getResources().getDisplayMetrics().density);
+                            int hist = ev.getHistorySize();
+                            float sumEffDx = 0f, sumEffDy = 0f;
+                            for (int h = 0; h <= hist; h++) {
+                                float sx = (h < hist) ? ev.getHistoricalX(i, h) : ev.getX(i);
+                                float sy = (h < hist) ? ev.getHistoricalY(i, h) : ev.getY(i);
+                                float dx = sx - touchCamLastX;
+                                float dy = sy - touchCamLastY;
+                                if (Math.abs(dx) >= maxStep || Math.abs(dy) >= maxStep) {
+                                    touchCamLastX = sx;
+                                    touchCamLastY = sy;
+                                    continue;
+                                }
                                 float distDp = (float) Math.hypot(dx, dy) / density;
+                                if (distDp < 0.28f) {
+                                    /* Hold anchor while within capacitive noise floor (~0.28 dp) */
+                                    touchCamFiltDx *= 0.5f;
+                                    touchCamFiltDy *= 0.5f;
+                                    continue;
+                                }
+                                touchCamLastX = sx;
+                                touchCamLastY = sy;
                                 float alpha = clamp(0.32f + (distDp / 5.5f) * 0.68f, 0.32f, 1.0f);
                                 touchCamFiltDx = touchCamFiltDx + (dx - touchCamFiltDx) * alpha;
                                 touchCamFiltDy = touchCamFiltDy + (dy - touchCamFiltDy) * alpha;
                                 float microScale = (distDp < 3.0f) ? (0.72f + (distDp / 3.0f) * 0.28f) : 1.0f;
-                                effDx = touchCamFiltDx * microScale;
-                                effDy = touchCamFiltDy * microScale;
+                                sumEffDx += touchCamFiltDx * microScale;
+                                sumEffDy += touchCamFiltDy * microScale;
                             }
-                            float countsPerPx = (11500f / minDim) * screenCamSensitivity;
-                            float fdx = effDx * countsPerPx + touchCamRemX;
-                            float fdy = effDy * countsPerPx + touchCamRemY;
-                            int mdx = Math.round(fdx);
-                            int mdy = Math.round(fdy);
-                            touchCamRemX = fdx - mdx;
-                            touchCamRemY = fdy - mdy;
-                            if (mdx != 0 || mdy != 0) {
-                                try { nativeInjectTouchCameraMouse(mdx, mdy); } catch (Throwable ignored) {}
-                                movedCursor = true;
+                            if (sumEffDx != 0f || sumEffDy != 0f) {
+                                float fdx = sumEffDx * countsPerPx + touchCamRemX;
+                                float fdy = sumEffDy * countsPerPx + touchCamRemY;
+                                int mdx = Math.round(fdx);
+                                int mdy = Math.round(fdy);
+                                touchCamRemX = fdx - mdx;
+                                touchCamRemY = fdy - mdy;
+                                if (mdx != 0 || mdy != 0) {
+                                    try { nativeInjectTouchCameraMouse(mdx, mdy); } catch (Throwable ignored) {}
+                                    movedCursor = true;
+                                }
                             }
                         }
                     }

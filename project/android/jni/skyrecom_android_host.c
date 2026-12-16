@@ -31,6 +31,7 @@
 #include "skyrecom/text_patch_tracker.h"
 
 #include <pthread.h>
+#include <malloc.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <ucontext.h>
@@ -82,6 +83,7 @@ static struct sigaction             s_prev_sigfpe_act;
 static char                         s_session_log_path[640] = {0};
 static int                          s_active_mod_plugin_count = 0;
 static uint32_t                     s_app_max_tex_dim = 1024u;
+static void host_ram_saver_trim(int urgency);
 
 static const char* classify_fault_source(const char* dso_path, const char* sym, uintptr_t fault_addr, uint32_t* out_guest_va) {
     if (out_guest_va) *out_guest_va = 0u;
@@ -588,7 +590,7 @@ static void write_session_diagnostic_header(const char* root, const skyrecom_lau
         "Memory (RAM)     : Total=%lu MB | Available=%lu MB\n"
         "GPU / Vulkan     : %s (vendor=0x%04X device=0x%08X) | Backend=%s | Driver=%s\n"
         "Render / Config  : %ux%u | FPS=%d | VSync=%d | Quality=%d | Shadows=%d | uGrids=%d | Async=%d | MaxTex=%u\n"
-        "Runtime Stack    : mode=%s | direct_load=%s | SKSE_rc=%d | Bink=%s\n"
+        "Runtime Stack    : mode=%s | direct_load=%s | SKSE_rc=%d | Bink=%s | Clock=%s | RamSaver=%s\n"
         "Active Mods (%2d) : %s%s\n"
         "========================================================================\n",
         ts,
@@ -613,6 +615,8 @@ static void write_session_diagnostic_header(const char* root, const skyrecom_lau
         (load_save && load_save[0]) ? load_save : "none",
         skse_rc,
         skyrecom_bink_status_string(),
+        skyrecom_win32_get_use_monotonic_clock() ? "MONOTONIC" : "ARM_CNTVCT",
+        skyrecom_get_ram_saver_enabled() ? "ON" : "OFF",
         mod_cnt,
         mod_cnt > 0 ? mod_list : "none (vanilla)",
         mod_cnt > 16 ? " (+more)" : "");
@@ -753,7 +757,7 @@ static uint32_t guest_call_com(uint32_t obj_va, uint32_t slot, const uint32_t* e
 }
 
 static void cleanup_runtime_if_up(void) {
-    if (!s_runtime_up) return;
+    if (!__atomic_exchange_n(&s_runtime_up, 0, __ATOMIC_ACQ_REL)) return;
     /* 1. Wake any background-paused main loop & stop all guest workers cleanly FIRST */
     skyrecom_sync_request_shutdown(1500u);
     int leftover = skyrecom_sync_active_workers();
@@ -786,7 +790,6 @@ static void cleanup_runtime_if_up(void) {
         LOGI("CLEANUP_SAFE: %d guest worker(s) still unwinding; skipping destructive teardown to prevent exit crash", leftover);
     }
     restore_session_crash_handlers();
-    s_runtime_up = 0;
 }
 
 JNIEXPORT void JNICALL
@@ -1288,6 +1291,13 @@ static void run_engine_internal(const char* root, int allow_winmain, const char*
         int effective_skip_bink = lcfg.skip_bink_videos || direct_load_active;
         skyrecom_bink_load_runtime_dll(root, effective_skip_bink);
         skyrecom_bink_sync_intro_ini("C:\\SKYRECOM\\Documents\\My Games\\Skyrim\\Skyrim.ini", NULL, 0);
+        /* RAM Saver Layer 1: safe Creation Engine cell buffer settings (reverts cleanly to vanilla when OFF) */
+        {
+            const char* ini_p = "C:\\SKYRECOM\\Documents\\My Games\\Skyrim\\Skyrim.ini";
+            int rs_on = skyrecom_get_ram_saver_enabled();
+            skyrecom_write_private_profile_string_a("General", "bPreemptivelyUnloadCells", rs_on ? "1" : "0", ini_p);
+            skyrecom_write_private_profile_string_a("General", "uInterior Cell Buffer", rs_on ? "1" : "3", ini_p);
+        }
         LOGI("BINK-AOT status: %s (user_skip=%d, direct_load=%d, aot_active=%d)",
              skyrecom_bink_status_string(), lcfg.skip_bink_videos, direct_load_active, skyrecom_bink_is_aot_active());
     }
@@ -1864,6 +1874,14 @@ int SkyrecomSDLMain(int argc, char** argv) {
         }
         s_custom_driver_id[o] = '\0';
     }
+    /* argv[22]: optional CLOCK_MONOTONIC clock mode (1 = default kernel CLOCK_MONOTONIC, 0 = raw ARM cntvct_el0) */
+    int use_monotonic_clock = (argc >= 23 && argv[22] && argv[22][0]) ? (atoi(argv[22]) != 0 ? 1 : 0) : 1;
+    skyrecom_win32_set_use_monotonic_clock(use_monotonic_clock);
+    /* argv[23]: optional RAM Saver mode (0 = OFF by default on >4 GB; 1 = ON by default on <=4 GB) */
+    int ram_saver_enabled = (argc >= 24 && argv[23] && argv[23][0]) ? (atoi(argv[23]) != 0 ? 1 : 0) : 0;
+    skyrecom_set_ram_saver_enabled(ram_saver_enabled);
+    skyrecom_set_ram_saver_trim_cb(ram_saver_enabled ? host_ram_saver_trim : NULL);
+    setenv("MALVYR_RAM_SAVER", ram_saver_enabled ? "1" : "0", 1);
 
     /* MALVYR 9: 0 = Ilimitado (sem limite por padrão) */
     if (bcn_cache_mb < 0) bcn_cache_mb = 0;
@@ -2194,18 +2212,21 @@ Java_com_skyrecom_le_VirtualGamepadView_nativeToggleConsole(JNIEnv* env, jclass 
 JNIEXPORT jboolean JNICALL
 Java_com_skyrecom_le_VirtualGamepadView_nativeIsMapMenuOpen(JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
+    if (!__atomic_load_n(&s_runtime_up, __ATOMIC_ACQUIRE)) return JNI_FALSE;
     return skyrecom_input_is_map_menu_open() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_skyrecom_le_VirtualGamepadView_nativeIsCursorMenuOpen(JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
+    if (!__atomic_load_n(&s_runtime_up, __ATOMIC_ACQUIRE)) return JNI_FALSE;
     return skyrecom_input_is_cursor_menu_open() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL
 Java_com_skyrecom_le_VirtualGamepadView_nativeGetControlProfile(JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
+    if (!__atomic_load_n(&s_runtime_up, __ATOMIC_ACQUIRE)) return 0;
     return (jint)skyrecom_input_get_control_profile();
 }
 
@@ -2912,6 +2933,34 @@ Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLargeFonts(JNIEnv* env, jclass c
     skyrecom_vfs_set_large_fonts(enabled == JNI_TRUE ? 1 : 0);
 }
 
+typedef void (*pfn_m9_trim_memory_t)(int32_t urgency);
+
+static void host_ram_saver_trim(int urgency) {
+    static void* s_trim_handle = NULL;
+    static pfn_m9_trim_memory_t s_pfn_trim = NULL;
+    if (s_m9_dl_handle) {
+        if (s_trim_handle != s_m9_dl_handle) {
+            s_trim_handle = s_m9_dl_handle;
+            s_pfn_trim = (pfn_m9_trim_memory_t)dlsym(s_m9_dl_handle, "SkyRecomD3D9TrimMemory");
+        }
+        if (s_pfn_trim) {
+            s_pfn_trim((int32_t)(urgency > 0 ? urgency : 1));
+        }
+    }
+#if defined(__ANDROID__) && defined(M_PURGE)
+    (void)mallopt(M_PURGE, 0);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_skyrecom_le_SkyrimSDLActivity_nativeOnTrimMemory(JNIEnv* env, jclass cls, jint level) {
+    (void)env; (void)cls;
+    if (!skyrecom_get_ram_saver_enabled()) return;
+    /* ComponentCallbacks2: TRIM_MEMORY_RUNNING_LOW=10, RUNNING_CRITICAL=15, UI_HIDDEN=20, BACKGROUND=40 */
+    int urgency = (level >= 15) ? 2 : 1;
+    host_ram_saver_trim(urgency);
+}
+
 JNIEXPORT void JNICALL
 Java_com_skyrecom_le_SkyrimSDLActivity_nativeOnSurfacePaused(JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
@@ -2953,6 +3002,57 @@ JNIEXPORT jboolean JNICALL
 Java_com_skyrecom_le_SkyrimSDLActivity_nativeGetLiveFxaa(JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
     return skyrecom_get_live_fxaa() ? JNI_TRUE : JNI_FALSE;
+}
+
+typedef struct {
+    char root[512];
+    int  fps;
+} fps_persist_arg_t;
+
+static void* fps_persist_thread_fn(void* arg_raw) {
+    fps_persist_arg_t* arg = (fps_persist_arg_t*)arg_raw;
+    if (!arg) return NULL;
+    char cfg_path[640], ini_path[640], fps_buf[16];
+    snprintf(cfg_path, sizeof(cfg_path), "%s/SKYRECOM/Recomp/Config/launcher.cfg", arg->root);
+    snprintf(ini_path, sizeof(ini_path), "%s/SKYRECOM/Recomp/UserData/My Games/Skyrim/Skyrim.ini", arg->root);
+    snprintf(fps_buf, sizeof(fps_buf), "%d", arg->fps);
+    const char* max_time = (arg->fps == 30) ? "0.033333" : ((arg->fps == 45) ? "0.022222" : "0.016667");
+    patch_cfg_key_inplace(cfg_path, "fps_limit", fps_buf);
+    skyrecom_profile_write_native("HAVOK", "fMaxTime", max_time, ini_path);
+    free(arg);
+    return NULL;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLiveFpsLimit(JNIEnv* env, jclass cls,
+                                                             jstring j_root, jint fps) {
+    (void)cls;
+    int norm = (fps == 30) ? 30 : ((fps == 45) ? 45 : 60);
+    int applied = skyrecom_set_live_fps_limit(norm);
+    if (j_root) {
+        const char* root = (*env)->GetStringUTFChars(env, j_root, NULL);
+        if (root && root[0]) {
+            fps_persist_arg_t* arg = (fps_persist_arg_t*)calloc(1, sizeof(fps_persist_arg_t));
+            if (arg) {
+                snprintf(arg->root, sizeof(arg->root), "%s", root);
+                arg->fps = norm;
+                pthread_t th;
+                if (pthread_create(&th, NULL, fps_persist_thread_fn, arg) == 0) {
+                    pthread_detach(th);
+                } else {
+                    fps_persist_thread_fn(arg);
+                }
+            }
+        }
+        if (root) (*env)->ReleaseStringUTFChars(env, j_root, root);
+    }
+    return applied ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_skyrecom_le_SkyrimSDLActivity_nativeGetLiveFpsLimit(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    return (jint)skyrecom_get_live_fps_limit();
 }
 
 JNIEXPORT void JNICALL

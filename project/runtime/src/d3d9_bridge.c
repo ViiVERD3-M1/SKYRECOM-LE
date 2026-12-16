@@ -1725,10 +1725,12 @@ static void buf_Lock(void) {
     slot->offset     = offset;
     slot->bytes      = lock_bytes;
     slot->flags      = flags;
-    /* Onda 3: Skip GPU/staging->shadow readback when D3D9 guarantees full overwrite:
-     * 1) DISCARD or NOOVERWRITE flags, OR
+    /* Onda 3 + D3D9 spec: Skip GPU/staging->shadow readback ONLY when D3D9 guarantees full overwrite:
+     * 1) DISCARD or NOOVERWRITE flags on a D3DUSAGE_DYNAMIC buffer (D3D9 ignores DISCARD/NOOVERWRITE
+     *    on non-dynamic buffers and returns existing contents — e.g. RaceMenu chargen.dll CDXMesh::Pick), OR
      * 2) First-ever full-buffer write to a D3DUSAGE_WRITEONLY VB/IB (offset==0 && full size). */
-    int skip_readback = ((flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) != 0u) ||
+    int skip_readback = (((w->usage & D3DUSAGE_DYNAMIC) != 0u) &&
+                         ((flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) != 0u)) ||
                         (((w->usage & D3DUSAGE_WRITEONLY) != 0u) && w->written_mask == 0ULL &&
                          offset == 0u && total_size != 0u && lock_bytes == total_size);
     if (!skip_readback) {
@@ -2143,6 +2145,7 @@ static void shader_GetFunction(void) {
 
 static void sb_Capture(void) {
     IDirect3DStateBlock9* sb = (IDirect3DStateBlock9*)unwrap_native(d3d9_arg32(0));
+    if (s_sc.dev) d3d9_sc_flush_dirty_consts(s_sc.dev);
     HRESULT hr = sb ? sb->lpVtbl->Capture(sb) : (HRESULT)D3DERR_INVALIDCALL;
     d3d9_ret_stdcall((uint32_t)hr, 1);
 }
@@ -2150,7 +2153,20 @@ static void sb_Capture(void) {
 static void sb_Apply(void) {
     IDirect3DStateBlock9* sb = (IDirect3DStateBlock9*)unwrap_native(d3d9_arg32(0));
     HRESULT hr = sb ? sb->lpVtbl->Apply(sb) : (HRESULT)D3DERR_INVALIDCALL;
-    if (SUCCEEDED(hr)) d3d9_sc_reset(s_sc.dev);
+    if (SUCCEEDED(hr)) {
+        if (s_sc.dev) {
+            /* Discard any deferred bridge packet/dirty consts queued before Apply()
+             * so d3d9_sc_reset() cannot overwrite the freshly restored state block. */
+            s_sc.m9_pkt_dirty = 0u;
+            s_sc.vsc_dirty_lo = (uint16_t)D3D9_CACHE_MAX_VS_CONST;
+            s_sc.vsc_dirty_hi = 0u;
+            s_sc.psc_dirty_lo = (uint16_t)D3D9_CACHE_MAX_PS_CONST;
+            s_sc.psc_dirty_hi = 0u;
+            s_sc.dev->lpVtbl->GetVertexShaderConstantF(s_sc.dev, 0u, (float*)s_sc.vsc_bits, D3D9_CACHE_MAX_VS_CONST);
+            s_sc.dev->lpVtbl->GetPixelShaderConstantF(s_sc.dev, 0u, (float*)s_sc.psc_bits, D3D9_CACHE_MAX_PS_CONST);
+        }
+        d3d9_sc_reset(s_sc.dev);
+    }
     d3d9_ret_stdcall((uint32_t)hr, 1);
 }
 
@@ -4921,6 +4937,605 @@ static const recomp_func_t s_vtbl_d3dxbuf[5] = {
     d3dxbuf_GetBufferPointer, d3dxbuf_GetBufferSize
 };
 
+/* ============================================================================
+ * ID3DXEffect COM Bridge (RaceMenu Sculpt / SKSE D3D9 .fx Support)
+ * Zero gameplay overhead: lazy-initialized only when a mod calls D3DXCreateEffect.
+ * ============================================================================ */
+enum {
+    FX_PARAM_NONE = 0,
+    FX_PARAM_AMBIENT = 1,
+    FX_PARAM_DIFFUSE = 2,
+    FX_PARAM_SPECULAR = 3,
+    FX_PARAM_OPACITY = 4,
+    FX_PARAM_ALPHATHRESHOLD = 5,
+    FX_PARAM_SPECULARPOWER = 6,
+    FX_PARAM_LIGHTCOLOR = 7,
+    FX_PARAM_LIGHTPOSITION = 8,
+    FX_PARAM_CAMERAPOSITION = 9,
+    FX_PARAM_WIREFRAMECOLOR = 10,
+    FX_PARAM_TEXTURE = 11,
+    FX_PARAM_TIME = 12,
+    FX_PARAM_WORLD = 13,
+    FX_PARAM_WVP = 14,
+    FX_PARAM_TRANSFORM = 15,
+    FX_TECH_BASE = 0x100,
+    FX_TECH_SPECULAR = 0x101,
+    FX_TECH_WIREFRAME = 0x102,
+    FX_TECH_NOSPECULAR = 0x103,
+    FX_TECH_TEX_SPECULAR = 0x104,
+    FX_TECH_TEX_NOSPECULAR = 0x105
+};
+
+typedef struct {
+    IDirect3DDevice9*       dev;
+    IDirect3DVertexShader9* vs_basic;
+    IDirect3DVertexShader9* vs_proj_nospec;
+    IDirect3DVertexShader9* vs_proj_spec;
+    IDirect3DPixelShader9*  ps_notex;
+    IDirect3DPixelShader9*  ps_tex;
+    IDirect3DBaseTexture9*  mesh_tex;
+    /* c0..c3=Transform, c4..c7=World, c8..c11=WVP,
+     * c12=(Ambient.rgb, Alpha), c13=(Diffuse.rgb, AlphaThresh), c14=(Specular.rgb, Shininess),
+     * c15=(LightColor.rgb, Time), c16=(LightPos.rgb, 0), c17=(CamPos.rgb, 0), c18=(Wireframe.rgb, fLine) */
+    float                   consts[19 * 4];
+    uint32_t                active_tech;
+    uint32_t                active_pass;
+    int                     in_begin;
+    int                     dirty_consts;
+} d3dx_effect_t;
+
+static inline uint32_t fx_f32_bits(float f) { uint32_t u = 0u; memcpy(&u, &f, 4u); return u; }
+static inline uint32_t fx_reg_bits(uint32_t t) { return ((t & 7u) << 28) | (((t >> 3) & 3u) << 11); }
+static inline uint32_t fx_dst(uint32_t t, uint32_t n, uint32_t mask) {
+    return 0x80000000u | fx_reg_bits(t) | (n & 0x7FFu) | ((mask & 0xFu) << 16);
+}
+static inline uint32_t fx_src(uint32_t t, uint32_t n, uint32_t swiz, int neg) {
+    return 0x80000000u | fx_reg_bits(t) | (n & 0x7FFu) | ((swiz & 0xFFu) << 16) | (neg ? 0x01000000u : 0u);
+}
+#define FX_SWIZ(x,y,z,w) (((uint32_t)(x)) | ((uint32_t)(y) << 2) | ((uint32_t)(z) << 4) | ((uint32_t)(w) << 6))
+#define FX_XYZW          FX_SWIZ(0,1,2,3)
+#define FX_XXXX          FX_SWIZ(0,0,0,0)
+#define FX_YYYY          FX_SWIZ(1,1,1,1)
+#define FX_ZZZZ          FX_SWIZ(2,2,2,2)
+#define FX_WWWW          FX_SWIZ(3,3,3,3)
+#define FX_EMIT(b,n,v)   do { (b)[(n)++] = (uint32_t)(v); } while (0)
+#define FX_DCL_U(b,n,u,i,rt,rn) do { FX_EMIT(b,n, 31u | (2u << 24)); FX_EMIT(b,n, 0x80000000u | (u) | ((i) << 16)); FX_EMIT(b,n, fx_dst(rt,rn,0xFu)); } while (0)
+#define FX_DCL_P(b,n,rt,rn,m)   do { FX_EMIT(b,n, 31u | (2u << 24)); FX_EMIT(b,n, 0x80000000u); FX_EMIT(b,n, fx_dst(rt,rn,m)); } while (0)
+#define FX_DCL_S2D(b,n,sn)      do { FX_EMIT(b,n, 31u | (2u << 24)); FX_EMIT(b,n, 0x80000000u | (2u << 27)); FX_EMIT(b,n, fx_dst(10u,sn,0xFu)); } while (0)
+#define FX_DEF(b,n,cn,x,y,z,w)  do { FX_EMIT(b,n, 81u | (5u << 24)); FX_EMIT(b,n, fx_dst(2u,cn,0xFu)); FX_EMIT(b,n, fx_f32_bits(x)); FX_EMIT(b,n, fx_f32_bits(y)); FX_EMIT(b,n, fx_f32_bits(z)); FX_EMIT(b,n, fx_f32_bits(w)); } while (0)
+#define FX_OP1(b,n,op,d,s0)        do { FX_EMIT(b,n, (op) | (2u << 24)); FX_EMIT(b,n, d); FX_EMIT(b,n, s0); } while (0)
+#define FX_OP2(b,n,op,d,s0,s1)     do { FX_EMIT(b,n, (op) | (3u << 24)); FX_EMIT(b,n, d); FX_EMIT(b,n, s0); FX_EMIT(b,n, s1); } while (0)
+#define FX_OP3(b,n,op,d,s0,s1,s2)  do { FX_EMIT(b,n, (op) | (4u << 24)); FX_EMIT(b,n, d); FX_EMIT(b,n, s0); FX_EMIT(b,n, s1); FX_EMIT(b,n, s2); } while (0)
+
+__attribute__((cold, noinline))
+static int fx_build_shaders(d3dx_effect_t* fx) {
+    uint32_t bc[256];
+    uint32_t n = 0u;
+    /* 1. vs_2_0 Basic(fLine = c18.w): wireframe overlay shader */
+    FX_EMIT(bc, n, 0xFFFE0200u);
+    FX_DCL_U(bc, n, 0u, 0u, 1u, 0u);  /* v0 = POSITION0 */
+    FX_DCL_U(bc, n, 5u, 0u, 1u, 2u);  /* v2 = TEXCOORD0 */
+    FX_OP2(bc, n, 9u, fx_dst(0u, 0u, 1u), fx_src(1u, 0u, FX_XYZW, 0), fx_src(2u, 0u, FX_XYZW, 0));
+    FX_OP2(bc, n, 9u, fx_dst(0u, 0u, 2u), fx_src(1u, 0u, FX_XYZW, 0), fx_src(2u, 1u, FX_XYZW, 0));
+    FX_OP2(bc, n, 9u, fx_dst(0u, 0u, 4u), fx_src(1u, 0u, FX_XYZW, 0), fx_src(2u, 2u, FX_XYZW, 0));
+    FX_OP2(bc, n, 9u, fx_dst(0u, 0u, 8u), fx_src(1u, 0u, FX_XYZW, 0), fx_src(2u, 3u, FX_XYZW, 0));
+    FX_OP2(bc, n, 5u, fx_dst(0u, 0u, 7u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 18u, FX_WWWW, 0));
+    FX_OP2(bc, n, 9u, fx_dst(4u, 0u, 1u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 8u, FX_XYZW, 0));
+    FX_OP2(bc, n, 9u, fx_dst(4u, 0u, 2u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 9u, FX_XYZW, 0));
+    FX_OP2(bc, n, 9u, fx_dst(4u, 0u, 4u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 10u, FX_XYZW, 0));
+    FX_OP2(bc, n, 9u, fx_dst(4u, 0u, 8u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 11u, FX_XYZW, 0));
+    FX_OP1(bc, n, 1u, fx_dst(6u, 0u, 3u), fx_src(1u, 2u, FX_XYZW, 0));
+    FX_OP1(bc, n, 1u, fx_dst(5u, 0u, 7u), fx_src(2u, 18u, FX_XYZW, 0));
+    FX_OP1(bc, n, 1u, fx_dst(5u, 0u, 8u), fx_src(2u, 12u, FX_WWWW, 0));
+    FX_EMIT(bc, n, 0x0000FFFFu);
+    if (FAILED(fx->dev->lpVtbl->CreateVertexShader(fx->dev, (const DWORD*)bc, &fx->vs_basic))) return -1;
+
+    /* 2 & 3. vs_2_0 Projection(bSpecular = 0 / 1) */
+    for (int spec = 0; spec < 2; ++spec) {
+        n = 0u;
+        FX_EMIT(bc, n, 0xFFFE0200u);
+        FX_DEF(bc, n, 20u, 0.0f, 1.0f, 0.0001f, 2.0f);
+        FX_DCL_U(bc, n, 0u, 0u, 1u, 0u);  /* v0 = POSITION0 */
+        FX_DCL_U(bc, n, 3u, 0u, 1u, 1u);  /* v1 = NORMAL0 */
+        FX_DCL_U(bc, n, 5u, 0u, 1u, 2u);  /* v2 = TEXCOORD0 */
+        FX_DCL_U(bc, n, 10u, 0u, 1u, 3u); /* v3 = COLOR0 */
+        /* r0 = mul(v0, g_mTransform) */
+        FX_OP2(bc, n, 9u, fx_dst(0u, 0u, 1u), fx_src(1u, 0u, FX_XYZW, 0), fx_src(2u, 0u, FX_XYZW, 0));
+        FX_OP2(bc, n, 9u, fx_dst(0u, 0u, 2u), fx_src(1u, 0u, FX_XYZW, 0), fx_src(2u, 1u, FX_XYZW, 0));
+        FX_OP2(bc, n, 9u, fx_dst(0u, 0u, 4u), fx_src(1u, 0u, FX_XYZW, 0), fx_src(2u, 2u, FX_XYZW, 0));
+        FX_OP2(bc, n, 9u, fx_dst(0u, 0u, 8u), fx_src(1u, 0u, FX_XYZW, 0), fx_src(2u, 3u, FX_XYZW, 0));
+        /* oPos = mul(r0, g_mWorldViewProjection) */
+        FX_OP2(bc, n, 9u, fx_dst(4u, 0u, 1u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 8u, FX_XYZW, 0));
+        FX_OP2(bc, n, 9u, fx_dst(4u, 0u, 2u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 9u, FX_XYZW, 0));
+        FX_OP2(bc, n, 9u, fx_dst(4u, 0u, 4u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 10u, FX_XYZW, 0));
+        FX_OP2(bc, n, 9u, fx_dst(4u, 0u, 8u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 11u, FX_XYZW, 0));
+        /* r1.xyz = vPosWorld = mul(r0, g_mWorld) */
+        FX_OP2(bc, n, 9u, fx_dst(0u, 1u, 1u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 4u, FX_XYZW, 0));
+        FX_OP2(bc, n, 9u, fx_dst(0u, 1u, 2u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 5u, FX_XYZW, 0));
+        FX_OP2(bc, n, 9u, fx_dst(0u, 1u, 4u), fx_src(0u, 0u, FX_XYZW, 0), fx_src(2u, 6u, FX_XYZW, 0));
+        /* r2.xyz = normalize(mul(vNormal, (float3x3)g_mWorld)) */
+        FX_OP2(bc, n, 8u, fx_dst(0u, 2u, 1u), fx_src(1u, 1u, FX_XYZW, 0), fx_src(2u, 4u, FX_XYZW, 0));
+        FX_OP2(bc, n, 8u, fx_dst(0u, 2u, 2u), fx_src(1u, 1u, FX_XYZW, 0), fx_src(2u, 5u, FX_XYZW, 0));
+        FX_OP2(bc, n, 8u, fx_dst(0u, 2u, 4u), fx_src(1u, 1u, FX_XYZW, 0), fx_src(2u, 6u, FX_XYZW, 0));
+        FX_OP2(bc, n, 8u, fx_dst(0u, 3u, 1u), fx_src(0u, 2u, FX_XYZW, 0), fx_src(0u, 2u, FX_XYZW, 0));
+        FX_OP2(bc, n, 2u, fx_dst(0u, 3u, 1u), fx_src(0u, 3u, FX_XXXX, 0), fx_src(2u, 20u, FX_ZZZZ, 0));
+        FX_OP1(bc, n, 7u, fx_dst(0u, 3u, 1u), fx_src(0u, 3u, FX_XXXX, 0));
+        FX_OP2(bc, n, 5u, fx_dst(0u, 2u, 7u), fx_src(0u, 2u, FX_XYZW, 0), fx_src(0u, 3u, FX_XXXX, 0));
+        /* r3.xyz = vLight = normalize(g_vLightPosition - r1.xyz) */
+        FX_OP2(bc, n, 2u, fx_dst(0u, 3u, 7u), fx_src(2u, 16u, FX_XYZW, 0), fx_src(0u, 1u, FX_XYZW, 1));
+        FX_OP2(bc, n, 8u, fx_dst(0u, 4u, 1u), fx_src(0u, 3u, FX_XYZW, 0), fx_src(0u, 3u, FX_XYZW, 0));
+        FX_OP2(bc, n, 2u, fx_dst(0u, 4u, 1u), fx_src(0u, 4u, FX_XXXX, 0), fx_src(2u, 20u, FX_ZZZZ, 0));
+        FX_OP1(bc, n, 7u, fx_dst(0u, 4u, 1u), fx_src(0u, 4u, FX_XXXX, 0));
+        FX_OP2(bc, n, 5u, fx_dst(0u, 3u, 7u), fx_src(0u, 3u, FX_XYZW, 0), fx_src(0u, 4u, FX_XXXX, 0));
+        /* r4.x = dot(r3, r2); save unclamped in r4.z; clamp r4.x to [0, 1] */
+        FX_OP2(bc, n, 8u, fx_dst(0u, 4u, 5u), fx_src(0u, 3u, FX_XYZW, 0), fx_src(0u, 2u, FX_XYZW, 0));
+        FX_OP2(bc, n, 11u, fx_dst(0u, 4u, 1u), fx_src(0u, 4u, FX_XXXX, 0), fx_src(2u, 20u, FX_XXXX, 0));
+        FX_OP2(bc, n, 10u, fx_dst(0u, 4u, 1u), fx_src(0u, 4u, FX_XXXX, 0), fx_src(2u, 20u, FX_YYYY, 0));
+        /* r5.xyz = LightColor * Ambient + LightColor * Diffuse * r4.x */
+        FX_OP2(bc, n, 5u, fx_dst(0u, 5u, 7u), fx_src(2u, 15u, FX_XYZW, 0), fx_src(2u, 12u, FX_XYZW, 0));
+        FX_OP2(bc, n, 5u, fx_dst(0u, 6u, 7u), fx_src(2u, 15u, FX_XYZW, 0), fx_src(2u, 13u, FX_XYZW, 0));
+        FX_OP3(bc, n, 4u, fx_dst(0u, 5u, 7u), fx_src(0u, 6u, FX_XYZW, 0), fx_src(0u, 4u, FX_XXXX, 0), fx_src(0u, 5u, FX_XYZW, 0));
+        if (spec) {
+            /* r6.xyz = vCamera = normalize(r1 - g_vCameraPosition) */
+            FX_OP2(bc, n, 2u, fx_dst(0u, 6u, 7u), fx_src(0u, 1u, FX_XYZW, 0), fx_src(2u, 17u, FX_XYZW, 1));
+            FX_OP2(bc, n, 8u, fx_dst(0u, 4u, 2u), fx_src(0u, 6u, FX_XYZW, 0), fx_src(0u, 6u, FX_XYZW, 0));
+            FX_OP2(bc, n, 2u, fx_dst(0u, 4u, 2u), fx_src(0u, 4u, FX_YYYY, 0), fx_src(2u, 20u, FX_ZZZZ, 0));
+            FX_OP1(bc, n, 7u, fx_dst(0u, 4u, 2u), fx_src(0u, 4u, FX_YYYY, 0));
+            FX_OP2(bc, n, 5u, fx_dst(0u, 6u, 7u), fx_src(0u, 6u, FX_XYZW, 0), fx_src(0u, 4u, FX_YYYY, 0));
+            /* r7.xyz = reflect(r3, r2) = r3 - (2 * r4.z) * r2 */
+            FX_OP2(bc, n, 5u, fx_dst(0u, 4u, 8u), fx_src(0u, 4u, FX_ZZZZ, 0), fx_src(2u, 20u, FX_WWWW, 0));
+            FX_OP3(bc, n, 4u, fx_dst(0u, 7u, 7u), fx_src(0u, 2u, FX_XYZW, 1), fx_src(0u, 4u, FX_WWWW, 0), fx_src(0u, 3u, FX_XYZW, 0));
+            /* r4.y = pow(saturate(dot(r7, r6)), Shininess) */
+            FX_OP2(bc, n, 8u, fx_dst(0u, 4u, 2u), fx_src(0u, 7u, FX_XYZW, 0), fx_src(0u, 6u, FX_XYZW, 0));
+            FX_OP2(bc, n, 11u, fx_dst(0u, 4u, 2u), fx_src(0u, 4u, FX_YYYY, 0), fx_src(2u, 20u, FX_ZZZZ, 0));
+            FX_OP2(bc, n, 10u, fx_dst(0u, 4u, 2u), fx_src(0u, 4u, FX_YYYY, 0), fx_src(2u, 20u, FX_YYYY, 0));
+            FX_OP1(bc, n, 15u, fx_dst(0u, 4u, 2u), fx_src(0u, 4u, FX_YYYY, 0));
+            FX_OP2(bc, n, 5u, fx_dst(0u, 4u, 2u), fx_src(0u, 4u, FX_YYYY, 0), fx_src(2u, 14u, FX_WWWW, 0));
+            FX_OP1(bc, n, 14u, fx_dst(0u, 4u, 2u), fx_src(0u, 4u, FX_YYYY, 0));
+            FX_OP3(bc, n, 4u, fx_dst(0u, 5u, 7u), fx_src(2u, 14u, FX_XYZW, 0), fx_src(0u, 4u, FX_YYYY, 0), fx_src(0u, 5u, FX_XYZW, 0));
+        }
+        FX_OP1(bc, n, 1u, fx_dst(0u, 5u, 8u), fx_src(2u, 12u, FX_WWWW, 0));
+        FX_OP2(bc, n, 5u, fx_dst(5u, 0u, 0xFu), fx_src(0u, 5u, FX_XYZW, 0), fx_src(1u, 3u, FX_XYZW, 0));
+        FX_OP1(bc, n, 1u, fx_dst(6u, 0u, 3u), fx_src(1u, 2u, FX_XYZW, 0));
+        FX_EMIT(bc, n, 0x0000FFFFu);
+        IDirect3DVertexShader9** dst_vs = spec ? &fx->vs_proj_spec : &fx->vs_proj_nospec;
+        if (FAILED(fx->dev->lpVtbl->CreateVertexShader(fx->dev, (const DWORD*)bc, dst_vs))) return -1;
+    }
+
+    /* 4. ps_2_0 Lighting(false): mov oC0, v0 */
+    n = 0u;
+    FX_EMIT(bc, n, 0xFFFF0200u);
+    FX_DCL_P(bc, n, 1u, 0u, 0xFu);
+    FX_OP1(bc, n, 1u, fx_dst(8u, 0u, 0xFu), fx_src(1u, 0u, FX_XYZW, 0));
+    FX_EMIT(bc, n, 0x0000FFFFu);
+    if (FAILED(fx->dev->lpVtbl->CreatePixelShader(fx->dev, (const DWORD*)bc, &fx->ps_notex))) return -1;
+
+    /* 5. ps_2_0 Lighting(true): texld r0, t0, s0; mul r0, v0, r0; mov oC0, r0 */
+    n = 0u;
+    FX_EMIT(bc, n, 0xFFFF0200u);
+    FX_DCL_P(bc, n, 1u, 0u, 0xFu);
+    FX_DCL_P(bc, n, 3u, 0u, 3u);
+    FX_DCL_S2D(bc, n, 0u);
+    FX_OP2(bc, n, 66u, fx_dst(0u, 0u, 0xFu), fx_src(3u, 0u, FX_XYZW, 0), fx_src(10u, 0u, FX_XYZW, 0));
+    FX_OP2(bc, n, 5u, fx_dst(0u, 0u, 0xFu), fx_src(1u, 0u, FX_XYZW, 0), fx_src(0u, 0u, FX_XYZW, 0));
+    FX_OP1(bc, n, 1u, fx_dst(8u, 0u, 0xFu), fx_src(0u, 0u, FX_XYZW, 0));
+    FX_EMIT(bc, n, 0x0000FFFFu);
+    if (FAILED(fx->dev->lpVtbl->CreatePixelShader(fx->dev, (const DWORD*)bc, &fx->ps_tex))) return -1;
+    return 0;
+}
+
+static int fx_ascii_ieq(const char* a, const char* b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static uint32_t fx_lookup_param_name(const char* name) {
+    if (!name || !*name) return FX_PARAM_NONE;
+    if (fx_ascii_ieq(name, "Ambient") || fx_ascii_ieq(name, "g_vMaterialAmbient")) return FX_PARAM_AMBIENT;
+    if (fx_ascii_ieq(name, "Diffuse") || fx_ascii_ieq(name, "g_vMaterialDiffuse")) return FX_PARAM_DIFFUSE;
+    if (fx_ascii_ieq(name, "Specular") || fx_ascii_ieq(name, "g_vMaterialSpecular")) return FX_PARAM_SPECULAR;
+    if (fx_ascii_ieq(name, "Opacity") || fx_ascii_ieq(name, "g_fMaterialAlpha")) return FX_PARAM_OPACITY;
+    if (fx_ascii_ieq(name, "AlphaThreshold") || fx_ascii_ieq(name, "g_fMaterialAlphaThreshold")) return FX_PARAM_ALPHATHRESHOLD;
+    if (fx_ascii_ieq(name, "SpecularPower") || fx_ascii_ieq(name, "g_nMaterialShininess")) return FX_PARAM_SPECULARPOWER;
+    if (fx_ascii_ieq(name, "LightColor") || fx_ascii_ieq(name, "g_vLightColor")) return FX_PARAM_LIGHTCOLOR;
+    if (fx_ascii_ieq(name, "LightPosition") || fx_ascii_ieq(name, "g_vLightPosition")) return FX_PARAM_LIGHTPOSITION;
+    if (fx_ascii_ieq(name, "CameraPosition") || fx_ascii_ieq(name, "g_vCameraPosition")) return FX_PARAM_CAMERAPOSITION;
+    if (fx_ascii_ieq(name, "WireframeColor") || fx_ascii_ieq(name, "g_vWireframe")) return FX_PARAM_WIREFRAMECOLOR;
+    if (fx_ascii_ieq(name, "Texture") || fx_ascii_ieq(name, "g_MeshTexture")) return FX_PARAM_TEXTURE;
+    if (fx_ascii_ieq(name, "Time") || fx_ascii_ieq(name, "g_fTime")) return FX_PARAM_TIME;
+    if (fx_ascii_ieq(name, "World") || fx_ascii_ieq(name, "g_mWorld")) return FX_PARAM_WORLD;
+    if (fx_ascii_ieq(name, "WorldViewProjection") || fx_ascii_ieq(name, "g_mWorldViewProjection")) return FX_PARAM_WVP;
+    if (fx_ascii_ieq(name, "Transform") || fx_ascii_ieq(name, "g_mTransform")) return FX_PARAM_TRANSFORM;
+    return FX_PARAM_NONE;
+}
+
+static uint32_t fx_lookup_tech_name(const char* name) {
+    if (!name || !*name) return FX_TECH_SPECULAR;
+    if (fx_ascii_ieq(name, "Wireframe")) return FX_TECH_WIREFRAME;
+    if (fx_ascii_ieq(name, "Specular")) return FX_TECH_SPECULAR;
+    if (fx_ascii_ieq(name, "NoSpecular")) return FX_TECH_NOSPECULAR;
+    if (fx_ascii_ieq(name, "TexturedSpecular")) return FX_TECH_TEX_SPECULAR;
+    if (fx_ascii_ieq(name, "TexturedNoSpecular")) return FX_TECH_TEX_NOSPECULAR;
+    return 0u;
+}
+
+static uint32_t fx_resolve_handle(uint32_t h) {
+    if (h >= 1u && h <= 15u) return h;
+    if (h >= 0x101u && h <= 0x105u) return h;
+    if (h >= 0x00400000u) {
+        const char* s = (const char*)g_ro(h, 2u);
+        if (s) {
+            uint32_t p = fx_lookup_param_name(s);
+            if (p) return p;
+            return fx_lookup_tech_name(s);
+        }
+    }
+    return 0u;
+}
+
+static void fx_set_matrix_slot(d3dx_effect_t* fx, uint32_t base_reg, const float* m, int transpose) {
+    float* dst = &fx->consts[base_reg * 4u];
+    if (transpose) {
+        /* Transpose row-major D3DXMATRIX into 4 column vectors for dp4 mul(v, M) */
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                dst[c * 4 + r] = m[r * 4 + c];
+            }
+        }
+    } else {
+        memcpy(dst, m, 64u);
+    }
+    fx->dirty_consts = 1;
+}
+
+static void fx_upload_consts(d3dx_effect_t* fx) {
+    if (!fx || !fx->dev) return;
+    fx->dev->lpVtbl->SetVertexShaderConstantF(fx->dev, 0u, fx->consts, 19u);
+    if (s_sc.dev == fx->dev) {
+        memcpy(s_sc.vsc_bits, fx->consts, 19u * 4u * sizeof(float));
+        s_sc.vsc_valid_mask[0] |= 0x7FFFFULL;
+        s_sc.vsc_dirty_lo = (uint16_t)D3D9_CACHE_MAX_VS_CONST;
+        s_sc.vsc_dirty_hi = 0u;
+    }
+    fx->dirty_consts = 0;
+}
+
+static void fx_bind_pass(d3dx_effect_t* fx, uint32_t pass) {
+    if (!fx || !fx->dev) return;
+    if (s_sc.dev == fx->dev) d3d9_sc_flush_dirty_consts(fx->dev);
+    fx->active_pass = pass;
+    float fLine = 1.0f;
+    IDirect3DVertexShader9* vs = fx->vs_proj_spec;
+    IDirect3DPixelShader9*  ps = fx->ps_notex;
+    int bind_tex = 0;
+    switch (fx->active_tech) {
+    case FX_TECH_WIREFRAME:
+        vs = fx->vs_basic;
+        ps = fx->ps_notex;
+        fLine = (pass == 0u) ? 1.000f : (pass == 1u ? 1.002f : 1.004f);
+        break;
+    case FX_TECH_NOSPECULAR:
+        vs = fx->vs_proj_nospec;
+        ps = fx->ps_notex;
+        break;
+    case FX_TECH_TEX_SPECULAR:
+        vs = fx->vs_proj_spec;
+        ps = fx->ps_tex;
+        bind_tex = 1;
+        break;
+    case FX_TECH_TEX_NOSPECULAR:
+        vs = fx->vs_proj_nospec;
+        ps = fx->ps_tex;
+        bind_tex = 1;
+        break;
+    case FX_TECH_SPECULAR:
+    default:
+        vs = fx->vs_proj_spec;
+        ps = fx->ps_notex;
+        break;
+    }
+    if (fx->consts[18 * 4 + 3] != fLine) {
+        fx->consts[18 * 4 + 3] = fLine;
+        fx->dirty_consts = 1;
+    }
+    fx->dev->lpVtbl->SetVertexShader(fx->dev, vs);
+    fx->dev->lpVtbl->SetPixelShader(fx->dev, ps);
+    if (bind_tex) {
+        fx->dev->lpVtbl->SetTexture(fx->dev, 0u, fx->mesh_tex);
+        fx->dev->lpVtbl->SetSamplerState(fx->dev, 0u, D3DSAMP_MAGFILTER, 2u /* LINEAR */);
+        fx->dev->lpVtbl->SetSamplerState(fx->dev, 0u, D3DSAMP_MINFILTER, 2u /* LINEAR */);
+        fx->dev->lpVtbl->SetSamplerState(fx->dev, 0u, D3DSAMP_MIPFILTER, 2u /* LINEAR */);
+        fx->dev->lpVtbl->SetSamplerState(fx->dev, 0u, D3DSAMP_ADDRESSU, 1u /* WRAP */);
+        fx->dev->lpVtbl->SetSamplerState(fx->dev, 0u, D3DSAMP_ADDRESSV, 1u /* WRAP */);
+    }
+    fx_upload_consts(fx);
+    if (s_sc.dev == fx->dev) {
+        s_sc.vs_valid = 0; s_sc.ps_valid = 0;
+        if (bind_tex) { s_sc.tex_valid[0] = 0; memset(s_sc.ss_valid[0], 0, sizeof(s_sc.ss_valid[0])); }
+    }
+}
+
+static d3dx_effect_t* unwrap_d3dx_effect(uint32_t gva) {
+    d3d9_wrapper_t* w = unwrap_guest(gva);
+    if (!w || w->iface != SKYRECOM_D3D9_IFACE_D3DXEFFECT) return NULL;
+    return (d3dx_effect_t*)w->native_obj;
+}
+
+static void fx_QueryInterface(void) {
+    uint32_t gva = d3d9_arg32(0);
+    uint32_t* ppv = (uint32_t*)g_rw(d3d9_arg32(2), 4u);
+    if (!ppv) { d3d9_ret_stdcall(0x80004003u /* E_POINTER */, 3); return; }
+    if (!unwrap_d3dx_effect(gva)) { *ppv = 0u; d3d9_ret_stdcall((uint32_t)E_NOINTERFACE, 3); return; }
+    bridge_lock();
+    d3d9_wrapper_t* w = unwrap_guest(gva);
+    if (w) w->guest_refcount++;
+    bridge_unlock();
+    *ppv = gva;
+    d3d9_ret_stdcall(0u, 3);
+}
+static void fx_AddRef(void) {
+    uint32_t rc = 0u;
+    bridge_lock();
+    d3d9_wrapper_t* w = unwrap_guest(d3d9_arg32(0));
+    if (w && w->iface == SKYRECOM_D3D9_IFACE_D3DXEFFECT) rc = ++w->guest_refcount;
+    bridge_unlock();
+    d3d9_ret_stdcall(rc, 1);
+}
+static void fx_Release(void) {
+    uint32_t gva = d3d9_arg32(0);
+    uint32_t rc = 0u;
+    d3dx_effect_t* dead = NULL;
+    bridge_lock();
+    d3d9_wrapper_t* w = unwrap_guest(gva);
+    if (w && w->iface == SKYRECOM_D3D9_IFACE_D3DXEFFECT) {
+        if (w->guest_refcount > 0u) w->guest_refcount--;
+        rc = w->guest_refcount;
+        if (rc == 0u) {
+            dead = (d3dx_effect_t*)w->native_obj;
+            release_wrapper_resources(w);
+        }
+    }
+    bridge_unlock();
+    if (dead) {
+        if (dead->vs_basic)       dead->vs_basic->lpVtbl->Release(dead->vs_basic);
+        if (dead->vs_proj_nospec) dead->vs_proj_nospec->lpVtbl->Release(dead->vs_proj_nospec);
+        if (dead->vs_proj_spec)   dead->vs_proj_spec->lpVtbl->Release(dead->vs_proj_spec);
+        if (dead->ps_notex)       dead->ps_notex->lpVtbl->Release(dead->ps_notex);
+        if (dead->ps_tex)         dead->ps_tex->lpVtbl->Release(dead->ps_tex);
+        if (dead->mesh_tex)       dead->mesh_tex->lpVtbl->Release(dead->mesh_tex);
+        if (dead->dev)            dead->dev->lpVtbl->Release(dead->dev);
+        free(dead);
+    }
+    d3d9_ret_stdcall(rc, 1);
+}
+static void fx_GetDesc(void) {
+    uint32_t* d = (uint32_t*)g_rw(d3d9_arg32(1), 16u);
+    if (d) { d[0] = 0u; d[1] = 15u; d[2] = 5u; d[3] = 0u; }
+    d3d9_ret_stdcall(d ? 0u : (uint32_t)D3DERR_INVALIDCALL, 2);
+}
+static void fx_GetParamByName(void) {
+    const char* name = (const char*)g_ro(d3d9_arg32(2), 1u);
+    d3d9_ret_stdcall(fx_lookup_param_name(name), 3);
+}
+static void fx_GetParamBySemantic(void) {
+    const char* sem = (const char*)g_ro(d3d9_arg32(2), 1u);
+    d3d9_ret_stdcall(fx_lookup_param_name(sem), 3);
+}
+static void fx_GetTechniqueByName(void) {
+    const char* name = (const char*)g_ro(d3d9_arg32(1), 1u);
+    d3d9_ret_stdcall(fx_lookup_tech_name(name), 2);
+}
+static void fx_GetTechnique(void) {
+    uint32_t idx = d3d9_arg32(1);
+    d3d9_ret_stdcall(idx < 5u ? (FX_TECH_SPECULAR + idx) : 0u, 2);
+}
+static void fx_SetFloat_impl(d3dx_effect_t* fx, uint32_t p, float v) {
+    switch (p) {
+    case FX_PARAM_OPACITY:        fx->consts[12 * 4 + 3] = v; fx->dirty_consts = 1; break;
+    case FX_PARAM_ALPHATHRESHOLD: fx->consts[13 * 4 + 3] = v; fx->dirty_consts = 1; break;
+    case FX_PARAM_SPECULARPOWER:  fx->consts[14 * 4 + 3] = v; fx->dirty_consts = 1; break;
+    case FX_PARAM_TIME:           fx->consts[15 * 4 + 3] = v; fx->dirty_consts = 1; break;
+    default: break;
+    }
+}
+static void fx_SetVec_impl(d3dx_effect_t* fx, uint32_t p, const float* v, uint32_t n) {
+    uint32_t reg = 0u;
+    switch (p) {
+    case FX_PARAM_AMBIENT:        reg = 12u; break;
+    case FX_PARAM_DIFFUSE:        reg = 13u; break;
+    case FX_PARAM_SPECULAR:       reg = 14u; break;
+    case FX_PARAM_LIGHTCOLOR:     reg = 15u; break;
+    case FX_PARAM_LIGHTPOSITION:  reg = 16u; break;
+    case FX_PARAM_CAMERAPOSITION: reg = 17u; break;
+    case FX_PARAM_WIREFRAMECOLOR: reg = 18u; break;
+    default: return;
+    }
+    uint32_t cnt = (n > 3u) ? 3u : n;
+    for (uint32_t i = 0u; i < cnt; ++i) fx->consts[reg * 4u + i] = v[i];
+    fx->dirty_consts = 1;
+}
+static void fx_SetValue(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t p = fx_resolve_handle(d3d9_arg32(1));
+    uint32_t bytes = d3d9_arg32(3);
+    const void* src = bytes ? g_ro(d3d9_arg32(2), bytes) : NULL;
+    if (fx && p && src) {
+        if (bytes == 64u && (p == FX_PARAM_WORLD || p == FX_PARAM_WVP || p == FX_PARAM_TRANSFORM)) {
+            uint32_t reg = (p == FX_PARAM_TRANSFORM) ? 0u : (p == FX_PARAM_WORLD ? 4u : 8u);
+            fx_set_matrix_slot(fx, reg, (const float*)src, 1);
+        } else if (bytes == 4u && p == FX_PARAM_SPECULARPOWER) {
+            int32_t iv = 32; memcpy(&iv, src, 4u);
+            fx_SetFloat_impl(fx, p, (float)iv);
+        } else if (bytes == 4u) {
+            float fv = 0.0f; memcpy(&fv, src, 4u);
+            fx_SetFloat_impl(fx, p, fv);
+        } else if (bytes >= 12u) {
+            fx_SetVec_impl(fx, p, (const float*)src, bytes / 4u);
+        }
+    }
+    d3d9_ret_stdcall(0u, 4);
+}
+static void fx_SetInt(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t p = fx_resolve_handle(d3d9_arg32(1));
+    int32_t iv = (int32_t)d3d9_arg32(2);
+    if (fx && p) fx_SetFloat_impl(fx, p, (float)iv);
+    d3d9_ret_stdcall(0u, 3);
+}
+static void fx_SetFloat(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t p = fx_resolve_handle(d3d9_arg32(1));
+    uint32_t bits = d3d9_arg32(2);
+    float fv = 0.0f; memcpy(&fv, &bits, 4u);
+    if (fx && p) fx_SetFloat_impl(fx, p, fv);
+    d3d9_ret_stdcall(0u, 3);
+}
+static void fx_SetFloatArray(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t p = fx_resolve_handle(d3d9_arg32(1));
+    uint32_t cnt = d3d9_arg32(3);
+    const float* arr = cnt ? (const float*)g_ro(d3d9_arg32(2), cnt * 4u) : NULL;
+    if (fx && p && arr) {
+        if (cnt == 1u) fx_SetFloat_impl(fx, p, arr[0]);
+        else fx_SetVec_impl(fx, p, arr, cnt);
+    }
+    d3d9_ret_stdcall(0u, 4);
+}
+static void fx_SetVector(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t p = fx_resolve_handle(d3d9_arg32(1));
+    const float* v = (const float*)g_ro(d3d9_arg32(2), 16u);
+    if (fx && p && v) fx_SetVec_impl(fx, p, v, 4u);
+    d3d9_ret_stdcall(0u, 3);
+}
+static void fx_SetMatrix(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t p = fx_resolve_handle(d3d9_arg32(1));
+    const float* m = (const float*)g_ro(d3d9_arg32(2), 64u);
+    if (fx && m) {
+        if (p == FX_PARAM_TRANSFORM)      fx_set_matrix_slot(fx, 0u, m, 1);
+        else if (p == FX_PARAM_WORLD)     fx_set_matrix_slot(fx, 4u, m, 1);
+        else if (p == FX_PARAM_WVP)       fx_set_matrix_slot(fx, 8u, m, 1);
+    }
+    d3d9_ret_stdcall(0u, 3);
+}
+static void fx_SetMatrixTranspose(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t p = fx_resolve_handle(d3d9_arg32(1));
+    const float* m = (const float*)g_ro(d3d9_arg32(2), 64u);
+    if (fx && m) {
+        if (p == FX_PARAM_TRANSFORM)      fx_set_matrix_slot(fx, 0u, m, 0);
+        else if (p == FX_PARAM_WORLD)     fx_set_matrix_slot(fx, 4u, m, 0);
+        else if (p == FX_PARAM_WVP)       fx_set_matrix_slot(fx, 8u, m, 0);
+    }
+    d3d9_ret_stdcall(0u, 3);
+}
+static void fx_SetTexture(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t tex_gva = d3d9_arg32(2);
+    if (fx) {
+        IDirect3DBaseTexture9* next = tex_gva ? (IDirect3DBaseTexture9*)unwrap_native(tex_gva) : NULL;
+        if (next != fx->mesh_tex) {
+            if (next) next->lpVtbl->AddRef(next);
+            if (fx->mesh_tex) fx->mesh_tex->lpVtbl->Release(fx->mesh_tex);
+            fx->mesh_tex = next;
+        }
+    }
+    d3d9_ret_stdcall(0u, 3);
+}
+static void fx_SetTechnique(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t th = fx_resolve_handle(d3d9_arg32(1));
+    if (fx && th >= FX_TECH_SPECULAR && th <= FX_TECH_TEX_NOSPECULAR) {
+        fx->active_tech = th;
+    }
+    d3d9_ret_stdcall(0u, 2);
+}
+static void fx_GetCurrentTechnique(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    d3d9_ret_stdcall(fx ? fx->active_tech : 0u, 1);
+}
+static void fx_Begin(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t* pPasses = (uint32_t*)g_rw(d3d9_arg32(1), 4u);
+    if (fx) {
+        fx->in_begin = 1;
+        if (pPasses) *pPasses = (fx->active_tech == FX_TECH_WIREFRAME) ? 3u : 1u;
+    } else if (pPasses) {
+        *pPasses = 0u;
+    }
+    d3d9_ret_stdcall(fx ? 0u : (uint32_t)D3DERR_INVALIDCALL, 3);
+}
+static void fx_BeginPass(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t pass = d3d9_arg32(1);
+    if (fx) fx_bind_pass(fx, pass);
+    d3d9_ret_stdcall(fx ? 0u : (uint32_t)D3DERR_INVALIDCALL, 2);
+}
+static void fx_CommitChanges(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    if (fx && fx->dirty_consts) fx_upload_consts(fx);
+    d3d9_ret_stdcall(0u, 1);
+}
+static void fx_EndPass(void) { d3d9_ret_stdcall(0u, 1); }
+static void fx_End(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    if (fx) fx->in_begin = 0;
+    d3d9_ret_stdcall(0u, 1);
+}
+static void fx_GetDevice(void) {
+    d3dx_effect_t* fx = unwrap_d3dx_effect(d3d9_arg32(0));
+    uint32_t* pp = (uint32_t*)g_rw(d3d9_arg32(1), 4u);
+    if (!fx || !fx->dev || !pp) { d3d9_ret_stdcall((uint32_t)D3DERR_INVALIDCALL, 2); return; }
+    fx->dev->lpVtbl->AddRef(fx->dev);
+    *pp = wrap_native_obj(SKYRECOM_D3D9_IFACE_DEVICE9, fx->dev);
+    d3d9_ret_stdcall(*pp ? 0u : (uint32_t)E_OUTOFMEMORY, 2);
+}
+static void fx_noop_1(void) { d3d9_ret_stdcall(0u, 1); }
+static void fx_noop_2(void) { d3d9_ret_stdcall(0u, 2); }
+static void fx_noop_3(void) { d3d9_ret_stdcall(0u, 3); }
+static void fx_noop_4(void) { d3d9_ret_stdcall(0u, 4); }
+static void fx_noop_5(void) { d3d9_ret_stdcall(0u, 5); }
+static void fx_IsParameterUsed(void) { d3d9_ret_stdcall(1u, 3); }
+
+/* Official 79-slot DirectX 9 ID3DXEffect (IUnknown[3] + ID3DXBaseEffect[54] + ID3DXEffect[22]) */
+static const recomp_func_t s_vtbl_d3dxeffect[79] = {
+    /*  0..2  IUnknown */
+    fx_QueryInterface, fx_AddRef, fx_Release,
+    /*  3..7  GetDesc / Get*Desc */
+    fx_GetDesc, fx_noop_3, fx_noop_3, fx_noop_3, fx_noop_3,
+    /*  8..19 Handle lookups */
+    fx_noop_3, fx_GetParamByName, fx_GetParamBySemantic, fx_noop_3,
+    fx_GetTechnique, fx_GetTechniqueByName, fx_noop_3, fx_noop_3,
+    fx_noop_2, fx_noop_2, fx_noop_3, fx_noop_3,
+    /* 20..25 Value / Bool */
+    fx_SetValue, fx_noop_4, fx_noop_3, fx_noop_3, fx_noop_4, fx_noop_4,
+    /* 26..29 Int */
+    fx_SetInt, fx_noop_3, fx_noop_4, fx_noop_4,
+    /* 30..33 Float */
+    fx_SetFloat, fx_noop_3, fx_SetFloatArray, fx_noop_4,
+    /* 34..37 Vector */
+    fx_SetVector, fx_noop_3, fx_noop_4, fx_noop_4,
+    /* 38..49 Matrix / MatrixTranspose */
+    fx_SetMatrix, fx_noop_3, fx_noop_4, fx_noop_4, fx_noop_4, fx_noop_4,
+    fx_SetMatrixTranspose, fx_noop_3, fx_noop_4, fx_noop_4, fx_noop_4, fx_noop_4,
+    /* 50..56 String / Texture / Shaders / ArrayRange */
+    fx_noop_3, fx_noop_3, fx_SetTexture, fx_noop_3, fx_noop_3, fx_noop_3, fx_noop_4,
+    /* 57..62 ID3DXEffect: Pool / Technique / Validate */
+    fx_noop_2, fx_SetTechnique, fx_GetCurrentTechnique, fx_noop_2, fx_noop_3, fx_IsParameterUsed,
+    /* 63..78 ID3DXEffect: Begin / Pass / Commit / Device / Lost / Reset / ParamBlock / Clone / RawValue */
+    fx_Begin, fx_BeginPass, fx_CommitChanges, fx_EndPass, fx_End,
+    fx_GetDevice, fx_noop_1, fx_noop_1, fx_noop_2, fx_noop_2,
+    fx_noop_1, fx_noop_1, fx_noop_2, fx_noop_2, fx_noop_3, fx_noop_5
+};
+_Static_assert(sizeof(s_vtbl_d3dxeffect) / sizeof(recomp_func_t) == 79u, "ID3DXEffect must have 79 methods");
+
 _Static_assert(sizeof(s_vtbl_d3d9)      / sizeof(recomp_func_t) == 17u,  "IDirect3D9 must have 17 methods");
 _Static_assert(sizeof(s_vtbl_d3dxbuf)   / sizeof(recomp_func_t) == 5u,   "ID3DXBuffer must have 5 methods");
 _Static_assert(sizeof(s_vtbl_volume9)    / sizeof(recomp_func_t) == 11u,  "IDirect3DVolume9 must have 11 methods");
@@ -4977,6 +5592,7 @@ int skyrecom_graphics_bridge_init_thunks(void) {
     if (register_vtbl(SKYRECOM_D3D9_IFACE_STATEBLOCK9,       s_vtbl_sb9,       6u)   != 0) return -1;
     if (register_vtbl(SKYRECOM_D3D9_IFACE_QUERY9,            s_vtbl_query9,    8u)   != 0) return -1;
     if (register_vtbl(SKYRECOM_D3D9_IFACE_D3DXBUFFER,        s_vtbl_d3dxbuf,   5u)   != 0) return -1;
+    if (register_vtbl(SKYRECOM_D3D9_IFACE_D3DXEFFECT,        s_vtbl_d3dxeffect,79u)  != 0) return -1;
 
     s_thunks_registered = 1;
     return 0;
@@ -7182,4 +7798,83 @@ void skyrecom_d3dx9_bridge_LoadSurfaceFromMemory_stdcall(void) {
         dst->lpVtbl->UnlockRect(dst);
     }
     d3d9_ret_stdcall((uint32_t)hr, 10);
+}
+
+void skyrecom_d3dx9_bridge_CreateTexture_stdcall(void) {
+    IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
+    UINT width  = d3d9_arg32(1);
+    UINT height = d3d9_arg32(2);
+    UINT mips   = d3d9_arg32(3);
+    DWORD usage = d3d9_arg32(4);
+    D3DFORMAT fmt = (D3DFORMAT)d3d9_arg32(5);
+    D3DPOOL pool  = (D3DPOOL)d3d9_arg32(6);
+    uint32_t pp_va = d3d9_arg32(7);
+    if (!dev || !pp_va) { d3d9_ret_stdcall((uint32_t)D3DERR_INVALIDCALL, 8); return; }
+    if (width == 0u || width == 0xFFFFFFFFu) width = 1u;
+    if (height == 0u || height == 0xFFFFFFFFu) height = 1u;
+    if (mips == 0xFFFFFFFFu) mips = 0u;
+    if ((uint32_t)fmt == 0u || (uint32_t)fmt == 0xFFFFFFFFu) fmt = D3DFMT_A8R8G8B8;
+    IDirect3DTexture9* tex = NULL;
+    HRESULT hr = dev->lpVtbl->CreateTexture(dev, width, height, mips, usage, fmt, pool, &tex, NULL);
+    hr = wrap_out_hr(hr, pp_va, SKYRECOM_D3D9_IFACE_TEXTURE9, tex);
+    d3d9_ret_stdcall((uint32_t)hr, 8);
+}
+
+void skyrecom_d3dx9_bridge_CreateEffect_stdcall(void) {
+    IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
+    uint32_t pp_va  = d3d9_arg32(7);
+    uint32_t err_va = d3d9_arg32(8);
+    uint32_t* pp  = (uint32_t*)g_rw(pp_va, 4u);
+    uint32_t* err = err_va ? (uint32_t*)g_rw(err_va, 4u) : NULL;
+    if (pp) *pp = 0u;
+    if (err) *err = 0u;
+    if (!dev || !pp) { d3d9_ret_stdcall((uint32_t)D3DERR_INVALIDCALL, 9); return; }
+    if (!ensure_arena_initialized() || skyrecom_graphics_bridge_init_thunks() != 0) {
+        d3d9_ret_stdcall((uint32_t)E_OUTOFMEMORY, 9);
+        return;
+    }
+    d3dx_effect_t* fx = (d3dx_effect_t*)calloc(1u, sizeof(d3dx_effect_t));
+    if (!fx) { d3d9_ret_stdcall((uint32_t)E_OUTOFMEMORY, 9); return; }
+    fx->dev = dev;
+    dev->lpVtbl->AddRef(dev);
+    /* Initialize identity matrices + RaceMenu Sculpt FX defaults */
+    static const float k_id[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+    fx_set_matrix_slot(fx, 0u, k_id, 0);
+    fx_set_matrix_slot(fx, 4u, k_id, 0);
+    fx_set_matrix_slot(fx, 8u, k_id, 0);
+    fx->consts[12 * 4 + 0] = 0.2f; fx->consts[12 * 4 + 1] = 0.2f; fx->consts[12 * 4 + 2] = 0.2f; fx->consts[12 * 4 + 3] = 1.0f;
+    fx->consts[13 * 4 + 0] = 1.0f; fx->consts[13 * 4 + 1] = 1.0f; fx->consts[13 * 4 + 2] = 1.0f; fx->consts[13 * 4 + 3] = 0.0f;
+    fx->consts[14 * 4 + 0] = 1.0f; fx->consts[14 * 4 + 1] = 1.0f; fx->consts[14 * 4 + 2] = 1.0f; fx->consts[14 * 4 + 3] = 32.0f;
+    fx->consts[15 * 4 + 0] = 1.0f; fx->consts[15 * 4 + 1] = 1.0f; fx->consts[15 * 4 + 2] = 1.0f; fx->consts[15 * 4 + 3] = 0.0f;
+    fx->consts[16 * 4 + 1] = -100.0f;
+    fx->consts[18 * 4 + 0] = 1.0f; fx->consts[18 * 4 + 1] = 1.0f; fx->consts[18 * 4 + 2] = 1.0f; fx->consts[18 * 4 + 3] = 1.0f;
+    fx->active_tech = FX_TECH_SPECULAR;
+    fx->dirty_consts = 1;
+
+    if (fx_build_shaders(fx) != 0) {
+        if (fx->vs_basic)       fx->vs_basic->lpVtbl->Release(fx->vs_basic);
+        if (fx->vs_proj_nospec) fx->vs_proj_nospec->lpVtbl->Release(fx->vs_proj_nospec);
+        if (fx->vs_proj_spec)   fx->vs_proj_spec->lpVtbl->Release(fx->vs_proj_spec);
+        if (fx->ps_notex)       fx->ps_notex->lpVtbl->Release(fx->ps_notex);
+        if (fx->ps_tex)         fx->ps_tex->lpVtbl->Release(fx->ps_tex);
+        dev->lpVtbl->Release(dev);
+        free(fx);
+        d3d9_ret_stdcall((uint32_t)E_FAIL, 9);
+        return;
+    }
+    uint32_t gva = wrap_native_obj(SKYRECOM_D3D9_IFACE_D3DXEFFECT, fx);
+    if (gva == 0u) {
+        if (fx->vs_basic)       fx->vs_basic->lpVtbl->Release(fx->vs_basic);
+        if (fx->vs_proj_nospec) fx->vs_proj_nospec->lpVtbl->Release(fx->vs_proj_nospec);
+        if (fx->vs_proj_spec)   fx->vs_proj_spec->lpVtbl->Release(fx->vs_proj_spec);
+        if (fx->ps_notex)       fx->ps_notex->lpVtbl->Release(fx->ps_notex);
+        if (fx->ps_tex)         fx->ps_tex->lpVtbl->Release(fx->ps_tex);
+        dev->lpVtbl->Release(dev);
+        free(fx);
+        d3d9_ret_stdcall((uint32_t)E_OUTOFMEMORY, 9);
+        return;
+    }
+    *pp = gva;
+    fprintf(stderr, "[SKYRECOM:D3DX9] D3DXCreateEffect -> OK (guest_effect=0x%08X, 5 techniques ready)\n", gva);
+    d3d9_ret_stdcall(0u, 9);
 }

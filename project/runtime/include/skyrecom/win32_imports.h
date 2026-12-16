@@ -42,6 +42,10 @@ void skyrecom_win32_request_clean_exit(uint32_t exit_code, const char* api_name)
 /* Explicit test-fixture deterministic clock override (disabled by default in production) */
 void skyrecom_win32_set_test_clock(int enabled, uint64_t qpc_val, uint64_t filetime_val);
 
+/* Optional CLOCK_MONOTONIC clock mode (disabled by default; fixes slow-motion on custom ROMs with bad cntfrq_el0) */
+void skyrecom_win32_set_use_monotonic_clock(int enabled);
+int  skyrecom_win32_get_use_monotonic_clock(void);
+
 /* EncodePointer / DecodePointer helpers */
 uint32_t skyrecom_encode_pointer(uint32_t ptr);
 uint32_t skyrecom_decode_pointer(uint32_t ptr);

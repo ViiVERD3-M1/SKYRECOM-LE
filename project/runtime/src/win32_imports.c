@@ -1,6 +1,7 @@
 #include "skyrecom/win32_imports.h"
 #include "skyrecom/win32_pe_bridges.h"
 #include "skyrecom/pe_dll_loader.h"
+#include "skyrecom/x86_vm.h"
 #include "skyrecom/memory.h"
 #include "skyrecom/tls.h"
 #include "skyrecom/sync.h"
@@ -759,8 +760,15 @@ static void bridge_RaiseException(void) {
         stdcall_return(0u, 16);
         return;
     }
-    fprintf(stderr, "[SKYRECOM:FATAL] RaiseException(code=0x%08X, flags=0x%X) from VA 0x%08X\n",
-            code, flags, g_cur_func);
+    /* Dispatch through Win32 x86-32 SEH chain (FS:[0] -> MSVC __CxxFrameHandler3 / __except) */
+    int seh_rc = skyrecom_x86_vm_seh_raise(code, flags, argc, argv_va);
+    if (seh_rc != 0) {
+        /* seh_rc == 1: caught & unwound to outer VM return (live regs hold real return value).
+         * seh_rc == 2: ExceptionContinueExecution (CONTEXT restored with popped ESP). */
+        return;
+    }
+    fprintf(stderr, "[SKYRECOM:FATAL] RaiseException(code=0x%08X, flags=0x%X, argc=%u) from VA 0x%08X (unhandled)\n",
+            code, flags, argc, g_cur_func);
     fflush(stderr);
     if (s_exit_hook) {
         s_exit_hook(code, "RaiseException");
@@ -1013,6 +1021,16 @@ static inline uint64_t read_arm64_cntvct(void) {
 }
 #endif
 
+static int      s_use_monotonic_clock = 0;
+
+void skyrecom_win32_set_use_monotonic_clock(int enabled) {
+    __atomic_store_n(&s_use_monotonic_clock, enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int skyrecom_win32_get_use_monotonic_clock(void) {
+    return __atomic_load_n(&s_use_monotonic_clock, __ATOMIC_ACQUIRE);
+}
+
 static uint64_t read_host_qpc(void) {
     if (__builtin_expect(s_test_clock_enabled, 0)) return s_test_qpc_val;
 #if defined(_WIN32)
@@ -1020,7 +1038,7 @@ static uint64_t read_host_qpc(void) {
     QueryPerformanceCounter(&li);
     return (uint64_t)li.QuadPart;
 #elif defined(__aarch64__)
-    if (__builtin_expect(read_arm64_cntfrq() != 0u, 1)) {
+    if (__builtin_expect(__atomic_load_n(&s_use_monotonic_clock, __ATOMIC_RELAXED) == 0 && read_arm64_cntfrq() != 0u, 1)) {
         return read_arm64_cntvct();
     }
     struct timespec ts;
@@ -1039,6 +1057,9 @@ static uint64_t read_host_qpf(void) {
     QueryPerformanceFrequency(&li);
     return (uint64_t)li.QuadPart;
 #elif defined(__aarch64__)
+    if (__builtin_expect(__atomic_load_n(&s_use_monotonic_clock, __ATOMIC_RELAXED) != 0, 0)) {
+        return 10000000ULL;
+    }
     uint64_t f = read_arm64_cntfrq();
     return f ? f : 10000000ULL;
 #else
@@ -1066,9 +1087,11 @@ static DWORD read_host_tick_ms(void) {
 #if defined(_WIN32)
     return (DWORD)GetTickCount64();
 #elif defined(__aarch64__)
-    uint64_t f = read_arm64_cntfrq();
-    if (__builtin_expect(f != 0u, 1)) {
-        return (DWORD)((__uint128_t)read_arm64_cntvct() * 1000u / f);
+    if (__builtin_expect(__atomic_load_n(&s_use_monotonic_clock, __ATOMIC_RELAXED) == 0, 1)) {
+        uint64_t f = read_arm64_cntfrq();
+        if (__builtin_expect(f != 0u, 1)) {
+            return (DWORD)((__uint128_t)read_arm64_cntvct() * 1000u / f);
+        }
     }
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

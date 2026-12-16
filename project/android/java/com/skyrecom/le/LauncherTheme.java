@@ -357,7 +357,14 @@ public final class LauncherTheme {
     }
 
     public Button makeFooterButton(Context ctx, String label, boolean primary) {
-        return makeActionButton(ctx, label, primary, false);
+        Button b = makeActionButton(ctx, label, primary, false);
+        b.setMinHeight(dp(ctx, 24));
+        b.setMinimumHeight(dp(ctx, 24));
+        b.setMinWidth(dp(ctx, 76));
+        b.setMinimumWidth(dp(ctx, 76));
+        b.setTextSize(11f);
+        b.setPadding(dp(ctx, 11), dp(ctx, 2), dp(ctx, 11), dp(ctx, 2));
+        return b;
     }
 
     public Button makeActionButton(Context ctx, String label, boolean primary, boolean dangerStyle) {
