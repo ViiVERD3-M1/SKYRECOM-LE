@@ -795,7 +795,10 @@ public final class InGameSettingsDrawer {
         addSectionTitle("Câmera na Tela");
 
         boolean touchCamOn = (vpadView != null) ? vpadView.rightStickTouchCamera : VirtualGamepadView.isScreenCamEnabledPref(activity);
-        float touchSens = (vpadView != null) ? vpadView.screenCamSensitivity : VirtualGamepadView.getScreenCamSensitivityPref(activity);
+        boolean touchNative = (vpadView != null) ? vpadView.screenCamNative : VirtualGamepadView.isScreenCamNativePref(activity);
+        float touchSens = touchNative
+            ? ((vpadView != null) ? vpadView.screenCamNativeSens : VirtualGamepadView.getScreenCamNativeSensPref(activity))
+            : ((vpadView != null) ? vpadView.screenCamSensitivity : VirtualGamepadView.getScreenCamSensitivityPref(activity));
         boolean touchPrec = (vpadView != null) ? vpadView.screenCamPrecision : VirtualGamepadView.isScreenCamPrecisionPref(activity);
 
         addCheckRow("Câmera na Tela",
@@ -807,6 +810,51 @@ public final class InGameSettingsDrawer {
             });
 
         if (touchCamOn) {
+            TextView modeLbl = new TextView(activity);
+            modeLbl.setText(tr("Modo da Câmera na Tela"));
+            modeLbl.setTextSize(12.5f);
+            modeLbl.setTextColor(0xFFE2E8F0);
+            modeLbl.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mlp.topMargin = dp(4);
+            mlp.bottomMargin = dp(4);
+            tabBody.addView(modeLbl, mlp);
+
+            LinearLayout modeRow = new LinearLayout(activity);
+            modeRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] modeLabels = new String[]{ "Touch Nativo", "Mouse" };
+            for (int mi = 0; mi < 2; mi++) {
+                final boolean isNat = (mi == 0);
+                boolean active = (isNat == touchNative);
+                Button mb = new Button(activity);
+                mb.setText(tr(modeLabels[mi]));
+                mb.setAllCaps(false);
+                mb.setTextSize(12f);
+                mb.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                mb.setTextColor(active ? 0xFF04131E : 0xFFE2E8F0);
+                mb.setMinHeight(dp(34));
+                mb.setMinimumHeight(dp(34));
+                mb.setPadding(dp(8), dp(4), dp(8), dp(4));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(active ? 0xFF38BDF8 : 0xFF1A2535);
+                bg.setStroke(dp(1), active ? 0xFF7DD3FC : 0xFF334155);
+                bg.setCornerRadius(dp(8));
+                mb.setBackground(bg);
+                mb.setOnClickListener(v -> {
+                    if (vpadView != null) vpadView.setTouchCamNativeLive(isNat);
+                    else VirtualGamepadView.setScreenCamNativePref(activity, isNat);
+                    renderActiveTab();
+                });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (mi > 0) blp.leftMargin = dp(6);
+                modeRow.addView(mb, blp);
+            }
+            LinearLayout.LayoutParams mrlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mrlp.bottomMargin = dp(6);
+            tabBody.addView(modeRow, mrlp);
+
             /* New shorter sensitivity bar: 0.05x .. 0.80x (75 steps of 0.01x -> default 0.35x = step 30 = 40%) */
             int sensProg = Math.max(0, Math.min(75, Math.round((touchSens - VirtualGamepadView.CAM_SENS_MIN) / 0.01f)));
             addSliderRow("Sensibilidade da Mira", 75, sensProg,
@@ -817,17 +865,37 @@ public final class InGameSettingsDrawer {
                 },
                 p -> {
                     float s = VirtualGamepadView.CAM_SENS_MIN + p * 0.01f;
-                    if (vpadView != null) vpadView.setTouchMouseCamSensLive(s);
-                    else VirtualGamepadView.setScreenCamSensitivityPref(activity, s);
+                    if (touchNative) {
+                        if (vpadView != null) vpadView.setTouchCamNativeSensLive(s);
+                        else VirtualGamepadView.setScreenCamNativeSensPref(activity, s);
+                    } else {
+                        if (vpadView != null) vpadView.setTouchMouseCamSensLive(s);
+                        else VirtualGamepadView.setScreenCamSensitivityPref(activity, s);
+                    }
                 });
 
-            addCheckRow("Aprimorar Precisão",
-                "Suaviza micro-movimentos da mira na tela mantendo giros rápidos instantâneos",
-                touchPrec, checked -> {
-                    if (vpadView != null) vpadView.setTouchMouseCamPrecisionLive(checked);
-                    else VirtualGamepadView.setScreenCamPrecisionPref(activity, checked);
-                });
+            if (!touchNative) {
+                addCheckRow("Aprimorar Precisão",
+                    "Suaviza micro-movimentos da mira na tela mantendo giros rápidos instantâneos",
+                    touchPrec, checked -> {
+                        if (vpadView != null) vpadView.setTouchMouseCamPrecisionLive(checked);
+                        else VirtualGamepadView.setScreenCamPrecisionPref(activity, checked);
+                    });
+            }
         }
+
+        boolean lowLat = (vpadView != null) ? vpadView.lowLatencyInput : VirtualGamepadView.isLowLatencyInputPref(activity);
+        addCheckRow("Baixa Latência (Toque e Controle)",
+            "Processa toques e controles físicos sem buffer de VSync para resposta mais rápida",
+            lowLat, checked -> {
+                if (activity instanceof SkyrimSDLActivity) {
+                    ((SkyrimSDLActivity) activity).applyLowLatencyInputLive(checked);
+                } else if (vpadView != null) {
+                    vpadView.setLowLatencyInputLive(checked);
+                } else {
+                    VirtualGamepadView.setLowLatencyInputPref(activity, checked);
+                }
+            });
 
         addDivider();
         addSectionTitle("Gamepad Virtual");

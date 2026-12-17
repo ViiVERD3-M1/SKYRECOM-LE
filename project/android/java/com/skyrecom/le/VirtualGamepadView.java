@@ -11,9 +11,12 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.DisplayMetrics;
 import android.util.SparseIntArray;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -56,6 +59,7 @@ public class VirtualGamepadView extends View {
     public static native boolean nativeIsTouchMouseMode();
     public static native void nativeInjectMouseDelta(int dx, int dy, int dz, int buttonMask);
     public static native void nativeInjectTouchCameraMouse(int dx, int dy);
+    public static native void nativeInjectNativeTouchCameraRadians(float dyawRad, float dpitchRad);
     public static native boolean nativeGetCursorNorm(float[] out2);
 
     /* 4 Context Profile Tabs (exact tab order requested by user) */
@@ -139,6 +143,9 @@ public class VirtualGamepadView extends View {
     public static final float CAM_SENS_DEFAULT = 0.35f;
     private static final String KEY_SCREEN_CAM_SENS_V4  = "touch_mouse_cam_sens_v4";
     private static final String KEY_SCREEN_CAM_PREC_V4  = "touch_mouse_cam_precision_v4";
+    private static final String KEY_SCREEN_CAM_NATIVE   = "touch_cam_native_v2";
+    private static final String KEY_SCREEN_CAM_NAT_SENS = "touch_cam_native_sens_v1";
+    private static final String KEY_LOW_LATENCY_INPUT   = "low_latency_input_v1";
 
     public static boolean isScreenCamEnabledPref(Context ctx) {
         return ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
@@ -168,6 +175,36 @@ public class VirtualGamepadView extends View {
     public static void setScreenCamPrecisionPref(Context ctx, boolean enabled) {
         ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_SCREEN_CAM_PREC_V4, enabled).apply();
+    }
+
+    public static boolean isScreenCamNativePref(Context ctx) {
+        return ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SCREEN_CAM_NATIVE, true);
+    }
+
+    public static void setScreenCamNativePref(Context ctx, boolean enabled) {
+        ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_SCREEN_CAM_NATIVE, enabled).apply();
+    }
+
+    public static float getScreenCamNativeSensPref(Context ctx) {
+        return clamp(ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
+            .getFloat(KEY_SCREEN_CAM_NAT_SENS, CAM_SENS_DEFAULT), CAM_SENS_MIN, CAM_SENS_MAX);
+    }
+
+    public static void setScreenCamNativeSensPref(Context ctx, float sens) {
+        ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
+            .edit().putFloat(KEY_SCREEN_CAM_NAT_SENS, clamp(sens, CAM_SENS_MIN, CAM_SENS_MAX)).apply();
+    }
+
+    public static boolean isLowLatencyInputPref(Context ctx) {
+        return ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LOW_LATENCY_INPUT, false);
+    }
+
+    public static void setLowLatencyInputPref(Context ctx, boolean enabled) {
+        ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_LOW_LATENCY_INPUT, enabled).apply();
     }
 
     /* XInput bitmasks */
@@ -285,6 +322,9 @@ public class VirtualGamepadView extends View {
     public boolean rightStickTouchCamera = true;
     public float screenCamSensitivity = CAM_SENS_DEFAULT;
     public boolean screenCamPrecision = false;
+    public boolean screenCamNative = true;
+    public float screenCamNativeSens = CAM_SENS_DEFAULT;
+    public boolean lowLatencyInput = false;
     public boolean touchMapEnabled = false;
     public float globalOpacity = 1.00f;
     public float globalScale = 1.0f;
@@ -330,6 +370,8 @@ public class VirtualGamepadView extends View {
     private float touchCamLastX = 0f, touchCamLastY = 0f;
     private float touchCamRemX = 0f, touchCamRemY = 0f;
     private float touchCamFiltDx = 0f, touchCamFiltDy = 0f;
+    private long  touchCamLastTimeMs = 0L;
+    private float touchCamSpeedEma = 0f;
 
     /* Touch Map overlay state */
     private static final int MAP_BTN_COUNT = 4;
@@ -754,6 +796,8 @@ public class VirtualGamepadView extends View {
         rightStickTouchCamera = true;
         screenCamSensitivity = CAM_SENS_DEFAULT;
         screenCamPrecision = false;
+        screenCamNative = true;
+        screenCamNativeSens = CAM_SENS_DEFAULT;
         globalOpacity = 1.00f;
         globalScale = 1.00f;
         leftDeadzone = 0.18f;
@@ -778,6 +822,10 @@ public class VirtualGamepadView extends View {
         rightStickTouchCamera = sp.getBoolean(KEY_RSTICK_TOUCH_CAM, true);
         screenCamSensitivity = clamp(sp.getFloat(KEY_SCREEN_CAM_SENS_V4, CAM_SENS_DEFAULT), CAM_SENS_MIN, CAM_SENS_MAX);
         screenCamPrecision = sp.getBoolean(KEY_SCREEN_CAM_PREC_V4, false);
+        screenCamNative = sp.getBoolean(KEY_SCREEN_CAM_NATIVE, true);
+        screenCamNativeSens = clamp(sp.getFloat(KEY_SCREEN_CAM_NAT_SENS, CAM_SENS_DEFAULT), CAM_SENS_MIN, CAM_SENS_MAX);
+        lowLatencyInput = sp.getBoolean(KEY_LOW_LATENCY_INPUT, false);
+        applyLowLatencyTouchDispatch();
         String json = sp.getString(KEY_PROFILES_JSON, "");
         if (json != null && !json.isEmpty()) {
             parseProfilesJson(json);
@@ -983,6 +1031,35 @@ public class VirtualGamepadView extends View {
         screenCamPrecision = enabled;
         setScreenCamPrecisionPref(getContext(), enabled);
         touchCamFiltDx = touchCamFiltDy = 0f;
+    }
+
+    public void setTouchCamNativeLive(boolean enabled) {
+        screenCamNative = enabled;
+        setScreenCamNativePref(getContext(), enabled);
+        touchCamRemX = touchCamRemY = 0f;
+        touchCamFiltDx = touchCamFiltDy = 0f;
+        touchCamSpeedEma = 0f;
+    }
+
+    public void setTouchCamNativeSensLive(float sens) {
+        screenCamNativeSens = clamp(sens, CAM_SENS_MIN, CAM_SENS_MAX);
+        setScreenCamNativeSensPref(getContext(), screenCamNativeSens);
+    }
+
+    public void setLowLatencyInputLive(boolean enabled) {
+        lowLatencyInput = enabled;
+        setLowLatencyInputPref(getContext(), enabled);
+        applyLowLatencyTouchDispatch();
+    }
+
+    private void applyLowLatencyTouchDispatch() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                requestUnbufferedDispatch(lowLatencyInput
+                    ? (InputDevice.SOURCE_CLASS_POINTER | InputDevice.SOURCE_CLASS_JOYSTICK)
+                    : 0);
+            } catch (Throwable ignored) {}
+        }
     }
 
     public void setVirtualEnabledLive(boolean enabled) {
@@ -1476,6 +1553,9 @@ public class VirtualGamepadView extends View {
         int pid = ev.getPointerId(idx);
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                if (lowLatencyInput && Build.VERSION.SDK_INT < 30) {
+                    try { requestUnbufferedDispatch(ev); } catch (Throwable ignored) {}
+                }
                 /* Fresh single-finger gesture: clear any stale pointer state from OS-cancelled gestures */
                 if (ev.getPointerCount() == 1) {
                     if (pointerToItem.size() > 0) {
@@ -1485,6 +1565,8 @@ public class VirtualGamepadView extends View {
                     touchCamPointerId = -1;
                     touchCamRemX = touchCamRemY = 0f;
                     touchCamFiltDx = touchCamFiltDy = 0f;
+                    touchCamSpeedEma = 0f;
+                    touchCamLastTimeMs = 0L;
                     touchMousePtrId = -1;
                 }
                 /* fall through */
@@ -1531,6 +1613,8 @@ public class VirtualGamepadView extends View {
                     touchCamRemY = 0f;
                     touchCamFiltDx = 0f;
                     touchCamFiltDy = 0f;
+                    touchCamSpeedEma = 0f;
+                    touchCamLastTimeMs = ev.getEventTime();
                     return true;
                 }
                 return false;
@@ -1566,9 +1650,78 @@ public class VirtualGamepadView extends View {
                     } else if (!cursorMenuOpen && rightStickTouchCamera && p == touchCamPointerId) {
                         float minDim = Math.max(120f, Math.min(getWidth(), getHeight()));
                         float maxStep = minDim * 0.75f;
-                        float countsPerPx = (11500f / minDim) * screenCamSensitivity;
-                        if (!screenCamPrecision) {
-                            /* Raw 1:1 path (unchanged when "Aprimorar Precisão" is OFF) */
+                        if (screenCamNative) {
+                            /* Native Mobile Touch Camera (zero mouse emulation, zero analog emulation):
+                             * Measures physical finger distance in cm (via xdpi/ydpi) & real velocity (cm/s),
+                             * applies adaptive micro-tremor anchor for slow precision aiming + smooth
+                             * progressive speed curve for effortless 180-deg flick turns, and feeds exact
+                             * radians directly into Skyrim's PlayerControls camera rotation pipeline. */
+                            DisplayMetrics dm = getResources().getDisplayMetrics();
+                            float density = Math.max(1.0f, dm.density);
+                            float xdpi = (dm.xdpi >= 120f && dm.xdpi <= 640f) ? dm.xdpi : (density * 160f);
+                            float ydpi = (dm.ydpi >= 120f && dm.ydpi <= 640f) ? dm.ydpi : (density * 160f);
+                            float pxPerCmX = xdpi / 2.54f;
+                            float pxPerCmY = ydpi / 2.54f;
+                            float sensMul = screenCamNativeSens / CAM_SENS_DEFAULT;
+                            int hist = ev.getHistorySize();
+                            float totalYawRad = 0f, totalPitchRad = 0f;
+                            for (int h = 0; h <= hist; h++) {
+                                float sx = (h < hist) ? ev.getHistoricalX(i, h) : ev.getX(i);
+                                float sy = (h < hist) ? ev.getHistoricalY(i, h) : ev.getY(i);
+                                long  st = (h < hist) ? ev.getHistoricalEventTime(h) : ev.getEventTime();
+                                float dx = sx - touchCamLastX;
+                                float dy = sy - touchCamLastY;
+                                float dtSec = (touchCamLastTimeMs > 0L && st > touchCamLastTimeMs)
+                                    ? ((st - touchCamLastTimeMs) * 0.001f) : 0.008f;
+                                if (dtSec < 0.002f) dtSec = 0.002f;
+                                if (dtSec > 0.050f) dtSec = 0.050f;
+                                touchCamLastTimeMs = st;
+
+                                if (Math.abs(dx) >= maxStep || Math.abs(dy) >= maxStep) {
+                                    touchCamLastX = sx;
+                                    touchCamLastY = sy;
+                                    continue;
+                                }
+                                float distDp = (float) Math.hypot(dx, dy) / density;
+                                if (distDp < 0.22f && touchCamSpeedEma < 2.5f) {
+                                    touchCamFiltDx *= 0.55f;
+                                    touchCamFiltDy *= 0.55f;
+                                    touchCamSpeedEma *= 0.70f;
+                                    continue;
+                                }
+                                touchCamLastX = sx;
+                                touchCamLastY = sy;
+
+                                float dxCm = dx / pxPerCmX;
+                                float dyCm = dy / pxPerCmY;
+                                float distCm = (float) Math.hypot(dxCm, dyCm);
+                                float instSpeed = distCm / dtSec;
+                                touchCamSpeedEma = touchCamSpeedEma + (instSpeed - touchCamSpeedEma) * 0.35f;
+
+                                /* Smoothstep progressive mobile curve (calibrated 4x finer to Skyrim's
+                                 * internal TESCameraState angular multiplier so 40% default = sweet spot):
+                                 * Slow (<= 2.5 cm/s): ~6.8 units/cm (surgical bow/magic aim)
+                                 * Fast (>= 22 cm/s):  ~24.4 units/cm (smooth 180-deg flick in ~2 cm) */
+                                float u = clamp((touchCamSpeedEma - 2.5f) / 19.5f, 0f, 1f);
+                                float smoothU = u * u * (3f - 2f * u);
+                                float degPerCm = (6.8f + 17.6f * smoothU) * sensMul;
+
+                                /* Velocity-adaptive 1-Euro style micro-smoothing: silky slow, raw instant fast */
+                                float alpha = clamp(0.38f + smoothU * 0.62f, 0.38f, 1.0f);
+                                touchCamFiltDx = touchCamFiltDx + (dxCm - touchCamFiltDx) * alpha;
+                                touchCamFiltDy = touchCamFiltDy + (dyCm - touchCamFiltDy) * alpha;
+
+                                float radPerDeg = (float) (Math.PI / 180.0);
+                                totalYawRad   += (touchCamFiltDx * degPerCm) * radPerDeg;
+                                totalPitchRad += (touchCamFiltDy * degPerCm * 0.78f) * radPerDeg;
+                            }
+                            if (Math.abs(totalYawRad) > 1.0e-5f || Math.abs(totalPitchRad) > 1.0e-5f) {
+                                try { nativeInjectNativeTouchCameraRadians(totalYawRad, totalPitchRad); } catch (Throwable ignored) {}
+                                movedCursor = true;
+                            }
+                        } else if (!screenCamPrecision) {
+                            /* Raw 1:1 Mouse path (unchanged when "Aprimorar Precisão" is OFF) */
+                            float countsPerPx = (11500f / minDim) * screenCamSensitivity;
                             float cxPos = ev.getX(i), cyPos = ev.getY(i);
                             float dx = cxPos - touchCamLastX;
                             float dy = cyPos - touchCamLastY;
@@ -1587,12 +1740,8 @@ public class VirtualGamepadView extends View {
                                 }
                             }
                         } else {
-                            /* "Aprimorar Precisão" ON:
-                             * 1) Replays Android batched history (ev.getHistoricalX/Y) so high-Hz touch
-                             *    stays smooth and consistent at 30/45/60 FPS without batching jerks.
-                             * 2) Capacitive micro-noise anchor deadzone (~0.28 dp) filters static finger
-                             *    tremor without swallowing slow intentional aiming.
-                             * 3) Velocity-adaptive smoothing for fine < 4 dp aim, raw 1:1 on fast turns. */
+                            /* Mouse + "Aprimorar Precisão" ON */
+                            float countsPerPx = (11500f / minDim) * screenCamSensitivity;
                             float density = Math.max(1.0f, getResources().getDisplayMetrics().density);
                             int hist = ev.getHistorySize();
                             float sumEffDx = 0f, sumEffDy = 0f;
@@ -1668,6 +1817,8 @@ public class VirtualGamepadView extends View {
                     touchCamRemY = 0f;
                     touchCamFiltDx = 0f;
                     touchCamFiltDy = 0f;
+                    touchCamSpeedEma = 0f;
+                    touchCamLastTimeMs = 0L;
                     handled = true;
                 }
                 /* Final finger lifted (ACTION_UP): guarantee zero stuck pointers or camera lock */

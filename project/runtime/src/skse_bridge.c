@@ -13,6 +13,7 @@
 #include "skyrecom/cpu_context.h"
 #include "skyrecom/input.h"
 #include "skyrecom/memory.h"
+#include "skyrecom/text_patch_tracker.h"
 #include "skyrecom/vfs.h"
 #include "skyrecom/win32_imports.h"
 #include <math.h>
@@ -836,7 +837,51 @@ static inline void maybe_handle_clean_quit_main_thread(void) {
     }
 }
 
+static uintptr_t s_bethesda_fixes_base = 0u;
+
+/* Post-SKSE Bethesda 1.9.32.0 engine bug guard (100% compatible with CrashFixPlugin.dll):
+ * In sub_0046E720 (NiNode m_children loop), 0x0046EACA jumps to 0x0046ECC6 instead of
+ * 0x0046EE9A when a NIF mesh has a NULL child slot, crashing at 0x0046ECF5 (NULL+0xB4).
+ * Runs strictly AFTER all SKSE plugins have loaded and BEFORE MainMenu/DirectLoad loads any save,
+ * and ONLY patches untouched vanilla bytes. */
+static void maybe_apply_post_skse_engine_fixes_main_thread(void) {
+    uintptr_t cur_base = (uintptr_t)__atomic_load_n(&g_mem_base, __ATOMIC_RELAXED);
+    if (__builtin_expect(cur_base == 0u ||
+                         __atomic_load_n(&s_bethesda_fixes_base, __ATOMIC_RELAXED) == cur_base, 1)) {
+        return;
+    }
+    __atomic_store_n(&s_bethesda_fixes_base, cur_base, __ATOMIC_RELEASE);
+
+    static const uint8_t k_orig_jcc[6]  = { 0x0Fu, 0x84u, 0xF6u, 0x01u, 0x00u, 0x00u }; /* je 0x0046ECC6 */
+    static const uint8_t k_orig_load[6] = { 0x8Bu, 0xAEu, 0xB4u, 0x00u, 0x00u, 0x00u }; /* mov ebp, [esi+0xB4] */
+    if (skyrecom_memory_is_readable(0x0046EACAu, 6u) &&
+        skyrecom_memory_is_readable(0x0046ECF5u, 6u)) {
+        const uint8_t* p_jcc  = (const uint8_t*)guest_to_host(0x0046EACAu);
+        const uint8_t* p_load = (const uint8_t*)guest_to_host(0x0046ECF5u);
+        if (p_jcc && p_load &&
+            memcmp(p_jcc, k_orig_jcc, 6u) == 0 &&
+            memcmp(p_load, k_orig_load, 6u) == 0) {
+            DWORD old_prot = 0u;
+            if (skyrecom_virtual_protect(0x0046EACAu, 6u, 0x40u /* PAGE_EXECUTE_READWRITE */, &old_prot)) {
+                uint8_t* pw = (uint8_t*)guest_to_host(0x0046EACAu);
+                if (pw && memcmp(pw, k_orig_jcc, 6u) == 0) {
+                    /* Redirect 0x0046EACA -> 0x0046EE9A (rel32 = 0x0046EE9A - 0x0046EAD0 = 0x000003CA) */
+                    pw[2] = 0xCAu;
+                    pw[3] = 0x03u;
+                    pw[4] = 0x00u;
+                    pw[5] = 0x00u;
+                }
+                DWORD dummy = 0u;
+                skyrecom_virtual_protect(0x0046EACAu, 6u, old_prot ? old_prot : 0x20u /* PAGE_EXECUTE_READ */, &dummy);
+                skyrecom_text_patch_rescan_page(0x0046EACAu);
+                fprintf(stderr, "[SKYRECOM:FIX] Applied post-SKSE NiNode NULL-child guard (0x0046EACA -> 0x0046EE9A)\n");
+            }
+        }
+    }
+}
+
 static void skse_body_sub_00682400(void) {
+    maybe_apply_post_skse_engine_fixes_main_thread();
     maybe_handle_clean_quit_main_thread();
     maybe_run_pending_quick_action();
     maybe_run_pending_menu_toggle_main_thread();
@@ -1412,20 +1457,25 @@ SKSE_WRAP_CUSTOM_BODY(sub_009261B0)
 static int s_touch_cam_injected_prev = 0;
 
 static void skse_body_sub_00771D50(void) {
+    float ndyaw = 0.0f, ndpitch = 0.0f;
+    skyrecom_input_consume_native_touch_camera_rad(&ndyaw, &ndpitch);
     int32_t tdx = 0, tdy = 0;
     skyrecom_input_consume_touch_camera_delta(&tdx, &tdy);
+
+    int has_native = (ndyaw != 0.0f || ndpitch != 0.0f);
+    int has_mouse  = (tdx != 0 || tdy != 0);
 
     SKYRECOM_CPU_CONTEXT* cpu = skyrecom_cpu_ctx();
     uint32_t pc_va = cpu ? SKYRECOM_REG_ECX(cpu) : 0u;
     uint32_t* gp_slot_ptr = NULL;
     uint32_t  saved_gp_va = 0u;
 
-    int menu_open = (tdx != 0 || tdy != 0) ? skyrecom_input_is_cursor_menu_open() : 0;
+    int menu_open = (has_native || has_mouse) ? skyrecom_input_is_cursor_menu_open() : 0;
 
-    if (!menu_open && (tdx != 0 || tdy != 0) &&
+    if (!menu_open && (has_native || has_mouse) &&
         pc_va >= 0x00400000u && pc_va < 0xF0000000u &&
         skyrecom_memory_is_writable(pc_va + 0x1Cu, 0x18u)) {
-        /* Read frame delta time (0x01B4ADE4) and native mouse axis scales so BOTH X and Y
+        /* Read frame delta time (0x01B4ADE4) and native axis scales so BOTH X and Y
          * are 100% framerate-independent and balanced across 30/45/60/90/120 FPS. */
         float dt = 1.0f / 60.0f;
         const float* p_dt = (const float*)guest_to_host_checked(0x01B4ADE4u, 4u, 0);
@@ -1440,12 +1490,30 @@ static void skse_body_sub_00771D50(void) {
         if (p_xs && *p_xs > 0.0001f && *p_xs < 10.0f) x_scale = *p_xs;
         if (p_ys && *p_ys > 0.0001f && *p_ys < 10.0f) y_scale = *p_ys;
 
-        /* In L_00771CC4:
-         *   outX = (x_scale * sens / dt) * lookX  -> angleX = x_scale * sens * lookX
-         *   outY = (y_scale * sens)      * lookY  -> angleY = y_scale * sens * lookY * dt
-         * Scaling lookY by (x_scale / (y_scale * dt)) makes angleY == angleX per pixel at any FPS! */
-        float look_x = (float)tdx;
-        float look_y = -(float)tdy * (x_scale / (y_scale * dt)) * 0.80f;
+        float look_x = 0.0f;
+        float look_y = 0.0f;
+        if (has_native) {
+            /* Native Mobile Touch Camera (direct radians):
+             * Divide out fMouseHeadingSensitivity (0x0127B964), x_scale, y_scale and dt
+             * so sub_00771BB0 outputs exact (ndyaw/dt, -ndpitch/dt) -> camera rotates by
+             * EXACTLY (ndyaw, -ndpitch) radians regardless of Skyrim INI sensitivity or FPS,
+             * while preserving bow zoom, slow-time, horse, werewolf, dragon, killmoves & InvertY! */
+            float m_sens = 0.0125f;
+            const float* p_ms = (const float*)guest_to_host_checked(0x0127B964u, 4u, 0);
+            if (p_ms && *p_ms > 0.0001f && *p_ms < 10.0f) m_sens = *p_ms;
+            float denom_x = x_scale * m_sens;
+            float denom_y = y_scale * m_sens * dt;
+            if (denom_x > 1.0e-6f && denom_y > 1.0e-6f) {
+                look_x = ndyaw / denom_x;
+                look_y = -ndpitch / denom_y;
+            }
+        } else {
+            /* Legacy Mouse Touch Camera path (unchanged):
+             *   outX = (x_scale * sens / dt) * lookX  -> angleX = x_scale * sens * lookX
+             *   outY = (y_scale * sens)      * lookY  -> angleY = y_scale * sens * lookY * dt */
+            look_x = (float)tdx;
+            look_y = -(float)tdy * (x_scale / (y_scale * dt)) * 0.80f;
+        }
 
         *(float*)guest_to_host(pc_va + 0x1Cu) = look_x;
         *(float*)guest_to_host(pc_va + 0x20u) = look_y;
@@ -1454,7 +1522,7 @@ static void skse_body_sub_00771D50(void) {
         s_touch_cam_injected_prev = 1;
 
         /* Temporarily null InputDeviceManager::gamepad (+0x3C) so sub_00A68EB0 (IsGamepadEnabled)
-         * immediately returns 0 inside sub_00771BB0 & sub_00771D50 (exact PC mouse branch). */
+         * takes the zero-deadzone/zero-cap branch inside sub_00771BB0 & sub_00771D50 (~200ns). */
         const uint32_t* p_idm = (const uint32_t*)guest_to_host_checked(0x01B2E724u, 4u, 0);
         uint32_t idm_va = p_idm ? *p_idm : 0u;
         if (idm_va >= 0x00400000u && idm_va < 0xF0000000u) {

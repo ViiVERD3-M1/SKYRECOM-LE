@@ -52,6 +52,7 @@ public final class ModManager {
     private static final List<String> OFFICIAL_MASTERS = Arrays.asList(
         "Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"
     );
+    private static final String USLEEP_PLUGIN_LOWER = "unofficial skyrim legendary edition patch.esp";
 
     public static final class ModEntry {
         public String id = "";
@@ -932,9 +933,21 @@ public final class ModManager {
         }
         activeSet.add("skyrim.esm");
 
-        /* Build ordered list: official masters first if not present, then loadorder.txt, then plugins.txt, then remaining disk plugins */
+        /* Build ordered list: official masters first if not present, then loadorder.txt, then plugins.txt, then remaining disk plugins.
+         * If USLEEP is freshly detected (not yet in loadorder.txt), place it directly after Dragonborn.esm (standard LOOT rule). */
+        Set<String> fullOrderSet = new HashSet<>();
+        for (String s : fullOrder) fullOrderSet.add(s.toLowerCase(Locale.ROOT));
+        boolean usleepFresh = diskPlugins.containsKey(USLEEP_PLUGIN_LOWER) && !fullOrderSet.contains(USLEEP_PLUGIN_LOWER);
+
         LinkedHashSet<String> orderedKeys = new LinkedHashSet<>();
         if (diskPlugins.containsKey("skyrim.esm")) orderedKeys.add("skyrim.esm");
+        if (usleepFresh) {
+            for (String om : OFFICIAL_MASTERS) {
+                String k = om.toLowerCase(Locale.ROOT);
+                if (diskPlugins.containsKey(k)) orderedKeys.add(k);
+            }
+            orderedKeys.add(USLEEP_PLUGIN_LOWER);
+        }
         for (String s : fullOrder) {
             String k = s.toLowerCase(Locale.ROOT);
             if (diskPlugins.containsKey(k)) orderedKeys.add(k);
@@ -1016,10 +1029,29 @@ public final class ModManager {
         if (autoEnablePlugins != null && !autoEnablePlugins.isEmpty()) {
             Set<String> enableLow = new HashSet<>();
             for (String s : autoEnablePlugins) enableLow.add(s.toLowerCase(Locale.ROOT));
+            PluginEntry usleepEntry = null;
             for (PluginEntry pe : plugins) {
-                if (enableLow.contains(pe.filename.toLowerCase(Locale.ROOT))) {
+                String low = pe.filename.toLowerCase(Locale.ROOT);
+                if (enableLow.contains(low)) {
                     pe.active = true;
+                    if (low.equals(USLEEP_PLUGIN_LOWER)) {
+                        usleepEntry = pe;
+                    }
                 }
+            }
+            /* Standard LOOT order: place freshly installed/re-enabled USLEEP right after official masters */
+            if (usleepEntry != null) {
+                plugins.remove(usleepEntry);
+                int insertAt = 0;
+                for (int i = 0; i < plugins.size(); i++) {
+                    String low = plugins.get(i).filename.toLowerCase(Locale.ROOT);
+                    boolean isOfficial = false;
+                    for (String om : OFFICIAL_MASTERS) {
+                        if (low.equals(om.toLowerCase(Locale.ROOT))) { isOfficial = true; break; }
+                    }
+                    if (isOfficial) insertAt = i + 1;
+                }
+                plugins.add(insertAt, usleepEntry);
             }
         }
         savePlugins(plugins);

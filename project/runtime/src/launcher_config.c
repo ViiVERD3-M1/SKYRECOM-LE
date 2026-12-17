@@ -76,6 +76,58 @@ static int dir_exists(const char* path) {
     return (stat(path, &st) == 0 && (st.st_mode & S_IFDIR)) ? 1 : 0;
 }
 
+/* Case-insensitive relative subpath resolver under root (fast exact stat() first;
+ * on POSIX/Android walks each '/' component with strcasecmp so e.g. Data/Hearthfires.esm
+ * or data/dawnguard.esm are detected identically to ModManager and VFS). */
+static int resolve_ci_subpath(const char* root, const char* rel_path, char* out_path, size_t cap) {
+    if (!root || !rel_path || !out_path || cap == 0) return 0;
+    snprintf(out_path, cap, "%s/%s", root, rel_path);
+    if (file_exists(out_path)) return 1;
+#if defined(_WIN32)
+    return 0;
+#else
+    char cur[640];
+    snprintf(cur, sizeof(cur), "%s", root);
+    const char* p = rel_path;
+    while (*p) {
+        while (*p == '/' || *p == '\\') p++;
+        if (!*p) break;
+        const char* end = p;
+        while (*end && *end != '/' && *end != '\\') end++;
+        size_t slen = (size_t)(end - p);
+        if (slen == 0 || slen >= 255) return 0;
+        char seg[256];
+        memcpy(seg, p, slen);
+        seg[slen] = '\0';
+
+        char exact[640];
+        snprintf(exact, sizeof(exact), "%s/%s", cur, seg);
+        struct stat st;
+        if (stat(exact, &st) == 0) {
+            snprintf(cur, sizeof(cur), "%s", exact);
+        } else {
+            DIR* d = opendir(cur);
+            if (!d) return 0;
+            struct dirent* ent;
+            int found = 0;
+            while ((ent = readdir(d)) != NULL) {
+                if (strcasecmp(ent->d_name, seg) == 0) {
+                    snprintf(cur, sizeof(cur), "%s/%s", cur, ent->d_name);
+                    found = 1;
+                    break;
+                }
+            }
+            closedir(d);
+            if (!found) return 0;
+        }
+        p = end;
+    }
+    if (!file_exists(cur)) return 0;
+    snprintf(out_path, cap, "%s", cur);
+    return 1;
+#endif
+}
+
 static int ensure_dir_recursive(const char* path) {
     char tmp[640];
     snprintf(tmp, sizeof(tmp), "%s", path);
@@ -449,8 +501,13 @@ int skyrecom_launcher_validate_game_root(const char* game_root, skyrecom_game_va
     }
 
     for (int i = 0; i < SKYRECOM_ESM_COUNT; ++i) {
-        snprintf(p, sizeof(p), "%s/Data/%s", root, k_esm_names[i]);
-        out_val->dlc_present[i] = file_nonempty(p);
+        char rel[128];
+        snprintf(rel, sizeof(rel), "Data/%s", k_esm_names[i]);
+        if (resolve_ci_subpath(root, rel, p, sizeof(p))) {
+            out_val->dlc_present[i] = file_nonempty(p);
+        } else {
+            out_val->dlc_present[i] = 0;
+        }
     }
     out_val->has_skyrim_esm = out_val->dlc_present[SKYRECOM_ESM_SKYRIM];
     if (!out_val->has_skyrim_esm) {
@@ -464,16 +521,14 @@ int skyrecom_launcher_validate_game_root(const char* game_root, skyrecom_game_va
 
     static const char* k_required_inis[] = { "Skyrim_default.ini", "Skyrim/SkyrimPrefs.ini" };
     for (size_t i = 0; i < sizeof(k_required_inis) / sizeof(k_required_inis[0]); ++i) {
-        snprintf(p, sizeof(p), "%s/%s", root, k_required_inis[i]);
-        if (!file_nonempty(p)) {
+        if (!resolve_ci_subpath(root, k_required_inis[i], p, sizeof(p)) || !file_nonempty(p)) {
             snprintf(msg, sizeof(msg), "Arquivo INI base ausente ou vazio: %s", k_required_inis[i]);
             record_val_error(out_val, SKYRECOM_VAL_FILE_MISSING, msg);
         }
     }
 
     for (size_t i = 0; i < sizeof(k_required_bsas) / sizeof(k_required_bsas[0]); ++i) {
-        snprintf(p, sizeof(p), "%s/%s", root, k_required_bsas[i]);
-        if (!file_nonempty(p)) {
+        if (!resolve_ci_subpath(root, k_required_bsas[i], p, sizeof(p)) || !file_nonempty(p)) {
             snprintf(msg, sizeof(msg), "Arquivo BSA obrigatorio ausente ou vazio: %s", k_required_bsas[i]);
             record_val_error(out_val, SKYRECOM_VAL_FILE_MISSING, msg);
         } else {
@@ -502,11 +557,11 @@ int skyrecom_launcher_validate_game_root(const char* game_root, skyrecom_game_va
         { "HighResTexturePack03.esp", "HighResTexturePack03.bsa" },
     };
     for (size_t i = 0; i < sizeof(k_paired_plugins) / sizeof(k_paired_plugins[0]); ++i) {
-        char bsa_path[640];
-        snprintf(p, sizeof(p), "%s/Data/%s", root, k_paired_plugins[i][0]);
-        snprintf(bsa_path, sizeof(bsa_path), "%s/Data/%s", root, k_paired_plugins[i][1]);
-        if (file_exists(p)) {
-            if (!file_nonempty(bsa_path)) {
+        char rel_esm[128], rel_bsa[128], bsa_path[640];
+        snprintf(rel_esm, sizeof(rel_esm), "Data/%s", k_paired_plugins[i][0]);
+        snprintf(rel_bsa, sizeof(rel_bsa), "Data/%s", k_paired_plugins[i][1]);
+        if (resolve_ci_subpath(root, rel_esm, p, sizeof(p))) {
+            if (!resolve_ci_subpath(root, rel_bsa, bsa_path, sizeof(bsa_path)) || !file_nonempty(bsa_path)) {
                 snprintf(msg, sizeof(msg), "DLC/pacote %s encontrado sem Data/%s.",
                          k_paired_plugins[i][0], k_paired_plugins[i][1]);
                 record_val_error(out_val, SKYRECOM_VAL_FILE_MISSING, msg);
@@ -614,22 +669,35 @@ int skyrecom_launcher_ensure_workspace(const char* game_root, char* out_err, siz
     snprintf(dst_prefs, sizeof(dst_prefs), "%s/SKYRECOM/Documents/Skyrim/SkyrimPrefs.ini", root);
     copy_file_if_missing(src_prefs, dst_prefs);
 
-    /* Ensure plugins.txt & DLCList.txt exist cleanly if missing */
+    /* Ensure plugins.txt & DLCList.txt exist cleanly if missing (enable all present official masters/DLCs) */
     snprintf(p, sizeof(p), "%s/SKYRECOM/AppData/Local/Skyrim/plugins.txt", root);
     if (!file_exists(p)) {
-        char upd_esm[640];
-        snprintf(upd_esm, sizeof(upd_esm), "%s/Data/Update.esm", root);
         FILE* fp = fopen(p, "wb");
         if (fp) {
             fprintf(fp, "Skyrim.esm\r\n");
-            if (file_exists(upd_esm)) fprintf(fp, "Update.esm\r\n");
+            for (int i = 1; i < SKYRECOM_ESM_COUNT; ++i) {
+                char rel[128], found_path[640];
+                snprintf(rel, sizeof(rel), "Data/%s", k_esm_names[i]);
+                if (resolve_ci_subpath(root, rel, found_path, sizeof(found_path)) && file_nonempty(found_path)) {
+                    fprintf(fp, "%s\r\n", k_esm_names[i]);
+                }
+            }
             fclose(fp);
         }
     }
     snprintf(p, sizeof(p), "%s/SKYRECOM/AppData/Local/Skyrim/DLCList.txt", root);
     if (!file_exists(p)) {
         FILE* fp = fopen(p, "wb");
-        if (fp) { fclose(fp); }
+        if (fp) {
+            for (int i = SKYRECOM_ESM_DAWNGUARD; i < SKYRECOM_ESM_COUNT; ++i) {
+                char rel[128], found_path[640];
+                snprintf(rel, sizeof(rel), "Data/%s", k_esm_names[i]);
+                if (resolve_ci_subpath(root, rel, found_path, sizeof(found_path)) && file_nonempty(found_path)) {
+                    fprintf(fp, "%s\r\n", k_esm_names[i]);
+                }
+            }
+            fclose(fp);
+        }
     }
 
     /* Clean up empty legacy SKYRECOM/Documents/My Games folder if left over from older versions */
@@ -905,6 +973,41 @@ int skyrecom_launcher_load_config(const char* game_root, uint32_t native_w, uint
         else if (strcmp(k, "dlc_dragonborn") == 0) out_cfg->dlc_enabled[SKYRECOM_ESM_DRAGONBORN] = val && out_cfg->dlc_present[SKYRECOM_ESM_DRAGONBORN];
     }
     fclose(fp);
+
+    /* plugins.txt (managed by ModManager Plugins tab) is the single source of truth for active DLCs:
+     * if plugins.txt already exists with valid entries, sync dlc_enabled[1..4] from it so stale
+     * launcher.cfg flags never revert user DLC selections. */
+    {
+        char pl_path[640];
+        snprintf(pl_path, sizeof(pl_path), "%s/SKYRECOM/AppData/Local/Skyrim/plugins.txt", out_cfg->game_root);
+        FILE* fpl = fopen(pl_path, "rb");
+        if (fpl) {
+            int pl_dlc[SKYRECOM_ESM_COUNT] = { 1, 0, 0, 0, 0 };
+            int any_entries = 0;
+            char pline[256];
+            while (fgets(pline, sizeof(pline), fpl)) {
+                char* s = pline;
+                while (*s == ' ' || *s == '\t' || *s == '*') s++;
+                size_t l = strlen(s);
+                while (l > 0 && (s[l - 1] == '\r' || s[l - 1] == '\n' || s[l - 1] == ' ' || s[l - 1] == '\t')) s[--l] = '\0';
+                if (l == 0 || s[0] == '#') continue;
+                any_entries = 1;
+                for (int i = 0; i < SKYRECOM_ESM_COUNT; ++i) {
+#if defined(_WIN32)
+                    if (_stricmp(s, k_esm_names[i]) == 0) { pl_dlc[i] = 1; break; }
+#else
+                    if (strcasecmp(s, k_esm_names[i]) == 0) { pl_dlc[i] = 1; break; }
+#endif
+                }
+            }
+            fclose(fpl);
+            if (any_entries) {
+                for (int i = 1; i < SKYRECOM_ESM_COUNT; ++i) {
+                    out_cfg->dlc_enabled[i] = (pl_dlc[i] && out_cfg->dlc_present[i]) ? 1 : 0;
+                }
+            }
+        }
+    }
     return 0;
 }
 

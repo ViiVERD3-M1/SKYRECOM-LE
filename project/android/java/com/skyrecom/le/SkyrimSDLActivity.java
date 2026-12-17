@@ -15,6 +15,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.PointerIcon;
@@ -642,8 +643,34 @@ public class SkyrimSDLActivity extends SDLActivity {
         return super.dispatchKeyEvent(event);
     }
 
+    private boolean lowLatencyInputEnabled = false;
+
+    public void applyLowLatencyInputLive(boolean enabled) {
+        lowLatencyInputEnabled = enabled;
+        VirtualGamepadView.setLowLatencyInputPref(this, enabled);
+        if (vpadView != null) {
+            vpadView.setLowLatencyInputLive(enabled);
+        }
+        if (Build.VERSION.SDK_INT >= 30 && getWindow() != null) {
+            View decor = getWindow().getDecorView();
+            if (decor != null) {
+                try {
+                    decor.requestUnbufferedDispatch(enabled
+                        ? (InputDevice.SOURCE_CLASS_POINTER | InputDevice.SOURCE_CLASS_JOYSTICK)
+                        : 0);
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        if (lowLatencyInputEnabled && Build.VERSION.SDK_INT < 30 && getWindow() != null) {
+            View decor = getWindow().getDecorView();
+            if (decor != null) {
+                try { decor.requestUnbufferedDispatch(ev); } catch (Throwable ignored) {}
+            }
+        }
         if (PhysicalControllerManager.getInstance().handleGenericMotionEvent(ev)) {
             return true;
         }
@@ -658,6 +685,15 @@ public class SkyrimSDLActivity extends SDLActivity {
             getWindow().setAttributes(lp);
         }
         super.onCreate(savedInstanceState);
+        lowLatencyInputEnabled = VirtualGamepadView.isLowLatencyInputPref(this);
+        if (lowLatencyInputEnabled && Build.VERSION.SDK_INT >= 30 && getWindow() != null) {
+            View decor = getWindow().getDecorView();
+            if (decor != null) {
+                try {
+                    decor.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER | InputDevice.SOURCE_CLASS_JOYSTICK);
+                } catch (Throwable ignored) {}
+            }
+        }
         /* Immediately release SDL HIDDeviceManager (Bluetooth/USB raw HID) so only Android InputManager drives controllers */
         if (mHIDDeviceManager != null) {
             try { HIDDeviceManager.release(mHIDDeviceManager); } catch (Throwable ignored) {}

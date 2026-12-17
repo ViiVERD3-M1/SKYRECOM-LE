@@ -1204,6 +1204,24 @@ public final class LauncherI18n {
             "Applies immediately with synced Havok physics and saves to Launcher.",
             "Se aplica al instante con física Havok sincronizada y se guarda en el Launcher.",
             "Применяется сразу с синхронизацией физики Havok и сохраняется в лаунчере.");
+        add("Modo da Câmera na Tela",
+            "Touch-Screen Camera Mode",
+            "Modo de Cámara en Pantalla",
+            "Режим сенсорной камеры");
+        add("Mouse", "Mouse", "Ratón", "Мышь");
+        add("Touch Nativo", "Native Touch", "Táctil Nativo", "Нативный тач");
+        add("Touch Nativo gira a câmera direto em ângulo real para o dedo, sem emular mouse ou analógico",
+            "Native Touch rotates the camera directly in real angles for fingers, without emulating a mouse or analog stick",
+            "Táctil Nativo gira la cámara directamente en ángulo real para el dedo, sin emular ratón ni analógico",
+            "Нативный тач вращает камеру напрямую в реальных углах без эмуляции мыши или стика");
+        add("Baixa Latência (Toque e Controle)",
+            "Low Latency (Touch & Controller)",
+            "Baja Latencia (Táctil y Mando)",
+            "Низкая задержка (Тач и геймпад)");
+        add("Processa toques e controles físicos sem buffer de VSync para resposta mais rápida",
+            "Processes touch and physical controllers without VSync buffering for faster response",
+            "Procesa toques y mandos físicos sin búfer de VSync para una respuesta más rápida",
+            "Обрабатывает касания и геймпады без буфера VSync для более быстрого отклика");
     }
 
     private static void add(String pt, String en, String es, String ru) {

@@ -2784,10 +2784,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         addFooterButtons(btnBack);
     }
 
+    private void syncDlcMaskFromPlugins(List<ModManager.PluginEntry> plugins) {
+        if (plugins == null || plugins.isEmpty()) return;
+        int mask = 0x01; /* Skyrim.esm always active */
+        for (ModManager.PluginEntry pe : plugins) {
+            if (!pe.active) continue;
+            String low = pe.filename.toLowerCase(Locale.ROOT);
+            if ("update.esm".equals(low)) mask |= (1 << 1);
+            else if ("dawnguard.esm".equals(low)) mask |= (1 << 2);
+            else if ("hearthfires.esm".equals(low)) mask |= (1 << 3);
+            else if ("dragonborn.esm".equals(low)) mask |= (1 << 4);
+        }
+        cfgDlcMask = mask;
+    }
+
     private void persistPluginsNow() {
         if (!installValid) return;
         try {
             new ModManager(gameRoot).savePlugins(cachedPlugins);
+            syncDlcMaskFromPlugins(cachedPlugins);
         } catch (Exception e) {
             Toast.makeText(this, tr("Erro ao salvar plugins: ") + e.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -3831,9 +3846,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 try { nativeSaveGamepadConfig(gameRoot, tmpGp.serialize()); } catch (Throwable ignored) {}
             });
 
-        /* Precision Touch-Screen Camera (decoupled from Right Stick, calibrated sensitivity + optional precision smoothing) */
+        /* Precision Touch-Screen Camera (decoupled from Right Stick, Mouse or Native Touch Camera) */
         boolean touchCamOn = VirtualGamepadView.isScreenCamEnabledPref(this);
-        float touchCamSens = VirtualGamepadView.getScreenCamSensitivityPref(this);
+        boolean touchCamNative = VirtualGamepadView.isScreenCamNativePref(this);
+        float touchCamSens = touchCamNative
+            ? VirtualGamepadView.getScreenCamNativeSensPref(this)
+            : VirtualGamepadView.getScreenCamSensitivityPref(this);
         boolean touchCamPrec = VirtualGamepadView.isScreenCamPrecisionPref(this);
         addOptCheckRow("Câmera na Tela",
             "Controla a mira arrastando na tela (independente do analógico direito)",
@@ -3842,6 +3860,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 renderModal();
             });
         if (touchCamOn) {
+            addOptSpinnerRow("Modo da Câmera na Tela",
+                "Touch Nativo gira a câmera direto em ângulo real para o dedo, sem emular mouse ou analógico",
+                new String[]{ "Touch Nativo", "Mouse" },
+                touchCamNative ? 0 : 1,
+                idx -> {
+                    boolean wantNative = (idx == 0);
+                    if (wantNative != VirtualGamepadView.isScreenCamNativePref(this)) {
+                        VirtualGamepadView.setScreenCamNativePref(this, wantNative);
+                        renderModal();
+                    }
+                });
+
             int sensProg = Math.max(0, Math.min(75, Math.round((touchCamSens - VirtualGamepadView.CAM_SENS_MIN) / 0.01f)));
             addOptSliderRow("Sensibilidade da Mira",
                 "Velocidade da mira por toque na tela (padrão 40% = 0.35x)",
@@ -3851,12 +3881,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     float s = VirtualGamepadView.CAM_SENS_MIN + p * 0.01f;
                     return String.format(Locale.US, "%d%% (%.2fx)", pct, s);
                 },
-                p -> VirtualGamepadView.setScreenCamSensitivityPref(this, VirtualGamepadView.CAM_SENS_MIN + p * 0.01f));
+                p -> {
+                    float s = VirtualGamepadView.CAM_SENS_MIN + p * 0.01f;
+                    if (touchCamNative) VirtualGamepadView.setScreenCamNativeSensPref(this, s);
+                    else VirtualGamepadView.setScreenCamSensitivityPref(this, s);
+                });
 
-            addOptCheckRow("Aprimorar Precisão",
-                "Suaviza micro-movimentos da mira na tela mantendo giros rápidos instantâneos (sem efeito nos analógicos)",
-                touchCamPrec, c -> VirtualGamepadView.setScreenCamPrecisionPref(this, c));
+            if (!touchCamNative) {
+                addOptCheckRow("Aprimorar Precisão",
+                    "Suaviza micro-movimentos da mira na tela mantendo giros rápidos instantâneos (sem efeito nos analógicos)",
+                    touchCamPrec, c -> VirtualGamepadView.setScreenCamPrecisionPref(this, c));
+            }
         }
+
+        boolean lowLatInput = VirtualGamepadView.isLowLatencyInputPref(this);
+        addOptCheckRow("Baixa Latência (Toque e Controle)",
+            "Processa toques e controles físicos sem buffer de VSync para resposta mais rápida",
+            lowLatInput, c -> VirtualGamepadView.setLowLatencyInputPref(this, c));
 
         /* Physical Controller Selector + "Sempre usar o controle atual" lock */
         final List<PhysicalGamepadMapper.ControllerInfo> connectedPads =
@@ -5269,6 +5310,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 runOnUiThread(() -> {
                     cachedMods = fm;
                     cachedPlugins = fp;
+                    syncDlcMaskFromPlugins(fp);
                     cachedSkseAvailable = fSkse;
                     if ("mods".equals(currentModal)) renderModal();
                 });
@@ -5295,6 +5337,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 flushedIniKey = iniEditorLoadedKey;
             }
             iniEditorDirty = false;
+        }
+        /* Keep cfgDlcMask strictly synchronized with plugins.txt (ModManager Plugins tab = single source of truth)
+         * so clicking JOGAR or saving graphics options NEVER overwrites/unchecks user DLCs. */
+        if (cachedPlugins != null && !cachedPlugins.isEmpty()) {
+            syncDlcMaskFromPlugins(cachedPlugins);
+        } else {
+            File plFile = new File(gameRoot, "SKYRECOM/AppData/Local/Skyrim/plugins.txt");
+            if (plFile.isFile() && plFile.length() > 0) {
+                try {
+                    syncDlcMaskFromPlugins(new ModManager(gameRoot).loadPlugins());
+                } catch (Throwable ignored) {}
+            }
         }
         /* Preserve user-edited config-file-only keys (malvyr.hud, telemetry.perCore, telemetry.watts)
          * before nativeSaveAndApplyConfig regenerates malvyr9.conf. */
@@ -6122,7 +6176,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v0.7b";
+        return "v0.7b r2";
     }
 
     private boolean isTouchMapEnabled() {

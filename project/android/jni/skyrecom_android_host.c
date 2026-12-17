@@ -2300,6 +2300,13 @@ Java_com_skyrecom_le_VirtualGamepadView_nativeInjectTouchCameraMouse(
     skyrecom_input_touch_camera_delta((int32_t)dx, (int32_t)dy);
 }
 
+JNIEXPORT void JNICALL
+Java_com_skyrecom_le_VirtualGamepadView_nativeInjectNativeTouchCameraRadians(
+        JNIEnv* env, jclass cls, jfloat dyawRad, jfloat dpitchRad) {
+    (void)env; (void)cls;
+    skyrecom_input_native_touch_camera_rad((float)dyawRad, (float)dpitchRad);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_skyrecom_le_VirtualGamepadView_nativeGetCursorNorm(JNIEnv* env, jclass cls, jfloatArray j_out2) {
     (void)cls;

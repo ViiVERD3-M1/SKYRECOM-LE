@@ -209,6 +209,9 @@ void     skyrecom_input_mouse_delta(int32_t dx, int32_t dy, int32_t dz, uint8_t 
 /* Lock-free touchscreen mouse-look camera feed (works side-by-side with gamepad without cursor) */
 void     skyrecom_input_touch_camera_delta(int32_t dx, int32_t dy);
 void     skyrecom_input_consume_touch_camera_delta(int32_t* out_dx, int32_t* out_dy);
+/* Lock-free native mobile touch camera angle feed in exact radians (zero mouse/analog emulation) */
+void     skyrecom_input_native_touch_camera_rad(float dyaw_rad, float dpitch_rad);
+void     skyrecom_input_consume_native_touch_camera_rad(float* out_dyaw, float* out_dpitch);
 int      skyrecom_input_has_right_stick_deflection(void);
 int      skyrecom_input_is_mouse_look_active(void);
 
