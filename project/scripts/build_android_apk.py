@@ -296,6 +296,7 @@ def main():
         os.path.join(java_dir, "ArchiveExtractor.java"),
         os.path.join(java_dir, "FomodParser.java"),
         os.path.join(java_dir, "ModManager.java"),
+        os.path.join(java_dir, "ModListPackager.java"),
         os.path.join(java_dir, "SkseArchiveInstaller.java"),
         os.path.join(java_dir, "FomodWizardDialog.java"),
         os.path.join(java_dir, "GameImage.java"),

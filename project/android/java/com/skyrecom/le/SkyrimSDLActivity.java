@@ -635,8 +635,45 @@ public class SkyrimSDLActivity extends SDLActivity {
         return super.getSystemService(name);
     }
 
+    private boolean homeBtnOpensDrawer = false;
+
+    private static boolean isControllerHomeButtonEvent(KeyEvent event) {
+        if (event == null) return false;
+        int kc = event.getKeyCode();
+        int sc = event.getScanCode();
+        if (kc != KeyEvent.KEYCODE_BUTTON_MODE && sc != 316 /* Linux BTN_MODE */) {
+            return false;
+        }
+        InputDevice dev = event.getDevice();
+        if (dev == null && event.getDeviceId() > 0) {
+            dev = InputDevice.getDevice(event.getDeviceId());
+        }
+        if (dev == null || dev.isVirtual()) return false;
+        return PhysicalControllerManager.getInstance().isAcceptedGamepad(dev)
+            || KeyEvent.isGamepadButton(kc)
+            || PhysicalGamepadMapper.isLinuxGamepadScanCode(sc);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN
+                && inGameDrawer != null && inGameDrawer.isOpen()) {
+            inGameDrawer.onTouchDown();
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (homeBtnOpensDrawer && inGameDrawer != null && isControllerHomeButtonEvent(event)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                inGameDrawer.toggleDrawer(true);
+            }
+            return true;
+        }
+        if (inGameDrawer != null && inGameDrawer.isOpen() && inGameDrawer.handleGamepadKeyEvent(event)) {
+            return true;
+        }
         if (PhysicalControllerManager.getInstance().handleKeyEvent(event)) {
             return true;
         }
@@ -671,6 +708,9 @@ public class SkyrimSDLActivity extends SDLActivity {
                 try { decor.requestUnbufferedDispatch(ev); } catch (Throwable ignored) {}
             }
         }
+        if (inGameDrawer != null && inGameDrawer.isOpen() && inGameDrawer.handleGamepadMotionEvent(ev)) {
+            return true;
+        }
         if (PhysicalControllerManager.getInstance().handleGenericMotionEvent(ev)) {
             return true;
         }
@@ -685,6 +725,7 @@ public class SkyrimSDLActivity extends SDLActivity {
             getWindow().setAttributes(lp);
         }
         super.onCreate(savedInstanceState);
+        homeBtnOpensDrawer = InGameSettingsDrawer.isHomeBtnDrawerEnabled(this);
         lowLatencyInputEnabled = VirtualGamepadView.isLowLatencyInputPref(this);
         if (lowLatencyInputEnabled && Build.VERSION.SDK_INT >= 30 && getWindow() != null) {
             View decor = getWindow().getDecorView();
@@ -848,6 +889,7 @@ public class SkyrimSDLActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        homeBtnOpensDrawer = InGameSettingsDrawer.isHomeBtnDrawerEnabled(this);
         if (mSurface != null && mSurface.getHolder() != null) {
             android.view.Surface s = mSurface.getHolder().getSurface();
             if (s != null && s.isValid()) {

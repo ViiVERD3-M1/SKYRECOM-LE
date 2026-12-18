@@ -99,7 +99,7 @@ public class GpuDriverManager {
     public static List<DriverInfo> listDrivers(Context ctx) {
         List<DriverInfo> list = new ArrayList<>();
         list.add(new DriverInfo(SYSTEM_DRIVER_ID, SYSTEM_DRIVER_NAME,
-                "Driver Vulkan nativo do dispositivo", "", "", null));
+                LauncherI18n.t(ctx, "Driver Vulkan nativo do dispositivo"), "", "", null));
 
         File root = getDriversRoot(ctx);
         File[] children = root.listFiles();

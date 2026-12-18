@@ -4,9 +4,14 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -37,6 +42,19 @@ import java.util.Locale;
 public final class InGameSettingsDrawer {
 
     private static final String PREFS_LAUNCHER = "skyrecom_launcher";
+    public  static final String KEY_HOME_BTN_OPENS_DRAWER = "home_btn_opens_drawer";
+
+    public static boolean isHomeBtnDrawerEnabled(Context ctx) {
+        if (ctx == null) return false;
+        return ctx.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HOME_BTN_OPENS_DRAWER, false);
+    }
+
+    public static void setHomeBtnDrawerEnabled(Context ctx, boolean enabled) {
+        if (ctx == null) return;
+        ctx.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_HOME_BTN_OPENS_DRAWER, enabled).apply();
+    }
     private static final int[] POST_SHARPEN_VALUES = { 0, 15, 25, 40, 75, 100 };
     private static final String[] POST_SHARPEN_MODE_KEYS = { "classic", "adaptive" };
     private static final String[] POST_SHARPEN_MODE_LABELS = { "Normal", "Adaptativo" };
@@ -51,11 +69,25 @@ public final class InGameSettingsDrawer {
     private FrameLayout drawerBackdrop;
     private LinearLayout drawerPanel;
     private Button[] tabBtns = new Button[4];
+    private ScrollView tabScroll;
     private LinearLayout tabBody;
+    private TextView drawerHintTv;
 
     private int activeTab = 0; /* 0 = Save, 1 = Imagem, 2 = Métricas, 3 = Controle */
     private boolean isOpen = false;
     private int panelWidthPx = 0;
+
+    /* Lightweight event-driven gamepad navigation state (zero polling, zero threads) */
+    private boolean gamepadNavActive = false;
+    private int gamepadThemeHint = -1;
+    private View focusedControl = null;
+    private int lastFocusedIndex = 0;
+    private GradientDrawable focusRingDrawable = null;
+    private long lastStickUptimeMs = 0L;
+    private int lastStickDir = 0;
+    private boolean ltHeld = false;
+    private boolean rtHeld = false;
+    private long lastTabSwitchUptimeMs = 0L;
 
     public InGameSettingsDrawer(Activity activity, String gameRoot, VirtualGamepadView vpadView) {
         this.activity = activity;
@@ -133,6 +165,7 @@ public final class InGameSettingsDrawer {
         cBg.setStroke(dp(1f), 0x33FFFFFF);
         cBg.setCornerRadius(dp(6));
         closeBtn.setBackground(cBg);
+        closeBtn.setFocusable(false);
         closeBtn.setOnClickListener(v -> closeDrawer());
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
         drawerPanel.addView(header);
@@ -141,6 +174,7 @@ public final class InGameSettingsDrawer {
         LinearLayout tabRow = new LinearLayout(activity);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
         tabRow.setPadding(0, 0, 0, dp(8));
+        tabRow.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         String[] tabLabels = { "Save", "Imagem", "Métricas", "Controle" };
         for (int i = 0; i < 4; i++) {
             final int idx = i;
@@ -152,10 +186,13 @@ public final class InGameSettingsDrawer {
             tb.setPadding(dp(2), dp(4), dp(2), dp(4));
             tb.setMinimumWidth(0);
             tb.setMinimumHeight(dp(30));
+            tb.setFocusable(false);
             tb.setOnClickListener(v -> {
                 activeTab = idx;
+                lastFocusedIndex = 0;
                 updateTabStyles();
                 renderActiveTab();
+                if (tabScroll != null) tabScroll.scrollTo(0, 0);
             });
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(32), 1f);
             if (i > 0) tlp.leftMargin = dp(4);
@@ -165,15 +202,28 @@ public final class InGameSettingsDrawer {
         drawerPanel.addView(tabRow);
 
         /* Scrollable tab content */
-        ScrollView sv = new ScrollView(activity);
-        sv.setVerticalScrollBarEnabled(false);
+        tabScroll = new ScrollView(activity);
+        tabScroll.setVerticalScrollBarEnabled(false);
         tabBody = new LinearLayout(activity);
         tabBody.setOrientation(LinearLayout.VERTICAL);
         tabBody.setPadding(dp(2), dp(2), dp(2), dp(12));
-        sv.addView(tabBody, new FrameLayout.LayoutParams(
+        tabScroll.addView(tabBody, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        drawerPanel.addView(sv, new LinearLayout.LayoutParams(
+        drawerPanel.addView(tabScroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        /* Discreet 1-line gamepad legend at bottom of drawer (visible ONLY when a controller is connected) */
+        drawerHintTv = new TextView(activity);
+        drawerHintTv.setTextSize(9.5f);
+        drawerHintTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        drawerHintTv.setTextColor(0xFF93C5FD);
+        drawerHintTv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        drawerHintTv.setSingleLine(true);
+        drawerHintTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        drawerHintTv.setPadding(dp(4), dp(5), dp(4), dp(2));
+        drawerHintTv.setVisibility(View.GONE);
+        drawerPanel.addView(drawerHintTv, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(panelWidthPx, ViewGroup.LayoutParams.MATCH_PARENT);
         plp.gravity = Gravity.END;
@@ -194,21 +244,50 @@ public final class InGameSettingsDrawer {
         return isOpen;
     }
 
+    public void toggleDrawer() {
+        toggleDrawer(false);
+    }
+
+    public void toggleDrawer(boolean fromGamepad) {
+        if (isOpen) closeDrawer();
+        else openDrawer(fromGamepad);
+    }
+
     public void openDrawer() {
+        openDrawer(false);
+    }
+
+    public void openDrawer(boolean fromGamepad) {
         if (drawerBackdrop == null || drawerPanel == null || isOpen) return;
         isOpen = true;
+        gamepadNavActive = fromGamepad;
+        lastFocusedIndex = 0;
+        lastStickDir = 0;
+        ltHeld = false;
+        rtHeld = false;
         if (vpadView != null) vpadView.clearInput();
+        PhysicalControllerManager.getInstance().releaseAllActiveInputs();
         if (handleBtn != null) handleBtn.setVisibility(View.GONE);
+        refreshGamepadHintBar(-2);
         renderActiveTab();
+        if (tabScroll != null) tabScroll.scrollTo(0, 0);
         drawerBackdrop.setVisibility(View.VISIBLE);
         drawerBackdrop.bringToFront();
         drawerPanel.setTranslationX(panelWidthPx);
         drawerPanel.animate().translationX(0f).setDuration(160L).start();
+        if (fromGamepad) {
+            drawerPanel.post(() -> focusControlByIndex(0));
+        }
     }
 
     public void closeDrawer() {
         if (drawerBackdrop == null || drawerPanel == null || !isOpen) return;
         isOpen = false;
+        clearGamepadFocus();
+        gamepadNavActive = false;
+        lastStickDir = 0;
+        ltHeld = false;
+        rtHeld = false;
         drawerPanel.animate().translationX(panelWidthPx).setDuration(140L).withEndAction(() -> {
             if (!isOpen) {
                 drawerBackdrop.setVisibility(View.GONE);
@@ -218,6 +297,352 @@ public final class InGameSettingsDrawer {
                 }
             }
         }).start();
+    }
+
+    public void onTouchDown() {
+        if (gamepadNavActive) {
+            gamepadNavActive = false;
+            clearGamepadFocus();
+        }
+    }
+
+    /* =========================================================================
+     * Lightweight Event-Driven In-Drawer Gamepad Navigation (Zero Polling)
+     * ========================================================================= */
+
+    private GradientDrawable getFocusRing() {
+        if (focusRingDrawable == null) {
+            focusRingDrawable = new GradientDrawable();
+            focusRingDrawable.setColor(0x00000000);
+            focusRingDrawable.setStroke(dp(2f), 0xFF67E8F9);
+            focusRingDrawable.setCornerRadius(dp(6f));
+        }
+        return focusRingDrawable;
+    }
+
+    private void clearGamepadFocus() {
+        if (focusedControl != null) {
+            if (focusedControl.getForeground() == focusRingDrawable) {
+                focusedControl.setForeground(null);
+            }
+            focusedControl = null;
+        }
+    }
+
+    private void refreshGamepadHintBar(int explicitTheme) {
+        if (drawerHintTv == null) return;
+        int th = explicitTheme;
+        if (th < -1) {
+            java.util.List<PhysicalGamepadMapper.ControllerInfo> pads =
+                PhysicalControllerManager.getInstance().listAllAcceptedControllers();
+            th = (pads == null || pads.isEmpty())
+                ? -1
+                : PhysicalGamepadMapper.getConnectedPrimaryIconThemeHint(activity);
+        }
+        gamepadThemeHint = th;
+        if (th < 0) {
+            drawerHintTv.setVisibility(View.GONE);
+            return;
+        }
+        drawerHintTv.setText("A/✕ " + tr("Confirmar")
+            + "   •   B/○ " + tr("Fechar")
+            + "   •   LT/RT " + tr("Abas"));
+        drawerHintTv.setVisibility(View.VISIBLE);
+    }
+
+    private void collectInteractiveViews(View root, java.util.List<View> out) {
+        if (root == null || root.getVisibility() != View.VISIBLE || !root.isEnabled()) return;
+        if (root instanceof Button || root instanceof CheckBox || root instanceof SeekBar) {
+            out.add(root);
+            return;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                collectInteractiveViews(vg.getChildAt(i), out);
+            }
+        }
+    }
+
+    private View findTopRowInTabBody(View child) {
+        if (child == null || tabBody == null) return null;
+        View cur = child;
+        while (cur != null) {
+            android.view.ViewParent p = cur.getParent();
+            if (p == tabBody) return cur;
+            cur = (p instanceof View) ? (View) p : null;
+        }
+        return null;
+    }
+
+    private void scrollFocusedIntoView(View target) {
+        if (target == null || tabScroll == null || tabBody == null) return;
+        View row = findTopRowInTabBody(target);
+        View anchor = (row != null) ? row : target;
+        Rect rect = new Rect(0, 0, anchor.getWidth(), anchor.getHeight());
+        try {
+            tabBody.offsetDescendantRectToMyCoords(anchor, rect);
+        } catch (Throwable ignored) {
+            rect.top = anchor.getTop();
+            rect.bottom = anchor.getBottom();
+        }
+        int scrollY = tabScroll.getScrollY();
+        int viewH = tabScroll.getHeight();
+        if (viewH <= 0) return;
+        int pad = dp(28);
+        int maxScroll = Math.max(0, tabBody.getHeight() - viewH);
+        if (rect.bottom + pad > scrollY + viewH) {
+            tabScroll.smoothScrollTo(0, Math.min(maxScroll, rect.bottom + pad - viewH));
+        } else if (rect.top - pad < scrollY) {
+            tabScroll.smoothScrollTo(0, Math.max(0, rect.top - pad));
+        }
+    }
+
+    private void setFocusedControl(View target, int idx) {
+        clearGamepadFocus();
+        if (target == null) return;
+        focusedControl = target;
+        lastFocusedIndex = idx;
+        target.setForeground(getFocusRing());
+        scrollFocusedIntoView(target);
+    }
+
+    private void focusControlByIndex(int desiredIdx) {
+        java.util.List<View> items = new java.util.ArrayList<>();
+        collectInteractiveViews(tabBody, items);
+        if (items.isEmpty()) {
+            clearGamepadFocus();
+            return;
+        }
+        int idx = Math.max(0, Math.min(items.size() - 1, desiredIdx));
+        setFocusedControl(items.get(idx), idx);
+    }
+
+    private void moveDrawerFocus(int dir) {
+        gamepadNavActive = true;
+        java.util.List<View> items = new java.util.ArrayList<>();
+        collectInteractiveViews(tabBody, items);
+        if (items.isEmpty()) return;
+
+        int curIdx = (focusedControl != null) ? items.indexOf(focusedControl) : -1;
+        if (curIdx < 0) {
+            setFocusedControl(items.get(Math.max(0, Math.min(items.size() - 1, lastFocusedIndex))),
+                Math.max(0, Math.min(items.size() - 1, lastFocusedIndex)));
+            return;
+        }
+        View cur = items.get(curIdx);
+
+        /* Left / Right on a SeekBar adjusts it smoothly with fromUser=true */
+        if ((dir == View.FOCUS_LEFT || dir == View.FOCUS_RIGHT) && cur instanceof SeekBar) {
+            SeekBar sb = (SeekBar) cur;
+            int max = sb.getMax();
+            if (max > 0) {
+                int step = (max <= 20) ? 1 : Math.max(1, max / 20);
+                sb.setKeyProgressIncrement(step);
+                int kc = (dir == View.FOCUS_RIGHT) ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
+                sb.onKeyDown(kc, new KeyEvent(KeyEvent.ACTION_DOWN, kc));
+            }
+            return;
+        }
+
+        View curRow = findTopRowInTabBody(cur);
+        if (dir == View.FOCUS_LEFT || dir == View.FOCUS_RIGHT) {
+            int step = (dir == View.FOCUS_LEFT) ? -1 : 1;
+            int probe = curIdx + step;
+            if (probe >= 0 && probe < items.size() && findTopRowInTabBody(items.get(probe)) == curRow) {
+                setFocusedControl(items.get(probe), probe);
+            }
+            return;
+        }
+
+        /* UP / DOWN moves strictly row-by-row with smooth auto-scroll */
+        int step = (dir == View.FOCUS_UP) ? -1 : 1;
+        int probe = curIdx + step;
+        while (probe >= 0 && probe < items.size()
+                && curRow != null && findTopRowInTabBody(items.get(probe)) == curRow) {
+            probe += step;
+        }
+        if (probe >= 0 && probe < items.size()) {
+            if (step < 0) {
+                View destRow = findTopRowInTabBody(items.get(probe));
+                while (probe > 0 && destRow != null && findTopRowInTabBody(items.get(probe - 1)) == destRow) {
+                    probe--;
+                }
+            }
+            setFocusedControl(items.get(probe), probe);
+        }
+    }
+
+    private void switchTabByDelta(int delta) {
+        activeTab = (activeTab + delta + 4) % 4;
+        lastFocusedIndex = 0;
+        updateTabStyles();
+        renderActiveTab();
+        if (tabScroll != null) tabScroll.scrollTo(0, 0);
+        if (gamepadNavActive && drawerPanel != null) {
+            drawerPanel.post(() -> focusControlByIndex(0));
+        }
+    }
+
+    public boolean handleGamepadKeyEvent(KeyEvent ev) {
+        if (!isOpen || ev == null) return false;
+        InputDevice dev = ev.getDevice();
+        if (dev == null && ev.getDeviceId() > 0) dev = InputDevice.getDevice(ev.getDeviceId());
+        if (dev != null && dev.isVirtual()) return false;
+        boolean accepted = (dev != null && PhysicalControllerManager.getInstance().isAcceptedGamepad(dev))
+            || KeyEvent.isGamepadButton(ev.getKeyCode())
+            || PhysicalGamepadMapper.isLinuxGamepadScanCode(ev.getScanCode());
+        if (!accepted) return false;
+
+        if (dev != null) {
+            int devTheme = PhysicalGamepadMapper.isPlayStationDevice(dev.getVendorId(), dev.getName())
+                ? PhysicalGamepadMapper.THEME_PLAYSTATION
+                : (PhysicalGamepadMapper.isNintendoDevice(dev.getVendorId(), dev.getName())
+                    ? PhysicalGamepadMapper.THEME_NINTENDO : PhysicalGamepadMapper.THEME_XBOX);
+            if (devTheme != gamepadThemeHint) {
+                refreshGamepadHintBar(devTheme);
+            }
+        }
+
+        boolean isPs = (gamepadThemeHint == PhysicalGamepadMapper.THEME_PLAYSTATION);
+        int slot = PhysicalGamepadMapper.resolveLogicalSlot(ev, isPs);
+        int action = ev.getAction();
+        if (action == KeyEvent.ACTION_UP) {
+            if (slot == 14) ltHeld = false;
+            else if (slot == 15) rtHeld = false;
+            return true; /* Swallow ALL physical gamepad releases while drawer is open */
+        }
+        if (action != KeyEvent.ACTION_DOWN) return true;
+
+        gamepadNavActive = true;
+        if (slot == 10) { moveDrawerFocus(View.FOCUS_UP);    return true; }
+        if (slot == 11) { moveDrawerFocus(View.FOCUS_DOWN);  return true; }
+        if (slot == 12) { moveDrawerFocus(View.FOCUS_LEFT);  return true; }
+        if (slot == 13) { moveDrawerFocus(View.FOCUS_RIGHT); return true; }
+
+        if (ev.getRepeatCount() > 0) return true;
+
+        if (slot == 0) {
+            /* A / ✕ -> Confirm / Toggle */
+            if (focusedControl == null || focusedControl.getParent() == null) {
+                focusControlByIndex(lastFocusedIndex);
+                return true;
+            }
+            if (focusedControl.isEnabled()) {
+                final int savedIdx = lastFocusedIndex;
+                focusedControl.performClick();
+                /* If performClick triggered renderActiveTab(), restore highlight cleanly on the same item */
+                if (isOpen && gamepadNavActive && drawerPanel != null) {
+                    drawerPanel.post(() -> {
+                        if (isOpen && gamepadNavActive && (focusedControl == null || !focusedControl.isAttachedToWindow())) {
+                            focusControlByIndex(savedIdx);
+                        }
+                    });
+                }
+            }
+            return true;
+        }
+        if (slot == 1) {
+            /* B / ○ -> Close drawer & return control to Skyrim */
+            closeDrawer();
+            return true;
+        }
+        if (slot == 8 || slot == 14) {
+            long now = SystemClock.uptimeMillis();
+            if (slot == 14) {
+                if (!ltHeld && (now - lastTabSwitchUptimeMs) >= 180L) {
+                    ltHeld = true;
+                    lastTabSwitchUptimeMs = now;
+                    switchTabByDelta(-1);
+                }
+            } else if ((now - lastTabSwitchUptimeMs) >= 150L) {
+                lastTabSwitchUptimeMs = now;
+                switchTabByDelta(-1);
+            }
+            return true;
+        }
+        if (slot == 9 || slot == 15) {
+            long now = SystemClock.uptimeMillis();
+            if (slot == 15) {
+                if (!rtHeld && (now - lastTabSwitchUptimeMs) >= 180L) {
+                    rtHeld = true;
+                    lastTabSwitchUptimeMs = now;
+                    switchTabByDelta(1);
+                }
+            } else if ((now - lastTabSwitchUptimeMs) >= 150L) {
+                lastTabSwitchUptimeMs = now;
+                switchTabByDelta(1);
+            }
+            return true;
+        }
+        /* Swallow any remaining gamepad button so nothing leaks to Skyrim while drawer is open */
+        return true;
+    }
+
+    public boolean handleGamepadMotionEvent(MotionEvent ev) {
+        if (!isOpen || ev == null || ev.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
+        int src = ev.getSource();
+        boolean isJoy = ((src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
+            || ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD)
+            || ((src & InputDevice.SOURCE_CLASS_JOYSTICK) == InputDevice.SOURCE_CLASS_JOYSTICK)
+            || ((src & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD);
+        if (!isJoy) return false;
+        InputDevice dev = ev.getDevice();
+        if (dev == null && ev.getDeviceId() > 0) dev = InputDevice.getDevice(ev.getDeviceId());
+        if (dev == null || dev.isVirtual()) return false;
+        if (!PhysicalControllerManager.getInstance().isAcceptedGamepad(dev)) return false;
+
+        /* Analog LT / RT tab switching (deduplicated with digital L2/R2) */
+        float lt = Math.max(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE));
+        float rt = Math.max(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS));
+        long now = SystemClock.uptimeMillis();
+        if (lt > 0.65f) {
+            if (!ltHeld && (now - lastTabSwitchUptimeMs) >= 180L) {
+                ltHeld = true;
+                lastTabSwitchUptimeMs = now;
+                gamepadNavActive = true;
+                switchTabByDelta(-1);
+                return true;
+            }
+        } else if (lt < 0.25f) {
+            ltHeld = false;
+        }
+        if (rt > 0.65f) {
+            if (!rtHeld && (now - lastTabSwitchUptimeMs) >= 180L) {
+                rtHeld = true;
+                lastTabSwitchUptimeMs = now;
+                gamepadNavActive = true;
+                switchTabByDelta(1);
+                return true;
+            }
+        } else if (rt < 0.25f) {
+            rtHeld = false;
+        }
+
+        /* HAT D-Pad or Left Stick navigation */
+        float x = ev.getAxisValue(MotionEvent.AXIS_HAT_X);
+        float y = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        if (Math.abs(x) < 0.5f && Math.abs(y) < 0.5f) {
+            x = ev.getAxisValue(MotionEvent.AXIS_X);
+            y = ev.getAxisValue(MotionEvent.AXIS_Y);
+        }
+        int dir = 0;
+        if (Math.abs(y) >= 0.55f && Math.abs(y) >= Math.abs(x)) {
+            dir = (y < 0f) ? View.FOCUS_UP : View.FOCUS_DOWN;
+        } else if (Math.abs(x) >= 0.55f) {
+            dir = (x < 0f) ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
+        }
+        if (dir == 0) {
+            lastStickDir = 0;
+            return true; /* Still swallow motion so right/left stick never moves camera/player in Skyrim! */
+        }
+        long delay = (dir == lastStickDir) ? 185L : 0L;
+        if (now - lastStickUptimeMs >= delay) {
+            lastStickDir = dir;
+            lastStickUptimeMs = now;
+            moveDrawerFocus(dir);
+        }
+        return true;
     }
 
     public void bringHandleToFront() {

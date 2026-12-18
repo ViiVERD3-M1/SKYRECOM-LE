@@ -58,6 +58,8 @@ public final class PhysicalControllerManager {
         public final boolean isPs;
         public final boolean isUnmappedDs4;
         public final boolean isNin;
+        public final int sources;
+        public final boolean hasDetectedAxes;
         public final int rxAxis;
         public final int ryAxis;
         public final int ltAxis;
@@ -77,6 +79,7 @@ public final class PhysicalControllerManager {
             this.isPs = PhysicalGamepadMapper.isPlayStationDevice(vendorId, name);
             this.isUnmappedDs4 = PhysicalGamepadMapper.isUnmappedDs4Layout(dev, this.isPs);
             this.isNin = PhysicalGamepadMapper.isNintendoDevice(vendorId, name);
+            this.sources = dev.getSources();
 
             /* Use dev.getMotionRange(axis) WITHOUT strict SOURCE_JOYSTICK filter so D-Input,
              * Bluetooth HID, and telescopic controllers reporting non-standard sources work! */
@@ -100,15 +103,27 @@ public final class PhysicalControllerManager {
             if (rRX != null && rRY != null && (!hasStandardTriggers && (zLooksLikeTrigger || rzLooksLikeTrigger))) {
                 this.rxAxis = MotionEvent.AXIS_RX;
                 this.ryAxis = MotionEvent.AXIS_RY;
+                this.hasDetectedAxes = true;
             } else if (rZ != null && rRZ != null) {
                 this.rxAxis = MotionEvent.AXIS_Z;
                 this.ryAxis = MotionEvent.AXIS_RZ;
+                this.hasDetectedAxes = true;
             } else if (rRX != null && rRY != null) {
                 this.rxAxis = MotionEvent.AXIS_RX;
                 this.ryAxis = MotionEvent.AXIS_RY;
-            } else {
+                this.hasDetectedAxes = true;
+            } else if (rZ != null || rRZ != null || rRX != null || rRY != null) {
                 this.rxAxis = (rZ != null) ? MotionEvent.AXIS_Z : MotionEvent.AXIS_RX;
                 this.ryAxis = (rRZ != null) ? MotionEvent.AXIS_RZ : MotionEvent.AXIS_RY;
+                this.hasDetectedAxes = true;
+            } else {
+                /* Bluetooth HID pads (e.g. DualShock 4 Touchpad attaching 100-400ms before
+                 * EventHub merges the Gamepad/Joystick node) initially report zero joystick ranges.
+                 * Default to standard Android Z/RZ right stick and mark hasDetectedAxes=false so
+                 * onInputDeviceChanged / syncNow / first MotionEvent rebuilds exact axes once merged! */
+                this.rxAxis = MotionEvent.AXIS_Z;
+                this.ryAxis = MotionEvent.AXIS_RZ;
+                this.hasDetectedAxes = false;
             }
 
             if (rLT != null) {
@@ -179,6 +194,12 @@ public final class PhysicalControllerManager {
             syncNow(null);
         }
         @Override public void onInputDeviceChanged(int deviceId) {
+            /* Rebuild cached axis ranges whenever Android EventHub merges sub-nodes (e.g. DS4 Touchpad + Gamepad) */
+            synchronized (lock) {
+                int cid = aliasToPrimaryId.get(deviceId, deviceId);
+                activePads.remove(deviceId);
+                if (cid != deviceId) activePads.remove(cid);
+            }
             syncNow(null);
         }
     };
@@ -337,14 +358,18 @@ public final class PhysicalControllerManager {
                 InputDevice dev = InputDevice.getDevice(id);
                 if (dev == null) continue;
                 PadAxisState st = activePads.get(id);
-                if (st == null) {
+                boolean axesBecameReady = (st != null && !st.hasDetectedAxes
+                    && (dev.getMotionRange(MotionEvent.AXIS_Z) != null || dev.getMotionRange(MotionEvent.AXIS_RX) != null));
+                if (st == null || st.sources != dev.getSources() || axesBecameReady) {
+                    boolean wasNull = (st == null);
                     st = new PadAxisState(dev);
                     activePads.put(id, st);
                     changed = true;
-                    Log.i("SKYRECOM_PAD", "Connected physical controller id=" + id
+                    Log.i("SKYRECOM_PAD", (wasNull ? "Connected" : "Refreshed") + " physical controller id=" + id
                         + " name=\"" + st.name + "\" vid=0x" + Integer.toHexString(st.vendorId)
                         + " pid=0x" + Integer.toHexString(st.productId)
                         + " src=0x" + Integer.toHexString(dev.getSources())
+                        + " rx=" + st.rxAxis + " ry=" + st.ryAxis + " axesOk=" + st.hasDetectedAxes
                         + " ps=" + st.isPs + " nin=" + st.isNin);
                 }
                 if (!nativeIds.contains(id & 0xFFFF)) {
@@ -420,10 +445,11 @@ public final class PhysicalControllerManager {
                 needsNativeConnect = true;
             }
             st = activePads.get(canonicalId);
-            if (st == null) {
+            if (st == null || st.sources != primaryDev.getSources()) {
+                boolean wasNull = (st == null);
                 st = new PadAxisState(primaryDev);
                 activePads.put(canonicalId, st);
-                needsNativeConnect = true;
+                if (wasNull) needsNativeConnect = true;
             }
         }
         if (needsNativeConnect) {
@@ -631,6 +657,27 @@ public final class PhysicalControllerManager {
             try { nativeButton(devId, 13, rg); } catch (Throwable ignored) {}
         }
         return true;
+    }
+
+    /** Releases all held physical buttons, sticks, and triggers in native input.c (e.g. when opening in-game overlay UI). */
+    public void releaseAllActiveInputs() {
+        List<Integer> ids = new ArrayList<>();
+        synchronized (lock) {
+            for (int i = 0; i < activePads.size(); i++) {
+                PadAxisState st = activePads.valueAt(i);
+                if (st != null) {
+                    st.hatUp = st.hatDown = st.hatLeft = st.hatRight = false;
+                    st.digitalL2Down = st.digitalR2Down = false;
+                    ids.add(st.devId);
+                }
+            }
+        }
+        for (int devId : ids) {
+            try { nativeAxesBatch(devId, 0, 0, 0, 0, 0, 0, 3); } catch (Throwable ignored) {}
+            for (int slot = 0; slot < PhysicalGamepadMapper.SLOT_COUNT; slot++) {
+                try { nativeButton(devId, slot, false); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     /** Queries the exact connected physical controllers currently active in native input.c. */

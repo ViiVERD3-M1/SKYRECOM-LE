@@ -15,6 +15,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
@@ -71,15 +72,19 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * SKYRECOM LE — Reformulated Dual-Theme Nordic Launcher (Chuva / Neve).
@@ -101,6 +106,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final int REQ_IMPORT_SAVE = 1007;
     private static final int REQ_PICK_LAUNCHER_BG = 1008;
     private static final int REQ_PICK_SKSE_ARCHIVE = 1009;
+    private static final int REQ_EXPORT_MODLIST = 1010;
+    private static final int REQ_IMPORT_MODLIST = 1011;
 
     private static final String PREFS_NAME = "skyrecom_launcher";
     private static final String KEY_GAME_ROOT = "game_root";
@@ -268,6 +275,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private Runnable physPadChangeListener;
     private List<GpuDriverManager.DriverInfo> gpuDrivers = new ArrayList<>();
     private boolean suppressEvents = false;
+
+    /* Zero-polling event-driven launcher gamepad navigation (completely isolated from gameplay XInput) */
+    private TextView tvHomeGamepadHints;
+    private TextView tvModalGamepadHints;
+    private Button activeFooterApplyBtn;
+    private Button activeFooterResetBtn;
+    private Button activeFooterBackBtn;
+    private View activeShortcutL3Btn;
+    private View activeShortcutR3Btn;
+    private boolean launcherGamepadNavActive = false;
+    private int launcherGamepadThemeHint = -1; /* -1 = none connected; 0 = Xbox; 1 = PS; 2 = Nintendo */
+    private long lastStickNavUptimeMs = 0L;
+    private int lastStickNavDir = 0;
+    private boolean launcherLtHeld = false;
+    private boolean launcherRtHeld = false;
+    private long lastTabSwitchUptimeMs = 0L;
+    private GradientDrawable launcherFocusRing;
+    private View lastFocusRingView;
 
     /* Legacy SurfaceHolder fallback (kept for autoMode bootstrap compatibility) */
     private SurfaceView surfaceView;
@@ -465,9 +490,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void registerPhysPadDeviceListener() {
         PhysicalControllerManager.getInstance().ensureStarted(this);
+        refreshLauncherGamepadHints(false);
         if (physPadChangeListener != null) return;
         physPadChangeListener = () -> {
+            int prevTheme = launcherGamepadThemeHint;
+            refreshLauncherGamepadHints(false);
             if ("options".equals(currentModal) && "controles".equals(activeOptTab)) {
+                renderModal();
+            } else if (currentModal != null && prevTheme != launcherGamepadThemeHint) {
                 renderModal();
             }
         };
@@ -714,6 +744,26 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         footLp.bottomMargin = dp(14);
         rootFrame.addView(tvFooterTitle, footLp);
 
+        /* Bottom-Left compact Gamepad navigation hint bar (visible ONLY when a physical controller is connected) */
+        tvHomeGamepadHints = new TextView(this);
+        tvHomeGamepadHints.setTextSize(10.5f);
+        tvHomeGamepadHints.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tvHomeGamepadHints.setTextColor(0xFFE2E8F0);
+        tvHomeGamepadHints.setShadowLayer(3f, 0f, 1f, 0xCC000000);
+        tvHomeGamepadHints.setPadding(dp(10), dp(4), dp(10), dp(4));
+        GradientDrawable homeHintBg = new GradientDrawable();
+        homeHintBg.setColor(0x880B111A);
+        homeHintBg.setStroke(dp(1f), 0x6638BDF8);
+        homeHintBg.setCornerRadius(dp(99));
+        tvHomeGamepadHints.setBackground(homeHintBg);
+        tvHomeGamepadHints.setVisibility(View.GONE);
+        FrameLayout.LayoutParams homeHintLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM | Gravity.START);
+        homeHintLp.leftMargin = dp(14);
+        homeHintLp.bottomMargin = dp(12);
+        rootFrame.addView(tvHomeGamepadHints, homeHintLp);
+
         /* Bottom-Right author signature: "By:" in white, "ViiVERD3" in green */
         tvAuthorSig = new TextView(this);
         android.text.SpannableString sigSpan = new android.text.SpannableString("By: ViiVERD3");
@@ -745,6 +795,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalHeaderWrap.setOrientation(LinearLayout.HORIZONTAL);
         modalHeaderWrap.setGravity(Gravity.CENTER_VERTICAL);
         modalHeaderWrap.setPadding(dp(14), dp(7), dp(14), dp(7));
+        modalHeaderWrap.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
 
         modalHeaderLeftBox = new LinearLayout(this);
         modalHeaderLeftBox.setOrientation(LinearLayout.HORIZONTAL);
@@ -784,6 +835,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalTabsBar.setOrientation(LinearLayout.HORIZONTAL);
         modalTabsBar.setGravity(Gravity.CENTER_VERTICAL);
         modalTabsBar.setPadding(dp(12), dp(6), dp(12), dp(6));
+        modalTabsBar.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         modalTabsScroll.addView(modalTabsBar, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         modalBox.addView(modalTabsScroll, new LinearLayout.LayoutParams(
@@ -798,6 +850,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalSubTabsBar.setGravity(Gravity.CENTER_VERTICAL);
         modalSubTabsBar.setPadding(dp(12), dp(4), dp(12), dp(5));
         modalSubTabsBar.setVisibility(View.GONE);
+        modalSubTabsBar.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         modalSubTabsScroll.addView(modalSubTabsBar, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         modalBox.addView(modalSubTabsScroll, new LinearLayout.LayoutParams(
@@ -822,14 +875,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalBox.addView(modalFooterBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        /* Compact 1-line Modal Gamepad Hints (visible ONLY when a physical controller is connected) */
+        tvModalGamepadHints = new TextView(this);
+        tvModalGamepadHints.setTextSize(10f);
+        tvModalGamepadHints.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tvModalGamepadHints.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        tvModalGamepadHints.setSingleLine(true);
+        tvModalGamepadHints.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tvModalGamepadHints.setPadding(dp(14), dp(3), dp(14), dp(4));
+        tvModalGamepadHints.setVisibility(View.GONE);
+        modalBox.addView(tvModalGamepadHints, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER);
         modalBackdrop.addView(modalBox, boxLp);
         rootFrame.addView(modalBackdrop, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        /* Single global focus listener for crisp gamepad highlight (zero per-view listeners, hidden on touch) */
+        rootFrame.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+            updateLauncherFocusRing(oldFocus, newFocus);
+        });
+
         setContentView(rootFrame);
         applyThemeToShell();
+        refreshLauncherGamepadHints(false);
     }
 
     private Button makeNordicHomeButton(String label) {
@@ -867,6 +938,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalSubTabsBar.setBackgroundColor(theme.panelInner);
         modalBodyScroll.setBackgroundColor(theme.panelInner);
         modalFooterBar.setBackground(theme.headerBg());
+        if (tvModalGamepadHints != null) {
+            tvModalGamepadHints.setBackgroundColor(theme.isNeve ? 0xE6DCE9F5 : 0xEB0A0E14);
+            tvModalGamepadHints.setTextColor(theme.isNeve ? 0xFF1E293B : 0xFFBAE6FD);
+        }
+        launcherFocusRing = null; /* Rebuild ring with current theme frost color on next focus */
         if (btnCredits != null) {
             GradientDrawable cbg = new GradientDrawable();
             cbg.setColor(theme.isNeve ? 0xD8F1F6FA : 0xB80E141E);
@@ -946,14 +1022,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void openModal(String kind) {
         currentModal = kind;
         mainMenuLayer.setAlpha("load".equals(kind) ? 0.14f : 0.32f);
+        mainMenuLayer.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         if (btnLangSwitch != null) btnLangSwitch.setVisibility(View.INVISIBLE);
         if (btnCredits != null) btnCredits.setVisibility(View.INVISIBLE);
         if (tvAuthorSig != null) tvAuthorSig.setVisibility(View.INVISIBLE);
         if (tvFooterTitle != null) tvFooterTitle.setVisibility(View.INVISIBLE);
         if (tvVersionBadge != null) tvVersionBadge.setVisibility(View.INVISIBLE);
+        if (tvHomeGamepadHints != null) tvHomeGamepadHints.setVisibility(View.GONE);
         applyModalBlurBackdrop("load".equals(kind));
         modalBackdrop.setVisibility(View.VISIBLE);
         renderModal();
+        if (launcherGamepadNavActive) {
+            modalBox.post(this::ensureLauncherInitialFocus);
+        }
     }
 
     private void closeModal() {
@@ -980,12 +1061,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modPreviewCache.clear();
         applyModalBlurBackdrop(false);
         mainMenuLayer.setAlpha(1.0f);
+        mainMenuLayer.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         if (btnLangSwitch != null) btnLangSwitch.setVisibility(View.VISIBLE);
         if (btnCredits != null) btnCredits.setVisibility(View.VISIBLE);
         if (tvAuthorSig != null) tvAuthorSig.setVisibility(View.VISIBLE);
         if (tvFooterTitle != null) tvFooterTitle.setVisibility(View.VISIBLE);
         if (tvVersionBadge != null) tvVersionBadge.setVisibility(View.VISIBLE);
         modalBackdrop.setVisibility(View.GONE);
+        refreshLauncherGamepadHints(false);
+        if (launcherGamepadNavActive && btnMainPlay != null) {
+            btnMainPlay.post(() -> btnMainPlay.requestFocus());
+        }
         updateLoadButtonCounter();
         updateHomeStatusText();
         if (needAsyncSave) {
@@ -1017,6 +1103,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modalSubTabsBar.setVisibility(View.GONE);
         modalBodyContainer.removeAllViews();
         modalFooterBar.removeAllViews();
+        activeFooterApplyBtn = null;
+        activeFooterResetBtn = null;
+        activeFooterBackBtn = null;
+        activeShortcutL3Btn = null;
+        activeShortcutR3Btn = null;
         tvPhysPadStatus = null;
         tvPhysPadLiveInput = null;
 
@@ -1048,6 +1139,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } else {
             modalBodyScroll.scrollTo(0, 0);
         }
+        /* Never let gamepad D-Pad/Stick focus footer buttons on standard modals (they have direct button shortcuts) */
+        boolean isOnb = currentModal != null && currentModal.startsWith("onboarding_");
+        modalFooterBar.setDescendantFocusability(isOnb
+            ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        refreshLauncherGamepadHints(true);
     }
 
     /* =========================================================================
@@ -1784,6 +1880,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             renderModal();
         });
         modalHeaderLeftBox.addView(multiBtn);
+        activeShortcutR3Btn = multiBtn;
 
         /* Header Top-Right Meta: save count + Importar Save button */
         TextView cntTv = new TextView(this);
@@ -1799,6 +1896,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         importSaveBtn.setTextSize(11f);
         importSaveBtn.setOnClickListener(v -> pickSaveToImport());
         modalMetaBox.addView(importSaveBtn);
+        activeShortcutL3Btn = importSaveBtn;
 
         /* Footer buttons declared before card loop so card clicks update selection IN-PLACE without rebuilding or scrolling to top */
         final Button btnDel = theme.makeActionButton(this, "Excluir", false, false);
@@ -1900,7 +1998,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 metaCol.setOrientation(LinearLayout.VERTICAL);
                 metaCol.setGravity(Gravity.END);
                 TextView lvl = new TextView(this);
-                lvl.setText("Nv. " + s.playerLevel + (s.gameDate != null && !s.gameDate.isEmpty() ? (" • " + s.gameDate) : ""));
+                lvl.setText(tr("Nv. ") + s.playerLevel + (s.gameDate != null && !s.gameDate.isEmpty() ? (" • " + s.gameDate) : ""));
                 lvl.setTextColor(theme.frost);
                 lvl.setTextSize(12.5f);
                 lvl.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -1969,6 +2067,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         Button btnBack = theme.makeFooterButton(this, "Voltar", false);
         btnBack.setOnClickListener(v -> closeModal());
+        activeFooterResetBtn = btnDel;
+        activeFooterApplyBtn = btnLoad;
+        activeFooterBackBtn = btnBack;
 
         addFooterButtons(btnDel, btnLoad, btnBack);
     }
@@ -2042,7 +2143,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         for (ModManager.PluginEntry p : cachedPlugins) if (p.active) activePl++;
 
         TextView metaTv = new TextView(this);
-        metaTv.setText("Mods: " + activeMods + "/" + cachedMods.size() + "  |  Plugins: " + activePl + "/" + cachedPlugins.size());
+        metaTv.setText(tr("Mods: ") + activeMods + "/" + cachedMods.size() + tr("  |  Plugins: ") + activePl + "/" + cachedPlugins.size());
         metaTv.setTextColor(theme.muted);
         metaTv.setTextSize(11.5f);
         metaTv.setSingleLine(true);
@@ -2071,6 +2172,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 skLp.leftMargin = dp(6);
                 modalMetaBox.addView(btnInstallSkse, skLp);
+                activeShortcutL3Btn = btnInstallSkse;
             }
         }
 
@@ -2107,9 +2209,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             mmlp.leftMargin = dp(8);
             modalTabsBar.addView(modMultiBtn, mmlp);
+            if (!modsMultiSelect) {
+                activeShortcutR3Btn = modMultiBtn;
+            }
         }
 
         View refreshWheelBtn = makeModRefreshWheelButton();
+        if (activeShortcutL3Btn == null && !modsMultiSelect) {
+            activeShortcutL3Btn = refreshWheelBtn;
+        }
         refreshWheelBtn.setOnClickListener(v -> {
             final String rootSnap = gameRoot;
             final boolean hasPerm = hasAllStorageAccess();
@@ -2273,6 +2381,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         final ProgressBar pb;
 
         LauncherProgressModal(String title, String initialStatus) {
+            this(title, initialStatus, null);
+        }
+
+        LauncherProgressModal(String title, String initialStatus, final Runnable onCancel) {
             LinearLayout box = new LinearLayout(MainActivity.this);
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(dp(16), dp(14), dp(16), dp(14));
@@ -2342,6 +2454,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
             pbLp.topMargin = dp(10);
             box.addView(pb, pbLp);
+
+            if (onCancel != null) {
+                LinearLayout cancelRow = new LinearLayout(MainActivity.this);
+                cancelRow.setOrientation(LinearLayout.HORIZONTAL);
+                cancelRow.setGravity(Gravity.END);
+                Button btnCancel = theme.makeFooterButton(MainActivity.this, "Cancelar", false);
+                btnCancel.setOnClickListener(v -> {
+                    btnCancel.setEnabled(false);
+                    statusTv.setText(tr("Cancelando..."));
+                    onCancel.run();
+                });
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                cLp.topMargin = dp(10);
+                cancelRow.addView(btnCancel);
+                box.addView(cancelRow, cLp);
+            }
 
             dialog = new AlertDialog.Builder(MainActivity.this)
                 .setView(box)
@@ -2603,17 +2732,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 multiModIds.clear();
                 renderModal();
             });
+            activeFooterApplyBtn = btnBatchEnable;
+            activeFooterResetBtn = btnBatchDisable;
+            activeShortcutL3Btn = btnSelectAllMods;
+            activeShortcutR3Btn = btnBatchDelete;
+            activeFooterBackBtn = btnExitMulti;
             addFooterButtons(btnSelectAllMods, btnBatchEnable, btnBatchDisable, btnBatchDelete, btnExitMulti);
         } else {
-            /* Footer: INSTALAR | Voltar (toggles, reorder and multi-select apply immediately) */
+            /* Footer: [Lista de Mods]  <spacer>  [Instalar] [Voltar] */
+            Button btnModList = theme.makeFooterButton(this, "Lista de Mods", false);
+            theme.styleActionButton(this, btnModList, false, !installValid, false);
+            btnModList.setOnClickListener(v -> showModListMenuDialog());
+
             Button btnInstall = theme.makeFooterButton(this, "Instalar", true);
             theme.styleActionButton(this, btnInstall, true, !installValid, false);
             btnInstall.setOnClickListener(v -> pickModArchive());
 
             Button btnBack = theme.makeFooterButton(this, "Voltar", false);
             btnBack.setOnClickListener(v -> closeModal());
+            activeFooterResetBtn = btnModList;
+            activeFooterApplyBtn = btnInstall;
+            activeFooterBackBtn = btnBack;
 
-            addFooterButtons(btnInstall, btnBack);
+            addFooterButtonsWithLeft(btnModList, btnInstall, btnBack);
         }
     }
 
@@ -2737,14 +2878,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 nameCol.setOrientation(LinearLayout.VERTICAL);
                 nameCol.setPadding(dp(8), 0, dp(8), 0);
                 TextView fnTv = new TextView(this);
-                fnTv.setText(p.filename + (p.isMaster ? "  [MASTER]" : ""));
+                fnTv.setText(p.filename + (p.isMaster ? tr("  [MASTER]") : ""));
                 fnTv.setTextColor(p.locked ? theme.frost : theme.text);
                 fnTv.setTextSize(13f);
                 fnTv.setTypeface(Typeface.SANS_SERIF, p.isMaster ? Typeface.BOLD : Typeface.NORMAL);
                 nameCol.addView(fnTv);
                 if (!p.ownerMod.isEmpty()) {
                     TextView ownTv = new TextView(this);
-                    ownTv.setText("Mod: " + p.ownerMod);
+                    ownTv.setText(tr("Mod: ") + p.ownerMod);
                     ownTv.setTextColor(theme.muted);
                     ownTv.setTextSize(10.5f);
                     nameCol.addView(ownTv);
@@ -2777,11 +2918,355 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
         }
 
-        /* Footer: Voltar (plugin toggle & reorder persist automatically) */
+        /* Footer: [Lista de Mods]  <spacer>  [Voltar] (plugin toggle & reorder persist automatically) */
+        Button btnModList = theme.makeFooterButton(this, "Lista de Mods", false);
+        theme.styleActionButton(this, btnModList, false, !installValid, false);
+        btnModList.setOnClickListener(v -> showModListMenuDialog());
+
         Button btnBack = theme.makeFooterButton(this, "Voltar", false);
         btnBack.setOnClickListener(v -> closeModal());
+        activeFooterApplyBtn = btnModList;
+        activeFooterBackBtn = btnBack;
 
-        addFooterButtons(btnBack);
+        addFooterButtonsWithLeft(btnModList, btnBack);
+    }
+
+    private void showModListMenuDialog() {
+        if (!installValid) {
+            Toast.makeText(this, tr("Configure primeiro uma pasta válida do Skyrim LE."), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int activeCount = 0;
+        for (ModManager.ModEntry m : cachedMods) {
+            if (m != null && m.enabled) activeCount++;
+        }
+        final int activeModsCount = activeCount;
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(theme.panelBg);
+        bg.setStroke(dp(1.2f), theme.frost);
+        bg.setCornerRadius(dp(6));
+        box.setBackground(bg);
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText(tr("LISTA DE MODS"));
+        titleTv.setTextColor(theme.frost);
+        titleTv.setTextSize(14f);
+        titleTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        box.addView(titleTv);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        }
+
+        /* Export Card */
+        LinearLayout expCard = new LinearLayout(this);
+        expCard.setOrientation(LinearLayout.VERTICAL);
+        expCard.setBackground(theme.rowCardBg(this, false));
+        expCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams ecLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ecLp.topMargin = dp(10);
+
+        LinearLayout expTop = new LinearLayout(this);
+        expTop.setOrientation(LinearLayout.HORIZONTAL);
+        expTop.setGravity(Gravity.CENTER_VERTICAL);
+        TextView expTitle = new TextView(this);
+        expTitle.setText(tr("Exportar Lista de Mods") + " (" + activeModsCount + ")");
+        expTitle.setTextColor(theme.text);
+        expTitle.setTextSize(13f);
+        expTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        expTop.addView(expTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnExp = theme.makeActionButton(this, "Exportar", true, activeModsCount == 0);
+        btnExp.setMinHeight(dp(28));
+        btnExp.setMinimumHeight(dp(28));
+        btnExp.setTextSize(11f);
+        btnExp.setPadding(dp(12), dp(3), dp(12), dp(3));
+        btnExp.setOnClickListener(v -> {
+            if (activeModsCount == 0) {
+                Toast.makeText(this, tr("Nenhum mod ativo para exportar."), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            dlg.dismiss();
+            startExportModListPicker();
+        });
+        expTop.addView(btnExp);
+        expCard.addView(expTop);
+
+        TextView expDesc = new TextView(this);
+        expDesc.setText(tr("Compacta apenas os mods atualmente ativos e a ordem atual dos plugins em um único arquivo .zip (sem arquivos originais do jogo) para backup ou compartilhamento."));
+        expDesc.setTextColor(theme.muted);
+        expDesc.setTextSize(11f);
+        LinearLayout.LayoutParams edLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        edLp.topMargin = dp(5);
+        expCard.addView(expDesc, edLp);
+        box.addView(expCard, ecLp);
+
+        /* Import Card */
+        LinearLayout impCard = new LinearLayout(this);
+        impCard.setOrientation(LinearLayout.VERTICAL);
+        impCard.setBackground(theme.rowCardBg(this, false));
+        impCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        icLp.topMargin = dp(8);
+
+        LinearLayout impTop = new LinearLayout(this);
+        impTop.setOrientation(LinearLayout.HORIZONTAL);
+        impTop.setGravity(Gravity.CENTER_VERTICAL);
+        TextView impTitle = new TextView(this);
+        impTitle.setText(tr("Importar Lista de Mods"));
+        impTitle.setTextColor(theme.text);
+        impTitle.setTextSize(13f);
+        impTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        impTop.addView(impTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnImp = theme.makeActionButton(this, "Importar", false, false);
+        btnImp.setMinHeight(dp(28));
+        btnImp.setMinimumHeight(dp(28));
+        btnImp.setTextSize(11f);
+        btnImp.setPadding(dp(12), dp(3), dp(12), dp(3));
+        btnImp.setOnClickListener(v -> {
+            dlg.dismiss();
+            startImportModListPicker();
+        });
+        impTop.addView(btnImp);
+        impCard.addView(impTop);
+
+        TextView impDesc = new TextView(this);
+        impDesc.setText(tr("Carrega um arquivo .zip de Lista de Mods e mescla com seus mods atuais sem quebrar a ordem dos plugins, perguntando antes de substituir arquivos em conflito."));
+        impDesc.setTextColor(theme.muted);
+        impDesc.setTextSize(11f);
+        LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        idLp.topMargin = dp(5);
+        impCard.addView(impDesc, idLp);
+        box.addView(impCard, icLp);
+
+        /* Close footer */
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.END);
+        Button btnClose = theme.makeFooterButton(this, "Fechar", false);
+        btnClose.setOnClickListener(v -> dlg.dismiss());
+        foot.addView(btnClose);
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fLp.topMargin = dp(10);
+        box.addView(foot, fLp);
+
+        dlg.show();
+    }
+
+    private void startExportModListPicker() {
+        String stamp = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "SKYRECOM_ModList_" + stamp + ".zip");
+        startActivityForResult(intent, REQ_EXPORT_MODLIST);
+    }
+
+    private void startImportModListPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_IMPORT_MODLIST);
+    }
+
+    private void handleExportModListUri(final Uri uri) {
+        if (!installValid || uri == null) return;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final LauncherProgressModal pd = new LauncherProgressModal(
+            tr("Exportar Lista de Mods"),
+            tr("Preparando arquivos dos mods ativos..."),
+            () -> cancelled.set(true));
+
+        new Thread(() -> {
+            try {
+                final ModManager mm = new ModManager(gameRoot);
+                final ModListPackager.ExportResult res;
+                try (OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+                    if (out == null) throw new IllegalStateException(tr("Não foi possível gravar o arquivo selecionado."));
+                    res = ModListPackager.exportActiveMods(MainActivity.this, mm, out, cancelled, (done, total, detail) -> {
+                        final int pct = total > 0 ? (done * 100 / total) : 0;
+                        runOnUiThread(() -> pd.update(detail, pct));
+                    });
+                }
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    new AlertDialog.Builder(this)
+                        .setTitle(tr("Lista de Mods Exportada"))
+                        .setMessage(tr("Exportação concluída com sucesso!") + "\n\n"
+                            + "• " + tr("Mods ativos exportados: ") + res.exportedMods + "\n"
+                            + "• " + tr("Arquivos empacotados: ") + res.exportedFiles + "\n"
+                            + "• " + tr("Plugins na ordem salva: ") + res.exportedPlugins + "\n"
+                            + "• " + tr("Tamanho dos dados: ") + ModListPackager.formatBytes(res.exportedBytes))
+                        .setPositiveButton("OK", null)
+                        .show();
+                });
+            } catch (ModListPackager.CancelledException ce) {
+                try { DocumentsContract.deleteDocument(getContentResolver(), uri); } catch (Throwable ignored) {}
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    Toast.makeText(this, tr("Exportação cancelada."), Toast.LENGTH_SHORT).show();
+                });
+            } catch (final Exception e) {
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    new AlertDialog.Builder(this)
+                        .setTitle(tr("Falha ao Exportar Lista de Mods"))
+                        .setMessage(e.getMessage() != null ? e.getMessage() : e.toString())
+                        .setPositiveButton("OK", null)
+                        .show();
+                });
+            }
+        }, "skyrecom-modlist-export").start();
+    }
+
+    private void handleImportModListUri(final Uri uri) {
+        if (!installValid || uri == null) return;
+        final LauncherProgressModal pd = new LauncherProgressModal(
+            tr("Importar Lista de Mods"),
+            tr("Analisando pacote e verificando conflitos..."));
+
+        new Thread(() -> {
+            try {
+                final ModManager mm = new ModManager(gameRoot);
+                final ModListPackager.PackageInfo pkg;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IllegalStateException(tr("Não foi possível abrir o arquivo selecionado."));
+                    pkg = ModListPackager.inspectPackage(MainActivity.this, in);
+                }
+                final ModListPackager.ConflictReport rep = ModListPackager.analyzeConflicts(mm, pkg);
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    confirmAndRunModListImport(uri, pkg, rep);
+                });
+            } catch (final Exception e) {
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    new AlertDialog.Builder(this)
+                        .setTitle(tr("Falha ao Ler Lista de Mods"))
+                        .setMessage(e.getMessage() != null ? e.getMessage() : e.toString())
+                        .setPositiveButton("OK", null)
+                        .show();
+                });
+            }
+        }, "skyrecom-modlist-inspect").start();
+    }
+
+    private void confirmAndRunModListImport(
+            final Uri uri,
+            final ModListPackager.PackageInfo pkg,
+            final ModListPackager.ConflictReport rep) {
+        StringBuilder msg = new StringBuilder();
+        msg.append("• ").append(tr("Mods no pacote: ")).append(rep.totalImportMods).append("\n");
+        msg.append("• ").append(tr("Plugins na ordem salva: ")).append(rep.totalImportPlugins).append("\n");
+        if (rep.totalImportBytes > 0L) {
+            msg.append("• ").append(tr("Tamanho estimado: ")).append(ModListPackager.formatBytes(rep.totalImportBytes)).append("\n");
+        }
+
+        if (rep.hasAnyConflict()) {
+            msg.append("\n").append(tr("Conflitos detectados com seus mods atuais:")).append("\n");
+            if (!rep.duplicateModNames.isEmpty()) {
+                int show = Math.min(4, rep.duplicateModNames.size());
+                StringBuilder sample = new StringBuilder();
+                for (int i = 0; i < show; i++) {
+                    if (i > 0) sample.append(", ");
+                    sample.append(rep.duplicateModNames.get(i));
+                }
+                if (rep.duplicateModNames.size() > show) {
+                    sample.append(" (+").append(rep.duplicateModNames.size() - show).append(")");
+                }
+                msg.append("• ").append(tr("Mods já instalados: ")).append(rep.duplicateModNames.size())
+                   .append(" (").append(sample).append(")\n");
+            }
+            if (rep.conflictingFileCount > 0) {
+                msg.append("• ").append(tr("Arquivos em comum com outros mods: ")).append(rep.conflictingFileCount).append("\n");
+            }
+            msg.append("\n").append(tr("Deseja substituir os arquivos existentes pelos da lista importada ou manter os seus arquivos atuais?"));
+
+            new AlertDialog.Builder(this)
+                .setTitle(tr("Importar Lista de Mods"))
+                .setMessage(msg.toString())
+                .setPositiveButton(tr("Substituir existentes"), (d, w) ->
+                    executeModListImportAsync(uri, pkg, rep, ModListPackager.ConflictMode.REPLACE_EXISTING))
+                .setNeutralButton(tr("Manter meus arquivos"), (d, w) ->
+                    executeModListImportAsync(uri, pkg, rep, ModListPackager.ConflictMode.KEEP_EXISTING))
+                .setNegativeButton(tr("Cancelar"), null)
+                .show();
+        } else {
+            msg.append("\n").append(tr("Nenhum conflito detectado. Os mods e a ordem de plugins serão mesclados com sua lista atual."));
+            new AlertDialog.Builder(this)
+                .setTitle(tr("Importar Lista de Mods"))
+                .setMessage(msg.toString())
+                .setPositiveButton(tr("Importar"), (d, w) ->
+                    executeModListImportAsync(uri, pkg, rep, ModListPackager.ConflictMode.KEEP_EXISTING))
+                .setNegativeButton(tr("Cancelar"), null)
+                .show();
+        }
+    }
+
+    private void executeModListImportAsync(
+            final Uri uri,
+            final ModListPackager.PackageInfo pkg,
+            final ModListPackager.ConflictReport rep,
+            final ModListPackager.ConflictMode mode) {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final LauncherProgressModal pd = new LauncherProgressModal(
+            tr("Importar Lista de Mods"),
+            tr("Extraindo e mesclando mods..."),
+            () -> cancelled.set(true));
+
+        new Thread(() -> {
+            try {
+                final ModManager mm = new ModManager(gameRoot);
+                final ModListPackager.ImportResult res;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IllegalStateException(tr("Não foi possível abrir o arquivo selecionado."));
+                    res = ModListPackager.importPackage(MainActivity.this, mm, in, pkg, rep, mode, cancelled, (done, total, detail) -> {
+                        final int pct = total > 0 ? (done * 100 / total) : 0;
+                        runOnUiThread(() -> pd.update(detail, pct));
+                    });
+                }
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    rescanModsAndPlugins();
+                    syncDlcMaskFromPlugins(cachedPlugins);
+                    renderModal();
+                    new AlertDialog.Builder(this)
+                        .setTitle(tr("Lista de Mods Importada"))
+                        .setMessage(tr("Importação e mesclagem concluídas!") + "\n\n"
+                            + "• " + tr("Novos mods instalados: ") + res.importedMods + "\n"
+                            + "• " + tr("Mods atualizados/substituídos: ") + res.replacedMods + "\n"
+                            + "• " + tr("Mods mantidos sem alterar: ") + res.skippedMods + "\n"
+                            + "• " + tr("Total de plugins organizados: ") + res.totalPluginsAfter)
+                        .setPositiveButton("OK", null)
+                        .show();
+                });
+            } catch (ModListPackager.CancelledException ce) {
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    Toast.makeText(this, tr("Importação cancelada. Seus mods atuais foram preservados."), Toast.LENGTH_SHORT).show();
+                });
+            } catch (final Exception e) {
+                runOnUiThread(() -> {
+                    pd.dismiss();
+                    new AlertDialog.Builder(this)
+                        .setTitle(tr("Falha ao Importar Lista de Mods"))
+                        .setMessage(e.getMessage() != null ? e.getMessage() : e.toString())
+                        .setPositiveButton("OK", null)
+                        .show();
+                });
+            }
+        }, "skyrecom-modlist-import").start();
     }
 
     private void syncDlcMaskFromPlugins(List<ModManager.PluginEntry> plugins) {
@@ -3088,7 +3573,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     rescanModsAndPlugins();
                     renderModal();
                     Toast.makeText(MainActivity.this,
-                        "Mod instalado: " + installed.name + " (" + installed.files.size() + " arquivos)",
+                        tr("Mod instalado: ") + installed.name + " (" + installed.files.size() + tr(" arquivos)"),
                         Toast.LENGTH_SHORT).show();
                 });
             } catch (final Exception e) {
@@ -3242,18 +3727,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         sb.append("✓ skse_1_9_32.dll (PE32 32-bit, SHA-256: ").append(res.dllSha256Short).append("...)\n");
                         if (res.pexVerified > 0) {
                             sb.append("✓ Data/Scripts/: ").append(res.pexVerified)
-                              .append(" script(s) .pex verificados")
+                              .append(tr(" script(s) .pex verificados"))
                               .append(res.sksePexVerified ? " (SKSE.pex OK)" : "").append("\n");
                         }
                         if (res.pscVerified > 0) {
-                            sb.append("✓ Data/Scripts/Source/: ").append(res.pscVerified).append(" arquivo(s) .psc\n");
+                            sb.append("✓ Data/Scripts/Source/: ").append(res.pscVerified).append(tr(" arquivo(s) .psc")).append("\n");
                         }
                         if (res.auxVerified > 0) {
-                            sb.append("✓ Arquivos auxiliares verificados: ").append(res.auxVerified).append("\n");
+                            sb.append(tr("✓ Arquivos auxiliares verificados: ")).append(res.auxVerified).append("\n");
                         }
-                        sb.append("\nTotal autenticado: ").append(res.totalVerified).append("/").append(res.totalPlanned).append(" arquivo(s).");
+                        sb.append("\n").append(tr("Total autenticado: ")).append(res.totalVerified).append("/").append(res.totalPlanned).append(tr(" arquivo(s)."));
                         for (String w : res.warnings) {
-                            sb.append("\n\n⚠ ").append(w);
+                            sb.append("\n\n⚠ ").append(tr(w));
                         }
                         new AlertDialog.Builder(MainActivity.this)
                             .setTitle(tr("SKSE 1.7.3 instalado e verificado!"))
@@ -3262,9 +3747,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             .show();
                     } else {
                         StringBuilder err = new StringBuilder();
-                        err.append(res.errorMessage);
+                        err.append(tr(res.errorMessage));
                         if (!res.failedFiles.isEmpty()) {
-                            err.append("\n\nArquivos com falha:");
+                            err.append("\n\n").append(tr("Arquivos com falha:"));
                             int lim = Math.min(res.failedFiles.size(), 6);
                             for (int k = 0; k < lim; k++) err.append("\n• ").append(res.failedFiles.get(k));
                             if (res.failedFiles.size() > lim) err.append("\n• ... (+").append(res.failedFiles.size() - lim).append(")");
@@ -3364,13 +3849,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
 
         Button btnDef = theme.makeFooterButton(this, "Padrão", false);
-        btnDef.setOnClickListener(v -> resetOptionsToDefaults());
+        btnDef.setOnClickListener(v -> confirmResetOptionsToDefaults());
 
         Button btnSave = theme.makeFooterButton(this, "Salvar", true);
         btnSave.setOnClickListener(v -> saveCurrentSettings(true));
 
         Button btnBack = theme.makeFooterButton(this, "Voltar", false);
         btnBack.setOnClickListener(v -> closeModal());
+
+        activeFooterResetBtn = btnDef;
+        activeFooterApplyBtn = btnSave;
+        activeFooterBackBtn = btnBack;
 
         addFooterButtons(btnDef, btnSave, btnBack);
     }
@@ -3722,7 +4211,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         dlp.leftMargin = dp(8);
         drvBtns.addView(bImpDrv);
         drvBtns.addView(bRemDrv, dlp);
-        addOptRow("Gerenciar Driver Gráfico", isSysDrv ? "Driver do sistema ativo" : ("Custom: " + gpuDrivers.get(selDrvIdx).libraryName), drvBtns);
+        addOptRow("Gerenciar Driver Gráfico", isSysDrv ? "Driver do sistema ativo" : (tr("Custom: ") + gpuDrivers.get(selDrvIdx).libraryName), drvBtns);
 
         /* 3. Limite de Memória Gráfica (VRAM) */
         int curVram = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getInt("malvyr_vram_limit_mb", 0);
@@ -3730,7 +4219,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         for (int i = 0; i < VRAM_LIMIT_VALUES.length; i++) if (VRAM_LIMIT_VALUES[i] == curVram) vrIdx = i;
         int autoMb = computeAutoVramLimitMb();
         addOptSpinnerRow("Limite de Memória Gráfica (VRAM)", "Automático escolhe de forma segura até 2.5 GB conforme RAM",
-            new String[]{ "Automático (" + autoMb + " MB)", "512 MB", "1024 MB", "1536 MB", "2048 MB", "2560 MB", "3072 MB", "4096 MB" },
+            new String[]{ tr("Automático") + " (" + autoMb + " MB)", "512 MB", "1024 MB", "1536 MB", "2048 MB", "2560 MB", "3072 MB", "4096 MB" },
             vrIdx, pos -> getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putInt("malvyr_vram_limit_mb", VRAM_LIMIT_VALUES[pos]).apply());
 
         /* 4. Limite de Textura (Mip Cap) */
@@ -4307,11 +4796,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             DeviceTelemetryMonitor.getColorIndex(this, DeviceTelemetryMonitor.KEY_COLOR_BAT, 0),
             pos -> sp.edit().putInt(DeviceTelemetryMonitor.KEY_COLOR_BAT, pos).apply());
 
-        /* Última opção da aba NA TELA: Aviso opcional de compilação de shaders (desativado por padrão) */
+        /* Aviso opcional de compilação de shaders (desativado por padrão) */
         addOptCheckRow("Aviso de Compilação de Shaders",
             "Exibe indicador giratório com porcentagem na tela enquanto shaders estiverem compilando",
             isShaderIndicatorEnabled(),
             c -> getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(KEY_SHADER_INDICATOR, c).apply());
+
+        /* Opcional: abrir/fechar o menu lateral in-game usando o botão Home / PS do controle físico */
+        addOptCheckRow("Abrir Menu Lateral com Botão Home",
+            "Permite abrir ou fechar o menu lateral durante o jogo usando o botão Home / PS do controle físico",
+            InGameSettingsDrawer.isHomeBtnDrawerEnabled(this),
+            c -> InGameSettingsDrawer.setHomeBtnDrawerEnabled(this, c));
 
         suppressEvents = false;
     }
@@ -5153,6 +5648,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    private void addFooterButtonsWithLeft(Button leftBtn, Button... rightBtns) {
+        if (leftBtn != null) {
+            modalFooterBar.addView(leftBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            View spacer = new View(this);
+            modalFooterBar.addView(spacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
+        }
+        addFooterButtons(rightBtns);
+    }
+
     private void addFooterButtons(Button... btns) {
         for (int i = 0; i < btns.length; i++) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -5221,6 +5726,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             .putString("malvyr_post_color_profile", prof.colorProfile)
             .putBoolean("malvyr_post_smaa", false)
             .apply();
+    }
+
+    private void confirmResetOptionsToDefaults() {
+        new AlertDialog.Builder(this)
+            .setTitle(tr("Redefinir para Padrão"))
+            .setMessage(tr("Deseja redefinir todas as opções para os valores padrão recomendados?"))
+            .setPositiveButton(tr("Redefinir"), (d, w) -> resetOptionsToDefaults())
+            .setNegativeButton(tr("Cancelar"), null)
+            .show();
     }
 
     private void resetOptionsToDefaults() {
@@ -6176,7 +6690,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v0.7b r2";
+        return "v0.7b r3";
     }
 
     private boolean isTouchMapEnabled() {
@@ -6462,8 +6976,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN && launcherGamepadNavActive) {
+            launcherGamepadNavActive = false;
+            clearLauncherFocusRing();
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         if (physMapperDialog != null && physMapperDialog.isShowing() && handlePhysicalMapperKeyEvent(ev)) {
+            return true;
+        }
+        if (handleLauncherGamepadKeyEvent(ev)) {
             return true;
         }
         return super.dispatchKeyEvent(ev);
@@ -6474,7 +7000,572 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (physMapperDialog != null && physMapperDialog.isShowing() && handlePhysicalMapperMotionEvent(ev)) {
             return true;
         }
+        if (handleLauncherGamepadMotionEvent(ev)) {
+            return true;
+        }
         return super.dispatchGenericMotionEvent(ev);
+    }
+
+    /* =========================================================================
+     * Lightweight Event-Driven Launcher Gamepad Navigation (Zero Polling)
+     * Completely isolated from gameplay XInput / PhysicalControllerManager.
+     * ========================================================================= */
+
+    private int detectConnectedLauncherPadTheme() {
+        try {
+            List<PhysicalGamepadMapper.ControllerInfo> pads =
+                PhysicalControllerManager.getInstance().listAllAcceptedControllers();
+            if (pads == null || pads.isEmpty()) return -1;
+            return PhysicalGamepadMapper.getConnectedPrimaryIconThemeHint(this);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private void refreshLauncherGamepadHints(boolean decorateButtons) {
+        refreshLauncherGamepadHints(decorateButtons, -2);
+    }
+
+    private void refreshLauncherGamepadHints(boolean decorateButtons, int explicitTheme) {
+        int themeHint = (explicitTheme >= -1) ? explicitTheme : detectConnectedLauncherPadTheme();
+        launcherGamepadThemeHint = themeHint;
+        boolean connected = (themeHint >= 0);
+
+        if (tvHomeGamepadHints != null) {
+            if (connected && currentModal == null) {
+                tvHomeGamepadHints.setText("A/✕ " + tr("Confirmar") + "   •   D-Pad " + tr("Navegar"));
+                tvHomeGamepadHints.setVisibility(View.VISIBLE);
+            } else {
+                tvHomeGamepadHints.setVisibility(View.GONE);
+            }
+        }
+
+        if (tvModalGamepadHints != null) {
+            if (!connected || currentModal == null) {
+                tvModalGamepadHints.setVisibility(View.GONE);
+            } else {
+                boolean hasSubTabs = (modalSubTabsBar != null && modalSubTabsBar.getVisibility() == View.VISIBLE);
+                StringBuilder sb = new StringBuilder();
+                sb.append("A/✕ ").append(tr("Confirmar"));
+                if ("options".equals(currentModal)) {
+                    sb.append("   •   X/□ ").append(tr("Salvar"));
+                    sb.append("   •   Y/△ ").append(tr("Padrão"));
+                    sb.append("   •   B/○ ").append(tr("Voltar"));
+                    sb.append("   •   LT/RT ").append(tr("Abas"));
+                    if (hasSubTabs) {
+                        sb.append("   •   LB/RB ").append(tr("Sub-abas"));
+                    }
+                } else if ("mods".equals(currentModal)) {
+                    if ("mods".equals(activeModsTab)) {
+                        if (modsMultiSelect) {
+                            sb.append("   •   X/□ ").append(tr("Ativar"));
+                            sb.append("   •   Y/△ ").append(tr("Desativar"));
+                            sb.append("   •   L3 ").append(tr("Sel. Todos"));
+                            sb.append("   •   R3 ").append(tr("Excluir"));
+                            sb.append("   •   B/○ ").append(tr("Cancelar"));
+                        } else {
+                            sb.append("   •   X/□ ").append(tr("Instalar"));
+                            sb.append("   •   Y/△ ").append(tr("Lista de Mods"));
+                            if (!cachedSkseAvailable && installValid) {
+                                sb.append("   •   L3 ").append(tr("Instalar SKSE"));
+                            } else {
+                                sb.append("   •   L3 ").append(tr("Atualizar"));
+                            }
+                            sb.append("   •   R3 ").append(tr("Multiseleção"));
+                            sb.append("   •   LT/RT ").append(tr("Abas"));
+                            sb.append("   •   B/○ ").append(tr("Voltar"));
+                        }
+                    } else {
+                        sb.append("   •   X/□ ").append(tr("Lista de Mods"));
+                        sb.append("   •   L3 ").append(tr("Atualizar"));
+                        sb.append("   •   LT/RT ").append(tr("Abas"));
+                        sb.append("   •   B/○ ").append(tr("Voltar"));
+                    }
+                } else if ("load".equals(currentModal)) {
+                    if (!loadMultiSelect) {
+                        sb.append("   •   X/□ ").append(tr("Carregar"));
+                    }
+                    sb.append("   •   Y/△ ").append(tr("Excluir"));
+                    sb.append("   •   L3 ").append(tr("Importar Save"));
+                    sb.append("   •   R3 ").append(tr("Multiseleção"));
+                    sb.append("   •   B/○ ").append(loadMultiSelect ? tr("Cancelar") : tr("Voltar"));
+                } else {
+                    sb.append("   •   B/○ ").append(tr("Voltar"));
+                }
+                tvModalGamepadHints.setText(sb.toString());
+                tvModalGamepadHints.setVisibility(View.VISIBLE);
+            }
+        }
+    }
+
+    private GradientDrawable getLauncherFocusRing() {
+        if (launcherFocusRing == null) {
+            launcherFocusRing = new GradientDrawable();
+            launcherFocusRing.setColor(0x00000000);
+            launcherFocusRing.setStroke(dp(2.2f), theme != null ? theme.frost : 0xFF67E8F9);
+            launcherFocusRing.setCornerRadius(dp(4f));
+        }
+        return launcherFocusRing;
+    }
+
+    private void clearLauncherFocusRing() {
+        if (lastFocusRingView != null) {
+            if (lastFocusRingView.getForeground() == launcherFocusRing) {
+                lastFocusRingView.setForeground(null);
+            }
+            lastFocusRingView = null;
+        }
+    }
+
+    private void updateLauncherFocusRing(View oldFocus, View newFocus) {
+        if (oldFocus != null && oldFocus.getForeground() == launcherFocusRing) {
+            oldFocus.setForeground(null);
+        }
+        if (lastFocusRingView != null && lastFocusRingView != newFocus && lastFocusRingView.getForeground() == launcherFocusRing) {
+            lastFocusRingView.setForeground(null);
+        }
+        lastFocusRingView = null;
+        if (!launcherGamepadNavActive || newFocus == null) return;
+        newFocus.setForeground(getLauncherFocusRing());
+        lastFocusRingView = newFocus;
+        if (currentModal != null && modalBodyScroll != null && isDescendantOf(newFocus, modalBodyContainer)) {
+            scrollFocusViewIntoModalScroll(newFocus);
+        }
+    }
+
+    private View findTopLevelRowInModalBody(View child) {
+        if (child == null || modalBodyContainer == null) return null;
+        View cur = child;
+        while (cur != null) {
+            android.view.ViewParent p = cur.getParent();
+            if (p == modalBodyContainer) return cur;
+            cur = (p instanceof View) ? (View) p : null;
+        }
+        return null;
+    }
+
+    private void scrollFocusViewIntoModalScroll(View target) {
+        if (target == null || modalBodyScroll == null || modalBodyContainer == null) return;
+        View row = findTopLevelRowInModalBody(target);
+        View anchor = (row != null) ? row : target;
+        Rect rect = new Rect(0, 0, anchor.getWidth(), anchor.getHeight());
+        try {
+            modalBodyContainer.offsetDescendantRectToMyCoords(anchor, rect);
+        } catch (Throwable ignored) {
+            rect.top = anchor.getTop();
+            rect.bottom = anchor.getBottom();
+        }
+        int scrollY = modalBodyScroll.getScrollY();
+        int viewH = modalBodyScroll.getHeight();
+        if (viewH <= 0) return;
+        int pad = dp(32);
+        int maxScroll = Math.max(0, modalBodyContainer.getHeight() - viewH);
+        if (rect.bottom + pad > scrollY + viewH) {
+            int nextY = Math.min(maxScroll, rect.bottom + pad - viewH);
+            modalBodyScroll.smoothScrollTo(0, nextY);
+        } else if (rect.top - pad < scrollY) {
+            int nextY = Math.max(0, rect.top - pad);
+            modalBodyScroll.smoothScrollTo(0, nextY);
+        }
+    }
+
+    private static boolean isDescendantOf(View child, View ancestor) {
+        if (child == null || ancestor == null) return false;
+        android.view.ViewParent p = child.getParent();
+        while (p instanceof View) {
+            if (p == ancestor) return true;
+            p = p.getParent();
+        }
+        return false;
+    }
+
+    private void collectFocusableViews(View root, List<View> out) {
+        if (root == null || root.getVisibility() != View.VISIBLE || !root.isEnabled()) return;
+        if (root instanceof Button || root instanceof CheckBox || root instanceof Spinner
+                || root instanceof SeekBar || root instanceof EditText) {
+            out.add(root);
+            return;
+        }
+        if (root.isClickable() && !(root instanceof ViewGroup && ((ViewGroup) root).getChildCount() > 0 && root == modalBackdrop)) {
+            if (root != modalBackdrop && root != rootFrame && root != mainMenuLayer) {
+                out.add(root);
+                return;
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                collectFocusableViews(vg.getChildAt(i), out);
+            }
+        }
+    }
+
+    private View getActiveLauncherFocusScope() {
+        if (currentModal != null && modalBackdrop != null && modalBackdrop.getVisibility() == View.VISIBLE) {
+            boolean isOnb = currentModal.startsWith("onboarding_");
+            return isOnb ? modalBox : modalBodyContainer;
+        }
+        return mainMenuLayer;
+    }
+
+    private void ensureLauncherInitialFocus() {
+        View scope = getActiveLauncherFocusScope();
+        if (scope == null) return;
+        View cur = getCurrentFocus();
+        if (cur != null && isDescendantOf(cur, scope) && cur.getVisibility() == View.VISIBLE && cur.isEnabled()) {
+            updateLauncherFocusRing(null, cur);
+            return;
+        }
+        if (currentModal == null && btnMainPlay != null) {
+            btnMainPlay.setFocusableInTouchMode(false);
+            btnMainPlay.requestFocus();
+            updateLauncherFocusRing(null, btnMainPlay);
+            return;
+        }
+        List<View> items = new ArrayList<>();
+        collectFocusableViews(modalBodyContainer != null ? modalBodyContainer : scope, items);
+        if (items.isEmpty()) collectFocusableViews(scope, items);
+        if (!items.isEmpty()) {
+            View first = items.get(0);
+            first.setFocusable(true);
+            first.requestFocus();
+            updateLauncherFocusRing(null, first);
+        }
+    }
+
+    private boolean adjustFocusedSeekBar(int deltaDir) {
+        View cur = getCurrentFocus();
+        if (!(cur instanceof SeekBar)) return false;
+        SeekBar sb = (SeekBar) cur;
+        int max = sb.getMax();
+        if (max <= 0) return false;
+        int step = (max <= 20) ? 1 : Math.max(1, max / 20);
+        sb.setKeyProgressIncrement(step);
+        int kc = deltaDir > 0 ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
+        sb.onKeyDown(kc, new KeyEvent(KeyEvent.ACTION_DOWN, kc));
+        return true;
+    }
+
+    private void moveLauncherFocus(int dir) {
+        launcherGamepadNavActive = true;
+        if ((dir == View.FOCUS_LEFT || dir == View.FOCUS_RIGHT) && adjustFocusedSeekBar(dir == View.FOCUS_RIGHT ? 1 : -1)) {
+            return;
+        }
+        View scope = getActiveLauncherFocusScope();
+        if (scope == null) return;
+        View cur = getCurrentFocus();
+        if (cur == null || !isDescendantOf(cur, scope) || cur.getVisibility() != View.VISIBLE) {
+            ensureLauncherInitialFocus();
+            return;
+        }
+
+        List<View> items = new ArrayList<>();
+        collectFocusableViews(scope, items);
+        if (items.isEmpty()) return;
+
+        int idx = items.indexOf(cur);
+        View target = null;
+
+        if (currentModal != null && scope == modalBodyContainer && idx >= 0) {
+            View curRow = findTopLevelRowInModalBody(cur);
+            if (dir == View.FOCUS_LEFT || dir == View.FOCUS_RIGHT) {
+                /* Move only between sibling controls inside the same row (never jump rows sideways) */
+                int step = (dir == View.FOCUS_LEFT) ? -1 : 1;
+                int probe = idx + step;
+                if (probe >= 0 && probe < items.size() && findTopLevelRowInModalBody(items.get(probe)) == curRow) {
+                    target = items.get(probe);
+                } else {
+                    return;
+                }
+            } else {
+                /* UP / DOWN: step cleanly to the previous or next distinct row and auto-scroll */
+                int step = (dir == View.FOCUS_UP) ? -1 : 1;
+                int probe = idx + step;
+                while (probe >= 0 && probe < items.size()
+                        && curRow != null && findTopLevelRowInModalBody(items.get(probe)) == curRow) {
+                    probe += step;
+                }
+                if (probe >= 0 && probe < items.size()) {
+                    /* When moving UP into a multi-button row, land on its first control cleanly */
+                    if (step < 0) {
+                        View destRow = findTopLevelRowInModalBody(items.get(probe));
+                        while (probe > 0 && destRow != null && findTopLevelRowInModalBody(items.get(probe - 1)) == destRow) {
+                            probe--;
+                        }
+                    }
+                    target = items.get(probe);
+                } else {
+                    /* Clamp at top/bottom of list instead of wrapping unexpectedly */
+                    return;
+                }
+            }
+        } else {
+            /* Home screen or onboarding: clean linear navigation */
+            int step = (dir == View.FOCUS_UP || dir == View.FOCUS_LEFT) ? -1 : 1;
+            int targetIdx = (idx < 0) ? 0 : ((idx + step + items.size()) % items.size());
+            target = items.get(targetIdx);
+        }
+
+        if (target != null) {
+            target.setFocusable(true);
+            target.requestFocus();
+            updateLauncherFocusRing(cur, target);
+        }
+    }
+
+    private void cycleLauncherModalTab(int delta) {
+        if ("options".equals(currentModal)) {
+            final String[] tabs = { "graficos", "controles", "na_tela", "geral", "ini" };
+            int idx = 0;
+            for (int i = 0; i < tabs.length; i++) if (tabs[i].equals(activeOptTab)) { idx = i; break; }
+            activeOptTab = tabs[(idx + delta + tabs.length) % tabs.length];
+            if ("ini".equals(activeOptTab)) loadIniEditorContent(activeIniSubTab, false);
+            renderModal();
+            modalBox.post(this::ensureLauncherInitialFocus);
+        } else if ("mods".equals(currentModal)) {
+            activeModsTab = "mods".equals(activeModsTab) ? "plugins" : "mods";
+            renderModal();
+            modalBox.post(this::ensureLauncherInitialFocus);
+        }
+    }
+
+    private void cycleLauncherModalSubTab(int delta) {
+        if (!"options".equals(currentModal)) return;
+        if ("graficos".equals(activeOptTab)) {
+            final String[] subs = { "graficos", "imagem", "desempenho" };
+            int idx = 0;
+            for (int i = 0; i < subs.length; i++) if (subs[i].equals(activeGfxSubTab)) { idx = i; break; }
+            activeGfxSubTab = subs[(idx + delta + subs.length) % subs.length];
+            renderModal();
+            modalBox.post(this::ensureLauncherInitialFocus);
+        } else if ("ini".equals(activeOptTab)) {
+            activeIniSubTab = "skyrim".equals(activeIniSubTab) ? "prefs" : "skyrim";
+            loadIniEditorContent(activeIniSubTab, true);
+            renderModal();
+            modalBox.post(this::ensureLauncherInitialFocus);
+        }
+    }
+
+    private boolean isLauncherGamepadEventDevice(InputDevice dev, KeyEvent ev) {
+        if (dev != null && dev.isVirtual()) return false;
+        if (dev != null && PhysicalControllerManager.getInstance().isAcceptedGamepad(dev)) return true;
+        if (ev != null) {
+            int kc = ev.getKeyCode();
+            if (KeyEvent.isGamepadButton(kc) || PhysicalGamepadMapper.isLinuxGamepadScanCode(ev.getScanCode())) {
+                return true;
+            }
+            int src = ev.getSource();
+            if ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean handleLauncherGamepadKeyEvent(KeyEvent ev) {
+        if (ev == null) return false;
+        InputDevice dev = ev.getDevice();
+        if (dev == null && ev.getDeviceId() > 0) dev = InputDevice.getDevice(ev.getDeviceId());
+        if (!isLauncherGamepadEventDevice(dev, ev)) return false;
+
+        /* Update detected controller theme from the exact controller sending input */
+        if (dev != null) {
+            int devTheme = PhysicalGamepadMapper.isPlayStationDevice(dev.getVendorId(), dev.getName())
+                ? PhysicalGamepadMapper.THEME_PLAYSTATION
+                : (PhysicalGamepadMapper.isNintendoDevice(dev.getVendorId(), dev.getName())
+                    ? PhysicalGamepadMapper.THEME_NINTENDO : PhysicalGamepadMapper.THEME_XBOX);
+            if (devTheme != launcherGamepadThemeHint) {
+                refreshLauncherGamepadHints(true, devTheme);
+            }
+        }
+
+        boolean isPs = (launcherGamepadThemeHint == PhysicalGamepadMapper.THEME_PLAYSTATION);
+        int slot = PhysicalGamepadMapper.resolveLogicalSlot(ev, isPs);
+        if (slot < 0) return false;
+
+        int action = ev.getAction();
+        if (action == KeyEvent.ACTION_UP) {
+            if (slot == 14) launcherLtHeld = false;
+            else if (slot == 15) launcherRtHeld = false;
+            /* Consume matching UP for all launcher-handled gamepad buttons */
+            return (slot <= 3 || slot == 6 || slot == 7 || slot == 8 || slot == 9 || (slot >= 10 && slot <= 15));
+        }
+        if (action != KeyEvent.ACTION_DOWN) return false;
+
+        launcherGamepadNavActive = true;
+
+        /* D-Pad navigation allows held repeat */
+        if (slot == 10) { moveLauncherFocus(View.FOCUS_UP);    return true; }
+        if (slot == 11) { moveLauncherFocus(View.FOCUS_DOWN);  return true; }
+        if (slot == 12) { moveLauncherFocus(View.FOCUS_LEFT);  return true; }
+        if (slot == 13) { moveLauncherFocus(View.FOCUS_RIGHT); return true; }
+
+        /* Face & shoulder buttons fire once per press (ignore auto-repeat) */
+        if (ev.getRepeatCount() > 0) return true;
+
+        if (slot == 0) {
+            /* Confirm (A / ✕) */
+            View scope = getActiveLauncherFocusScope();
+            View cur = getCurrentFocus();
+            if (cur == null || !isDescendantOf(cur, scope) || cur.getVisibility() != View.VISIBLE) {
+                ensureLauncherInitialFocus();
+                return true;
+            }
+            if (cur.isEnabled()) {
+                cur.performClick();
+            }
+            return true;
+        }
+        if (slot == 1) {
+            /* Back (B / ○): exit active multiselect first, otherwise close modal / step back */
+            if ("mods".equals(currentModal) && modsMultiSelect) {
+                modsMultiSelect = false;
+                multiModIds.clear();
+                renderModal();
+                modalBox.post(this::ensureLauncherInitialFocus);
+                return true;
+            }
+            if ("load".equals(currentModal) && loadMultiSelect) {
+                loadMultiSelect = false;
+                multiSaveFiles.clear();
+                renderModal();
+                modalBox.post(this::ensureLauncherInitialFocus);
+                return true;
+            }
+            if (currentModal != null) {
+                onBackPressed();
+            }
+            return true;
+        }
+        if (slot == 2) {
+            /* Apply / Save (X / □) */
+            if (currentModal != null && activeFooterApplyBtn != null
+                    && activeFooterApplyBtn.getVisibility() == View.VISIBLE && activeFooterApplyBtn.isEnabled()) {
+                activeFooterApplyBtn.performClick();
+                return true;
+            }
+            return true;
+        }
+        if (slot == 3) {
+            /* Reset / Secondary Action (Y / △) */
+            if (currentModal != null && activeFooterResetBtn != null
+                    && activeFooterResetBtn.getVisibility() == View.VISIBLE && activeFooterResetBtn.isEnabled()) {
+                activeFooterResetBtn.performClick();
+                return true;
+            }
+            return true;
+        }
+        if (slot == 6) {
+            /* L3: Importar Save (Load) / Instalar SKSE or Atualizar (Mods) / Sel. Todos (Multi) */
+            if (currentModal != null && activeShortcutL3Btn != null
+                    && activeShortcutL3Btn.getVisibility() == View.VISIBLE && activeShortcutL3Btn.isEnabled()) {
+                activeShortcutL3Btn.performClick();
+                return true;
+            }
+            return true;
+        }
+        if (slot == 7) {
+            /* R3: Multiseleção (Load & Mods) / Excluir (Mods Multi) */
+            if (currentModal != null && activeShortcutR3Btn != null
+                    && activeShortcutR3Btn.getVisibility() == View.VISIBLE && activeShortcutR3Btn.isEnabled()) {
+                activeShortcutR3Btn.performClick();
+                return true;
+            }
+            return true;
+        }
+        /* LB/L1 & RB/R1 switch Sub-Tabs; LT/L2 & RT/R2 switch Main Tabs */
+        if (slot == 8) { cycleLauncherModalSubTab(-1); return true; }
+        if (slot == 9) { cycleLauncherModalSubTab(1);  return true; }
+        if (slot == 14) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (!launcherLtHeld && (now - lastTabSwitchUptimeMs) >= 180L) {
+                launcherLtHeld = true;
+                lastTabSwitchUptimeMs = now;
+                cycleLauncherModalTab(-1);
+            }
+            return true;
+        }
+        if (slot == 15) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (!launcherRtHeld && (now - lastTabSwitchUptimeMs) >= 180L) {
+                launcherRtHeld = true;
+                lastTabSwitchUptimeMs = now;
+                cycleLauncherModalTab(1);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private boolean handleLauncherGamepadMotionEvent(MotionEvent ev) {
+        if (ev == null || ev.getAction() != MotionEvent.ACTION_MOVE) return false;
+        int src = ev.getSource();
+        if ((src & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK
+                && (src & InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD) {
+            return false;
+        }
+        InputDevice dev = ev.getDevice();
+        if (dev == null && ev.getDeviceId() > 0) dev = InputDevice.getDevice(ev.getDeviceId());
+        if (dev == null || dev.isVirtual()) return false;
+        if (!PhysicalControllerManager.getInstance().isAcceptedGamepad(dev)) return false;
+
+        /* Analog LT / RT (L2 / R2) edge-triggered Main Tab switching (deduplicated with digital L2/R2) */
+        if (currentModal != null) {
+            float lt = Math.max(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE));
+            float rt = Math.max(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS));
+            long nowT = android.os.SystemClock.uptimeMillis();
+            if (lt > 0.65f) {
+                if (!launcherLtHeld && (nowT - lastTabSwitchUptimeMs) >= 180L) {
+                    launcherLtHeld = true;
+                    lastTabSwitchUptimeMs = nowT;
+                    launcherGamepadNavActive = true;
+                    cycleLauncherModalTab(-1);
+                    return true;
+                }
+            } else if (lt < 0.25f) {
+                launcherLtHeld = false;
+            }
+            if (rt > 0.65f) {
+                if (!launcherRtHeld && (nowT - lastTabSwitchUptimeMs) >= 180L) {
+                    launcherRtHeld = true;
+                    lastTabSwitchUptimeMs = nowT;
+                    launcherGamepadNavActive = true;
+                    cycleLauncherModalTab(1);
+                    return true;
+                }
+            } else if (rt < 0.25f) {
+                launcherRtHeld = false;
+            }
+        }
+
+        float x = ev.getAxisValue(MotionEvent.AXIS_HAT_X);
+        float y = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        if (Math.abs(x) < 0.5f && Math.abs(y) < 0.5f) {
+            x = ev.getAxisValue(MotionEvent.AXIS_X);
+            y = ev.getAxisValue(MotionEvent.AXIS_Y);
+        }
+
+        int dir = 0;
+        if (Math.abs(y) >= 0.55f && Math.abs(y) >= Math.abs(x)) {
+            dir = (y < 0f) ? View.FOCUS_UP : View.FOCUS_DOWN;
+        } else if (Math.abs(x) >= 0.55f) {
+            dir = (x < 0f) ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
+        }
+
+        if (dir == 0) {
+            lastStickNavDir = 0;
+            return false;
+        }
+
+        long now = android.os.SystemClock.uptimeMillis();
+        long delay = (dir == lastStickNavDir) ? 185L : 0L;
+        if (now - lastStickNavUptimeMs >= delay) {
+            lastStickNavDir = dir;
+            lastStickNavUptimeMs = now;
+            moveLauncherFocus(dir);
+        }
+        return true;
     }
 
     private void pickLauncherBackground() {
@@ -6535,6 +7626,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             handleSelectedModArchiveUri(uri);
         } else if (requestCode == REQ_PICK_SKSE_ARCHIVE) {
             handleSelectedSkseArchiveUri(uri);
+        } else if (requestCode == REQ_EXPORT_MODLIST) {
+            handleExportModListUri(uri);
+        } else if (requestCode == REQ_IMPORT_MODLIST) {
+            handleImportModListUri(uri);
         } else if (requestCode == REQ_IMPORT_INI) {
             handleImportIniUri(uri);
         } else if (requestCode == REQ_EXPORT_INI) {

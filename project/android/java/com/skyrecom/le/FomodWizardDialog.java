@@ -224,7 +224,7 @@ public final class FomodWizardDialog {
         header.setPadding(dp16, dp12, dp16, dp12);
 
         titleTv = new TextView(activity);
-        titleTv.setText("INSTALADOR FOMOD — " + inspection.info.name);
+        titleTv.setText(LauncherI18n.t(activity, "INSTALADOR FOMOD — ") + inspection.info.name);
         titleTv.setTextColor(theme.text);
         titleTv.setTextSize(15f);
         titleTv.setTypeface(Typeface.SERIF, Typeface.BOLD);
@@ -350,7 +350,7 @@ public final class FomodWizardDialog {
         final FomodParser.InstallStep step = cfg.installSteps.get(stepIdx);
         final Map<String, String> flags = computeFlagsUpToStep(stepIdx);
 
-        stepMetaTv.setText("Etapa " + (currentVisibleIdx + 1) + "/" + vis.size() + " — " + step.name);
+        stepMetaTv.setText(LauncherI18n.t(activity, "Etapa ") + (currentVisibleIdx + 1) + "/" + vis.size() + " — " + step.name);
         theme.styleActionButton(activity, prevBtn, false, currentVisibleIdx == 0, false);
         nextBtn.setText(LauncherI18n.t(activity, (currentVisibleIdx + 1 < vis.size()) ? "Próximo ▶" : "Instalar ✓"));
 

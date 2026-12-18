@@ -1222,6 +1222,334 @@ public final class LauncherI18n {
             "Processes touch and physical controllers without VSync buffering for faster response",
             "Procesa toques y mandos físicos sin búfer de VSync para una respuesta más rápida",
             "Обрабатывает касания и геймпады без буфера VSync для более быстрого отклика");
+
+        /* ==================== v0.7b r3: MOD LIST EXPORT/IMPORT & COMPLETE 4-LANG AUDIT ==================== */
+        add("Cancelando...", "Cancelling...", "Cancelando...", "Отмена...");
+        add("Concluído", "Done", "Completado", "Готово");
+        add("Automático", "Automatic", "Automático", "Автоматически");
+        add("Nv. ", "Lv. ", "Nv. ", "Ур. ");
+        add("Mods: ", "Mods: ", "Mods: ", "Моды: ");
+        add("  |  Plugins: ", "  |  Plugins: ", "  |  Plugins: ", "  |  Плагины: ");
+        add("  [MASTER]", "  [MASTER]", "  [MASTER]", "  [МАСТЕР]");
+        add("Mod: ", "Mod: ", "Mod: ", "Мод: ");
+        add("Mod instalado: ", "Mod installed: ", "Mod instalado: ", "Мод установлен: ");
+        add(" arquivos)", " files)", " archivos)", " файлов)");
+        add("INSTALADOR FOMOD — ", "FOMOD INSTALLER — ", "INSTALADOR FOMOD — ", "УСТАНОВЩИК FOMOD — ");
+        add("Etapa ", "Step ", "Paso ", "Шаг ");
+        add("Botão", "Button", "Botón", "Кнопка");
+        add("Gameplay", "Gameplay", "Juego", "Геймплей");
+        add("Craft", "Crafting", "Fabricación", "Крафт");
+        add("Lockpick", "Lockpicking", "Ganzúa", "Взлом");
+
+        /* Mod List Export / Import UI & Packager */
+        add("Lista de Mods", "Mod List", "Lista de Mods", "Список модов");
+        add("LISTA DE MODS", "MOD LIST", "LISTA DE MODS", "СПИСОК МОДОВ");
+        add("Configure primeiro uma pasta válida do Skyrim LE.",
+            "Please configure a valid Skyrim LE folder first.",
+            "Configura primero una carpeta válida de Skyrim LE.",
+            "Сначала укажите корректную папку Skyrim LE.");
+        add("Exportar Lista de Mods", "Export Mod List", "Exportar Lista de Mods", "Экспорт списка модов");
+        add("Exportar", "Export", "Exportar", "Экспорт");
+        add("Nenhum mod ativo para exportar.",
+            "No active mods to export.",
+            "No hay mods activos para exportar.",
+            "Нет активных модов для экспорта.");
+        add("Compacta apenas os mods atualmente ativos e a ordem atual dos plugins em um único arquivo .zip (sem arquivos originais do jogo) para backup ou compartilhamento.",
+            "Packs only currently active mods and the current plugin load order into a single .zip file (without original game files) for backup or sharing.",
+            "Empaqueta solo los mods actualmente activos y el orden actual de plugins en un único archivo .zip (sin archivos originales del juego) para respaldo o compartir.",
+            "Упаковывает только активные моды и текущий порядок плагинов в один файл .zip (без оригинальных файлов игры) для резервной копии или обмена.");
+        add("Importar Lista de Mods", "Import Mod List", "Importar Lista de Mods", "Импорт списка модов");
+        add("Importar", "Import", "Importar", "Импорт");
+        add("Carrega um arquivo .zip de Lista de Mods e mescla com seus mods atuais sem quebrar a ordem dos plugins, perguntando antes de substituir arquivos em conflito.",
+            "Loads a Mod List .zip file and merges it with your current mods without breaking plugin order, asking before replacing conflicting files.",
+            "Carga un archivo .zip de Lista de Mods y lo combina con tus mods actuales sin romper el orden de plugins, preguntando antes de reemplazar archivos en conflicto.",
+            "Загружает .zip-архив списка модов и объединяет его с текущими модами без нарушения порядка плагинов, запрашивая подтверждение при конфликтах файлов.");
+        add("Preparando arquivos dos mods ativos...",
+            "Preparing active mod files...",
+            "Preparando archivos de los mods activos...",
+            "Подготовка файлов активных модов...");
+        add("Não foi possível gravar o arquivo selecionado.",
+            "Could not write to the selected file.",
+            "No se pudo escribir en el archivo seleccionado.",
+            "Не удалось записать выбранный файл.");
+        add("Lista de Mods Exportada", "Mod List Exported", "Lista de Mods Exportada", "Список модов экспортирован");
+        add("Exportação concluída com sucesso!",
+            "Export completed successfully!",
+            "¡Exportación completada con éxito!",
+            "Экспорт успешно завершён!");
+        add("Mods ativos exportados: ", "Active mods exported: ", "Mods activos exportados: ", "Экспортировано активных модов: ");
+        add("Arquivos empacotados: ", "Files packed: ", "Archivos empaquetados: ", "Упаковано файлов: ");
+        add("Plugins na ordem salva: ", "Plugins in saved order: ", "Plugins en el orden guardado: ", "Плагинов в сохранённом порядке: ");
+        add("Tamanho dos dados: ", "Data size: ", "Tamaño de los datos: ", "Размер данных: ");
+        add("Exportação cancelada.", "Export cancelled.", "Exportación cancelada.", "Экспорт отменён.");
+        add("Falha ao Exportar Lista de Mods", "Failed to Export Mod List", "Error al Exportar Lista de Mods", "Ошибка экспорта списка модов");
+        add("Analisando pacote e verificando conflitos...",
+            "Analyzing package and checking conflicts...",
+            "Analizando paquete y verificando conflictos...",
+            "Анализ пакета и проверка конфликтов...");
+        add("Não foi possível abrir o arquivo selecionado.",
+            "Could not open the selected file.",
+            "No se pudo abrir el archivo seleccionado.",
+            "Не удалось открыть выбранный файл.");
+        add("Falha ao Ler Lista de Mods", "Failed to Read Mod List", "Error al Leer Lista de Mods", "Ошибка чтения списка модов");
+        add("Mods no pacote: ", "Mods in package: ", "Mods en el paquete: ", "Модов в пакете: ");
+        add("Tamanho estimado: ", "Estimated size: ", "Tamaño estimado: ", "Ожидаемый размер: ");
+        add("Conflitos detectados com seus mods atuais:",
+            "Conflicts detected with your current mods:",
+            "Conflictos detectados con tus mods actuales:",
+            "Обнаружены конфликты с текущими модами:");
+        add("Mods já instalados: ", "Already installed mods: ", "Mods ya instalados: ", "Уже установленные моды: ");
+        add("Arquivos em comum com outros mods: ",
+            "Files shared with other mods: ",
+            "Archivos en común con otros mods: ",
+            "Общие файлы с другими модами: ");
+        add("Deseja substituir os arquivos existentes pelos da lista importada ou manter os seus arquivos atuais?",
+            "Do you want to replace existing files with those from the imported list, or keep your current files?",
+            "¿Deseas reemplazar los archivos existentes por los de la lista importada o mantener tus archivos actuales?",
+            "Заменить существующие файлы файлами из импортируемого списка или сохранить ваши текущие файлы?");
+        add("Substituir existentes", "Replace existing", "Reemplazar existentes", "Заменить существующие");
+        add("Manter meus arquivos", "Keep my files", "Mantener mis archivos", "Оставить мои файлы");
+        add("Nenhum conflito detectado. Os mods e a ordem de plugins serão mesclados com sua lista atual.",
+            "No conflicts detected. Mods and plugin load order will be merged with your current list.",
+            "No se detectaron conflictos. Los mods y el orden de plugins se combinarán con tu lista actual.",
+            "Конфликтов не обнаружено. Моды и порядок плагинов будут объединены с вашим текущим списком.");
+        add("Extraindo e mesclando mods...",
+            "Extracting and merging mods...",
+            "Extrayendo y combinando mods...",
+            "Распаковка и объединение модов...");
+        add("Lista de Mods Importada", "Mod List Imported", "Lista de Mods Importada", "Список модов импортирован");
+        add("Importação e mesclagem concluídas!",
+            "Import and merge completed!",
+            "¡Importación y combinación completadas!",
+            "Импорт и объединение завершены!");
+        add("Novos mods instalados: ", "New mods installed: ", "Nuevos mods instalados: ", "Установлено новых модов: ");
+        add("Mods atualizados/substituídos: ", "Mods updated/replaced: ", "Mods actualizados/reemplazados: ", "Обновлено/заменено модов: ");
+        add("Mods mantidos sem alterar: ", "Mods kept unchanged: ", "Mods mantenidos sin cambios: ", "Модов оставлено без изменений: ");
+        add("Total de plugins organizados: ", "Total organized plugins: ", "Total de plugins organizados: ", "Всего упорядочено плагинов: ");
+        add("Importação cancelada. Seus mods atuais foram preservados.",
+            "Import cancelled. Your current mods were preserved.",
+            "Importación cancelada. Se conservaron tus mods actuales.",
+            "Импорт отменён. Ваши текущие моды сохранены.");
+        add("Falha ao Importar Lista de Mods", "Failed to Import Mod List", "Error al Importar Lista de Mods", "Ошибка импорта списка модов");
+        add("Destino inválido.", "Invalid destination.", "Destino inválido.", "Недопустимое назначение.");
+        add("Arquivo inválido.", "Invalid file.", "Archivo inválido.", "Недопустимый файл.");
+        add("Arquivo selecionado não é uma Lista de Mods válida do SKYRECOM LE.",
+            "Selected file is not a valid SKYRECOM LE Mod List.",
+            "El archivo seleccionado no es una Lista de Mods válida de SKYRECOM LE.",
+            "Выбранный файл не является корректным списком модов SKYRECOM LE.");
+        add("Formato de Lista de Mods inválido ou incompatível.",
+            "Invalid or incompatible Mod List format.",
+            "Formato de Lista de Mods inválido o incompatible.",
+            "Некорректный или несовместимый формат списка модов.");
+        add("Esta Lista de Mods não contém nenhum mod.",
+            "This Mod List contains no mods.",
+            "Esta Lista de Mods no contiene ningún mod.",
+            "Этот список модов не содержит ни одного мода.");
+        add("Parâmetros inválidos.", "Invalid parameters.", "Parámetros inválidos.", "Недопустимые параметры.");
+        add("Espaço livre insuficiente no armazenamento interno (",
+            "Insufficient free space in internal storage (",
+            "Espacio libre insuficiente en el almacenamiento interno (",
+            "Недостаточно свободного места во внутренней памяти (");
+        add(" livres, necessário ~", " free, required ~", " libres, necesario ~", " свободно, требуется ~");
+        add("Manifesto muito grande.", "Manifest is too large.", "Manifiesto demasiado grande.", "Манифест слишком большой.");
+
+        /* On-Screen / Telemetry Metrics Tab (previously missing keys) */
+        add("Taxa de quadros em tempo real",
+            "Real-time frames per second",
+            "Fotogramas por segundo en tiempo real",
+            "Частота кадров в реальном времени");
+        add("GPU (%)", "GPU (%)", "GPU (%)", "GPU (%)");
+        add("Uso real da GPU e tempo em ms via MALVYR 9",
+            "Real GPU utilization and frame time in ms via MALVYR 9",
+            "Uso real de GPU y tiempo en ms vía MALVYR 9",
+            "Реальная загрузка GPU и время кадра в мс через MALVYR 9");
+        add("Uso total de processador",
+            "Total CPU usage",
+            "Uso total de procesador",
+            "Общая загрузка процессора");
+        add("Uso de memória do jogo e do sistema",
+            "Game and system memory usage",
+            "Uso de memoria del juego y del sistema",
+            "Использование памяти игрой и системой");
+        add("Bateria", "Battery", "Batería", "Батарея");
+        add("Temperatura da bateria (°C)",
+            "Battery temperature (°C)",
+            "Temperatura de la batería (°C)",
+            "Температура батареи (°C)");
+        add("Compacto (FPS | FT | GPU%)",
+            "Compact (FPS | FT | GPU%)",
+            "Compacto (FPS | FT | GPU%)",
+            "Компактный (FPS | FT | GPU%)");
+        add("Completo (+ Pipes | UBO | MTE)",
+            "Full (+ Pipes | UBO | MTE)",
+            "Completo (+ Pipes | UBO | MTE)",
+            "Полный (+ Pipes | UBO | MTE)");
+
+        /* Button Icon Selector & GPU Driver */
+        add("Automático (PS → PlayStation | Switch → Nintendo | Demais → Original)",
+            "Automatic (PS → PlayStation | Switch → Nintendo | Others → Original)",
+            "Automático (PS → PlayStation | Switch → Nintendo | Otros → Original)",
+            "Автоматически (PS → PlayStation | Switch → Nintendo | Остальные → Оригинал)");
+        add("Xbox (Original do Jogo)",
+            "Xbox (Original Game)",
+            "Xbox (Original del Juego)",
+            "Xbox (Оригинальные)");
+        add("Nintendo (B / A / Y / X)",
+            "Nintendo (B / A / Y / X)",
+            "Nintendo (B / A / Y / X)",
+            "Nintendo (B / A / Y / X)");
+        add("Xbox (Estilizado SKYRECOM — A / B / X / Y)",
+            "Xbox (SKYRECOM Stylized — A / B / X / Y)",
+            "Xbox (Estilizado SKYRECOM — A / B / X / Y)",
+            "Xbox (Стилизованный SKYRECOM — A / B / X / Y)");
+        add("Driver Vulkan nativo do dispositivo",
+            "Native device Vulkan driver",
+            "Controlador Vulkan nativo del dispositivo",
+            "Системный Vulkan-драйвер устройства");
+
+        /* SKSE 1.7.3 Installer result & diagnostic messages */
+        add(" script(s) .pex verificados", " .pex script(s) verified", " script(s) .pex verificados", " скрипт(ов) .pex проверено");
+        add(" arquivo(s) .psc", " .psc file(s)", " archivo(s) .psc", " файл(ов) .psc");
+        add("✓ Arquivos auxiliares verificados: ", "✓ Auxiliary files verified: ", "✓ Archivos auxiliares verificados: ", "✓ Проверено вспомогательных файлов: ");
+        add("Total autenticado: ", "Total verified: ", "Total verificado: ", "Всего проверено: ");
+        add(" arquivo(s).", " file(s).", " archivo(s).", " файл(ов).");
+        add("Arquivos com falha:", "Failed files:", "Archivos con error:", "Файлы с ошибками:");
+        add("Esta DLL é 64-bit (Skyrim Special/Anniversary Edition). Use o SKSE 1.7.3 oficial (32-bit) para Skyrim Legendary Edition.",
+            "This DLL is 64-bit (Skyrim Special/Anniversary Edition). Use the official 32-bit SKSE 1.7.3 for Skyrim Legendary Edition.",
+            "Esta DLL es de 64 bits (Skyrim Special/Anniversary Edition). Usa SKSE 1.7.3 oficial (32 bits) para Skyrim Legendary Edition.",
+            "Эта DLL 64-битная (Skyrim Special/Anniversary Edition). Используйте официальный 32-битный SKSE 1.7.3 для Skyrim Legendary Edition.");
+        add("Arquivo inválido ou corrompido: não é uma DLL PE32 (32-bit) válida.",
+            "Invalid or corrupted file: not a valid 32-bit PE32 DLL.",
+            "Archivo inválido o corrupto: no es una DLL PE32 (32 bits) válida.",
+            "Некорректный или повреждённый файл: не является 32-битной PE32 DLL.");
+        add("Data/Scripts/SKSE.pex ainda não está instalado. Para SkyUI/RaceMenu/MCM, instale o pacote completo oficial skse_1_07_03.7z.",
+            "Data/Scripts/SKSE.pex is not installed yet. For SkyUI/RaceMenu/MCM, install the full official skse_1_07_03.7z archive.",
+            "Data/Scripts/SKSE.pex aún no está instalado. Para SkyUI/RaceMenu/MCM, instala el paquete oficial completo skse_1_07_03.7z.",
+            "Data/Scripts/SKSE.pex ещё не установлен. Для SkyUI/RaceMenu/MCM установите полный официальный архив skse_1_07_03.7z.");
+        add("Falha na verificação de integridade (SHA-256) após gravar skse_1_9_32.dll.",
+            "Integrity check (SHA-256) failed after writing skse_1_9_32.dll.",
+            "Error en la verificación de integridad (SHA-256) tras escribir skse_1_9_32.dll.",
+            "Ошибка проверки целостности (SHA-256) после записи skse_1_9_32.dll.");
+        add("Arquivo compactado não encontrado.", "Archive file not found.", "Archivo comprimido no encontrado.", "Архив не найден.");
+        add("Pasta do Skyrim LE inválida.", "Invalid Skyrim LE folder.", "Carpeta de Skyrim LE inválida.", "Некорректная папка Skyrim LE.");
+        add("Não foi possível ler o arquivo compactado (formato inválido ou corrompido).",
+            "Could not read the archive (invalid or corrupted format).",
+            "No se pudo leer el archivo comprimido (formato inválido o corrupto).",
+            "Не удалось прочитать архив (неверный формат или файл повреждён).");
+        add("Arquivo 'skse_1_9_32.dll' não foi encontrado em nenhuma pasta deste pacote. Selecione o pacote oficial do SKSE 1.7.3 (.7z/.zip).",
+            "File 'skse_1_9_32.dll' was not found anywhere in this archive. Select the official SKSE 1.7.3 package (.7z/.zip).",
+            "No se encontró 'skse_1_9_32.dll' en ninguna carpeta de este paquete. Selecciona el paquete oficial de SKSE 1.7.3 (.7z/.zip).",
+            "Файл 'skse_1_9_32.dll' не найден в этом архиве. Выберите официальный пакет SKSE 1.7.3 (.7z/.zip).");
+        add("skse_1_9_32.dll neste pacote é 64-bit (incompatível). Use o SKSE 1.7.3 oficial 32-bit.",
+            "skse_1_9_32.dll in this package is 64-bit (incompatible). Use the official 32-bit SKSE 1.7.3.",
+            "skse_1_9_32.dll en este paquete es de 64 bits (incompatible). Usa SKSE 1.7.3 oficial de 32 bits.",
+            "skse_1_9_32.dll в этом пакете 64-битная (несовместима). Используйте официальный 32-битный SKSE 1.7.3.");
+        add("skse_1_9_32.dll falhou na validação PE32 (arquivo corrompido ou inválido).",
+            "skse_1_9_32.dll failed PE32 validation (corrupted or invalid file).",
+            "skse_1_9_32.dll falló la validación PE32 (archivo corrupto o inválido).",
+            "skse_1_9_32.dll не прошла проверку PE32 (файл повреждён или некорректен).");
+        add("Data/Scripts/SKSE.pex não encontrado no pacote. Alguns mods (SkyUI/RaceMenu/MCM) exigem os scripts .pex oficiais do SKSE 1.7.3.",
+            "Data/Scripts/SKSE.pex not found in archive. Some mods (SkyUI/RaceMenu/MCM) require official SKSE 1.7.3 .pex scripts.",
+            "Data/Scripts/SKSE.pex no encontrado en el paquete. Algunos mods (SkyUI/RaceMenu/MCM) requieren los scripts .pex oficiales de SKSE 1.7.3.",
+            "Data/Scripts/SKSE.pex не найден в архиве. Некоторым модам (SkyUI/RaceMenu/MCM) требуются официальные .pex скрипты SKSE 1.7.3.");
+
+        /* Launcher Gamepad Navigation & Reset-Defaults Confirmation */
+        add("Redefinir para Padrão", "Reset to Defaults", "Restablecer a Predeterminado", "Сбросить по умолчанию");
+        add("Deseja redefinir todas as opções para os valores padrão recomendados?",
+            "Do you want to reset all options to the recommended default values?",
+            "¿Deseas restablecer todas las opciones a los valores predeterminados recomendados?",
+            "Сбросить все настройки на рекомендуемые значения по умолчанию?");
+        add("Redefinir", "Reset", "Restablecer", "Сбросить");
+        add("Navegar", "Navigate", "Navegar", "Навигация");
+        add("Abas", "Tabs", "Pestañas", "Вкладки");
+        add("Sub-abas", "Sub-tabs", "Subpestañas", "Подвкладки");
+        add("Abrir Menu Lateral com Botão Home",
+            "Open Side Menu with Home Button",
+            "Abrir Menú Lateral con Botón Home",
+            "Открывать боковое меню кнопкой Home");
+        add("Permite abrir ou fechar o menu lateral durante o jogo usando o botão Home / PS do controle físico",
+            "Allows opening or closing the in-game side menu using the physical controller Home / PS button",
+            "Permite abrir o cerrar el menú lateral durante el juego usando el botón Home / PS del mando físico",
+            "Позволяет открывать и закрывать боковое меню в игре кнопкой Home / PS физического геймпада");
+
+        /* Updated Credits Modal Blocks (synced with MALVYR 9 / Zydis / PE32-JIT / ModSanity) */
+        add("• PCRecomp (sp00nz) — Base de ferramentas para recompilação estática (Licença MIT; inclui blast / zlib por Mark Adler).\n"
+            + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Motor gráfico nativo Vulkan para Android/Mali TBDR, compilação paralela M9Async e transcodificação direta BCn → ASTC 4x4.\n"
+            + "• SDL3 (Simple DirectMedia Layer 3 — Sam Lantinga e contribuidores) — Gerenciamento de janela, entrada e áudio no Android (Licença zlib).\n"
+            + "• FAudio (Ethan Lee, Luigi Auriemma & MonoGame Team / FNA-XNA) — Reimplementação de XAudio2 / X3DAudio (Licença zlib).\n"
+            + "• FFmpeg — Decodificação de áudio WMAv1/WMAv2/WMAPro via biblioteca dinâmica (Licença LGPLv2.1+, sem código GPL).\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Suporte a drivers Vulkan customizados em GPUs Adreno (Licença BSD-2-Clause).\n"
+            + "• libarchive (Tim Kientzle e contribuidores — Licença BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — Licença 0BSD) & zlib (Licença zlib) — Extração clean-room de mods (.zip, .7z, .rar).\n"
+            + "• Android NDK (libc++_shared) — Biblioteca padrão C++ no Android (Licença Apache-2.0 com LLVM Exception).\n"
+            + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Licenças Apache-2.0 / MIT).\n"
+            + "• Zydis (Zyantific / Florian Bernd & Joel Höner — Licença MIT) — Decodificador x86-32 utilizado pelo SKYRECOM-PE32-JIT.\n"
+            + "• Carregador Clean-Room PE32 & SKYRECOM-PE32-JIT ARM64 (SKYRECOM LE — Licença GPLv3, zero arquivos SKSE/Skyrim embutidos): executa a DLL oficial skse_1_9_32.dll e plugins .dll fornecidos pelo próprio usuário em sua pasta do jogo.",
+            "• PCRecomp (sp00nz) — Static recompilation tooling foundation (MIT License; includes blast / zlib by Mark Adler).\n"
+            + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Native Vulkan graphics engine for Android/Mali TBDR, parallel M9Async compilation, and direct BCn → ASTC 4x4 transcoding.\n"
+            + "• SDL3 (Simple DirectMedia Layer 3 — Sam Lantinga and contributors) — Android window, input, and audio management (zlib License).\n"
+            + "• FAudio (Ethan Lee, Luigi Auriemma & MonoGame Team / FNA-XNA) — XAudio2 / X3DAudio reimplementation (zlib License).\n"
+            + "• FFmpeg — WMAv1/WMAv2/WMAPro audio decoding via dynamic library (LGPLv2.1+ License, no GPL code).\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Custom Vulkan driver support on Adreno GPUs (BSD-2-Clause License).\n"
+            + "• libarchive (Tim Kientzle and contributors — BSD-2-Clause License), XZ Utils / liblzma (Tukaani Project — 0BSD License) & zlib (zlib License) — Clean-room mod extraction (.zip, .7z, .rar).\n"
+            + "• Android NDK (libc++_shared) — C++ standard library on Android (Apache-2.0 License with LLVM Exception).\n"
+            + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Apache-2.0 / MIT Licenses).\n"
+            + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT License) — x86-32 instruction decoder used by SKYRECOM-PE32-JIT.\n"
+            + "• Clean-Room PE32 Loader & SKYRECOM-PE32-JIT ARM64 (SKYRECOM LE — GPLv3 License, zero embedded SKSE/Skyrim files): executes user-provided official skse_1_9_32.dll and .dll plugins from their game folder.",
+            "• PCRecomp (sp00nz) — Base de herramientas para recompilación estática (Licencia MIT; incluye blast / zlib de Mark Adler).\n"
+            + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Motor gráfico nativo Vulkan para Android/Mali TBDR, compilación paralela M9Async y transcodificación directa BCn → ASTC 4x4.\n"
+            + "• SDL3 (Simple DirectMedia Layer 3 — Sam Lantinga y colaboradores) — Gestión de ventana, entrada y audio en Android (Licencia zlib).\n"
+            + "• FAudio (Ethan Lee, Luigi Auriemma & MonoGame Team / FNA-XNA) — Reimplementación de XAudio2 / X3DAudio (Licencia zlib).\n"
+            + "• FFmpeg — Decodificación de audio WMAv1/WMAv2/WMAPro mediante biblioteca dinámica (Licencia LGPLv2.1+, sin código GPL).\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Soporte de controladores Vulkan personalizados en GPUs Adreno (Licencia BSD-2-Clause).\n"
+            + "• libarchive (Tim Kientzle y colaboradores — Licencia BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — Licencia 0BSD) & zlib (Licencia zlib) — Extracción clean-room de mods (.zip, .7z, .rar).\n"
+            + "• Android NDK (libc++_shared) — Biblioteca estándar C++ en Android (Licencia Apache-2.0 con LLVM Exception).\n"
+            + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Licencias Apache-2.0 / MIT).\n"
+            + "• Zydis (Zyantific / Florian Bernd & Joel Höner — Licencia MIT) — Decodificador x86-32 utilizado por SKYRECOM-PE32-JIT.\n"
+            + "• Cargador Clean-Room PE32 y SKYRECOM-PE32-JIT ARM64 (SKYRECOM LE — Licencia GPLv3, cero archivos SKSE/Skyrim incluidos): ejecuta la DLL oficial skse_1_9_32.dll y plugins .dll proporcionados por el propio usuario en su carpeta del juego.",
+            "• PCRecomp (sp00nz) — Инструментарий для статической рекомпиляции (лицензия MIT; включает blast / zlib от Марка Адлера).\n"
+            + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Нативный Vulkan-движок для Android/Mali TBDR, параллельная компиляция M9Async и прямое перекодирование BCn → ASTC 4x4.\n"
+            + "• SDL3 (Simple DirectMedia Layer 3 — Сэм Лантинга и участники) — Управление окном, вводом и звуком на Android (лицензия zlib).\n"
+            + "• FAudio (Итан Ли, Луиджи Ауриемма и MonoGame Team / FNA-XNA) — Реализация XAudio2 / X3DAudio (лицензия zlib).\n"
+            + "• FFmpeg — Декодирование звука WMAv1/WMAv2/WMAPro через динамическую библиотеку (лицензия LGPLv2.1+, без GPL-кода).\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Поддержка сторонних Vulkan-драйверов на GPU Adreno (лицензия BSD-2-Clause).\n"
+            + "• libarchive (Тим Кинтцле и участники — BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — 0BSD) и zlib (zlib) — Clean-room распаковка модов (.zip, .7z, .rar).\n"
+            + "• Android NDK (libc++_shared) — Стандартная библиотека C++ на Android (Apache-2.0 с LLVM Exception).\n"
+            + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — лицензии Apache-2.0 / MIT).\n"
+            + "• Zydis (Zyantific / Флориан Бернд и Йоэль Хёнер — лицензия MIT) — Декодер x86-32 для SKYRECOM-PE32-JIT.\n"
+            + "• Clean-Room загрузчик PE32 и SKYRECOM-PE32-JIT ARM64 (SKYRECOM LE — GPLv3, без встроенных файлов SKSE/Skyrim): запускает официальную skse_1_9_32.dll и .dll плагины пользователя из папки игры.");
+
+        add("• sc2-android-recomp (elkir0/sc2-android-recomp) — Referência de estudo para recompilação estática no Android.\n"
+            + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Referência de estudo sobre limitações e correções de pipeline no PCRecomp.\n"
+            + "• Xenia Canary — Referência de estudo para recompilação estática, pipeline de shaders e pós-processamento.\n"
+            + "• Winlator Mali (Fcharan/WinMali-Dev) — Referência de estudo para GPUs Arm Mali, BCN e controles virtuais.\n"
+            + "• bionic-vulkan-wrapper (incluindo bcdec por Sergii \"iOrange\" Kudlai) — Referência técnica de wrapper Vulkan e validação de texturas BCN.\n"
+            + "• ModSanity — Referência de estudo conceitual (clean-room, sem código copiado) para arquitetura de gerenciador de mods do Skyrim e instalador FOMOD (ModuleConfig.xml / info.xml).\n"
+            + "• SKSE 1.7.3 (Ian Patterson, Stephen Abel e equipe SKSE) & SkyUI (schlangster) — Referência de especificação ABI/Scaleform/Papyrus para camada de compatibilidade clean-room.\n"
+            + "• Ferramentas de análise e build no host (fora do APK): Ghidra (NSA), LLVM/Clang/Android NDK, Slang, Capstone, Unicorn Engine (apenas testes diferenciais no PC), pefile e pyelftools.",
+            "• sc2-android-recomp (elkir0/sc2-android-recomp) — Study reference for static recompilation on Android.\n"
+            + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Study reference on PCRecomp pipeline limitations and fixes.\n"
+            + "• Xenia Canary — Study reference for static recompilation, shader pipelines, and post-processing.\n"
+            + "• Winlator Mali (Fcharan/WinMali-Dev) — Study reference for Arm Mali GPUs, BCN, and virtual controls.\n"
+            + "• bionic-vulkan-wrapper (including bcdec by Sergii \"iOrange\" Kudlai) — Technical reference for Vulkan wrappers and BCN texture validation.\n"
+            + "• ModSanity — Conceptual study reference (clean-room, no copied code) for Skyrim mod manager architecture and FOMOD installer (ModuleConfig.xml / info.xml).\n"
+            + "• SKSE 1.7.3 (Ian Patterson, Stephen Abel, and SKSE team) & SkyUI (schlangster) — ABI/Scaleform/Papyrus specification reference for the clean-room compatibility layer.\n"
+            + "• Host-side analysis & build tools (outside APK): Ghidra (NSA), LLVM/Clang/Android NDK, Slang, Capstone, Unicorn Engine (PC differential testing only), pefile, and pyelftools.",
+            "• sc2-android-recomp (elkir0/sc2-android-recomp) — Referencia de estudio para recompilación estática en Android.\n"
+            + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Referencia de estudio sobre limitaciones y correcciones de pipeline en PCRecomp.\n"
+            + "• Xenia Canary — Referencia de estudio para recompilación estática, pipeline de shaders y posprocesado.\n"
+            + "• Winlator Mali (Fcharan/WinMali-Dev) — Referencia de estudio para GPUs Arm Mali, BCN y controles virtuales.\n"
+            + "• bionic-vulkan-wrapper (incluyendo bcdec de Sergii \"iOrange\" Kudlai) — Referencia técnica de wrapper Vulkan y validación de texturas BCN.\n"
+            + "• ModSanity — Referencia de estudio conceptual (clean-room, sin código copiado) para arquitectura de gestor de mods de Skyrim e instalador FOMOD (ModuleConfig.xml / info.xml).\n"
+            + "• SKSE 1.7.3 (Ian Patterson, Stephen Abel y equipo SKSE) y SkyUI (schlangster) — Referencia de especificación ABI/Scaleform/Papyrus para la capa de compatibilidad clean-room.\n"
+            + "• Herramientas de análisis y compilación en host (fuera del APK): Ghidra (NSA), LLVM/Clang/Android NDK, Slang, Capstone, Unicorn Engine (solo pruebas diferenciales en PC), pefile y pyelftools.",
+            "• sc2-android-recomp (elkir0/sc2-android-recomp) — Исследовательский ориентир по статической рекомпиляции на Android.\n"
+            + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Исследовательский ориентир по ограничениям и исправлениям конвейера PCRecomp.\n"
+            + "• Xenia Canary — Исследовательский ориентир по статической рекомпиляции, шейдерным конвейерам и постобработке.\n"
+            + "• Winlator Mali (Fcharan/WinMali-Dev) — Исследовательский ориентир для GPU Arm Mali, BCN и виртуального управления.\n"
+            + "• bionic-vulkan-wrapper (включая bcdec от Сергея «iOrange» Кудлая) — Технический ориентир по Vulkan-обёрткам и валидации BCN-текстур.\n"
+            + "• ModSanity — Концептуальный ориентир (clean-room, без копирования кода) для архитектуры менеджера модов Skyrim и установщика FOMOD (ModuleConfig.xml / info.xml).\n"
+            + "• SKSE 1.7.3 (Иэн Паттерсон, Стивен Эйбел и команда SKSE) и SkyUI (schlangster) — Спецификация ABI/Scaleform/Papyrus для clean-room слоя совместимости.\n"
+            + "• Инструменты анализа и сборки на ПК (вне APK): Ghidra (NSA), LLVM/Clang/Android NDK, Slang, Capstone, Unicorn Engine (только дифференциальные тесты на ПК), pefile и pyelftools.");
     }
 
     private static void add(String pt, String en, String es, String ru) {

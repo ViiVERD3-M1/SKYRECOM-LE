@@ -86,7 +86,12 @@ static uint32_t                     s_app_max_tex_dim = 1024u;
 static void host_ram_saver_trim(int urgency);
 
 static const char* classify_fault_source(const char* dso_path, const char* sym, uintptr_t fault_addr, uint32_t* out_guest_va) {
-    if (out_guest_va) *out_guest_va = 0u;
+    uintptr_t gbase_any = (uintptr_t)g_mem_base;
+    uint32_t resolved_gva = 0u;
+    if (gbase_any != 0u && fault_addr >= gbase_any && fault_addr < (gbase_any + (uintptr_t)0x100000000ULL)) {
+        resolved_gva = (uint32_t)(fault_addr - gbase_any);
+    }
+    if (out_guest_va) *out_guest_va = resolved_gva;
     const char* base = dso_path ? strrchr(dso_path, '/') : NULL;
     const char* name = base ? (base + 1) : (dso_path ? dso_path : "");
 

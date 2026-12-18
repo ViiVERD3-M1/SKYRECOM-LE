@@ -136,6 +136,49 @@ public final class ModManager {
         return f.isFile() ? f : null;
     }
 
+    File getDataDir() { return dataDir; }
+    File getModsRoot() { return modsRoot; }
+    File getStagingRoot() { return stagingRoot; }
+    File getBackupRoot() { return backupRoot; }
+    File getPreviewsRoot() { return previewsRoot; }
+
+    synchronized Map<String, String> loadDeployedIndexSnapshot() {
+        return loadDeployedIndex();
+    }
+
+    static File resolveCaseInsensitivePublic(File root, String relPath) {
+        return resolveCaseInsensitiveFile(root, relPath);
+    }
+
+    static String sanitizeModIdPublic(String name) {
+        return sanitizeId(name);
+    }
+
+    static void deleteRecursivePublic(File f) {
+        deleteRecursive(f);
+    }
+
+    static void moveFilePublic(File src, File dst) throws Exception {
+        moveFile(src, dst);
+    }
+
+    static void pruneEmptyParentsPublic(File dir, File stopAt) {
+        pruneEmptyParents(dir, stopAt);
+    }
+
+    static boolean isOfficialMasterName(String filename) {
+        if (filename == null) return false;
+        String low = filename.toLowerCase(Locale.ROOT);
+        for (String om : OFFICIAL_MASTERS) {
+            if (low.equals(om.toLowerCase(Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    static boolean isUsleepName(String filename) {
+        return filename != null && filename.toLowerCase(Locale.ROOT).equals(USLEEP_PLUGIN_LOWER);
+    }
+
     /* =========================================================================
      * Manifest Persistence
      * ========================================================================= */
