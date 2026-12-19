@@ -137,6 +137,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final String[] BCN_MODE_KEYS    = { "mte_auto", "mte_on", "off" };
     private static final int[] BCN_CACHE_MB_VALUES = { 256, 512, 1024, 2048, 0 };
     private static final int[] POST_SHARPEN_VALUES = { 0, 15, 25, 40, 75, 100 };
+    private static final String[] POST_UPSCALER_KEYS = { "off", "balanced", "quality" };
     private static final String[] POST_SHARPEN_MODE_KEYS = { "classic", "adaptive" };
     private static final String[] POST_COLOR_KEYS  = { "off", "natural", "vivid", "cool" };
 
@@ -4085,15 +4086,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         addOptSpinnerRow("Filtro Anisotrópico", "Nitidez de texturas em ângulo oblíquo",
             new String[]{ "Desligado", "2x", "4x", "8x", "16x" }, afIdx, pos -> cfgAniso = ANISO_VALUES[pos]);
 
-        /* Anti-Aliasing (Mutuamente exclusivo: Desligado / FXAA / SMAA) */
-        int curAaMode = getSelectedPostSmaaEnabled() ? 2 : (cfgFxaa != 0 ? 1 : 0);
-        addOptSpinnerRow("Anti-Aliasing",
-            "Suavização de serrilhado (escolha apenas um: FXAA nativo ou SMAA aprimorado e leve)",
-            new String[]{ "Desligado", "FXAA", "SMAA" }, curAaMode, pos -> {
-                cfgFxaa = (pos == 1) ? 1 : 0;
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putBoolean("malvyr_post_smaa", pos == 2).apply();
-            });
+        /* Anti-Aliasing (Mutuamente exclusivo: Desligado / FXAA / SMAA; SMAA desativado com MSR ativo) */
+        boolean msrOn = (getSelectedPostUpscalerIdx() != 0);
+        if (msrOn) {
+            int curAaMode = (cfgFxaa != 0) ? 1 : 0;
+            addOptSpinnerRow("Anti-Aliasing",
+                "FXAA disponível — SMAA desativado com MSR ativo",
+                new String[]{ "Desligado", "FXAA" }, curAaMode, pos -> {
+                    cfgFxaa = (pos == 1) ? 1 : 0;
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putBoolean("malvyr_post_smaa", false).apply();
+                });
+        } else {
+            int curAaMode = getSelectedPostSmaaEnabled() ? 2 : (cfgFxaa != 0 ? 1 : 0);
+            addOptSpinnerRow("Anti-Aliasing",
+                "Suavização de serrilhado (escolha apenas um: FXAA nativo ou SMAA aprimorado e leve)",
+                new String[]{ "Desligado", "FXAA", "SMAA" }, curAaMode, pos -> {
+                    cfgFxaa = (pos == 1) ? 1 : 0;
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putBoolean("malvyr_post_smaa", pos == 2).apply();
+                });
+        }
 
         int shSelIdx = 2; /* Default Médio (cfgShadow=1) */
         for (int i = 0; i < SHADOW_VALUES.length; i++) if (SHADOW_VALUES[i] == cfgShadow) shSelIdx = i;
@@ -4128,23 +4141,39 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
 
-    /** Sub-aba IMAGEM: Boost de Nitidez + Color Boost */
+    /** Sub-aba IMAGEM: 1º Super Resolução (MSR) + Boost de Nitidez + Tipo de Nitidez + Color Boost */
     private void renderSubTabImagem() {
         suppressEvents = true;
+
+        int curMsrIdx = getSelectedPostUpscalerIdx();
+        boolean msrActive = (curMsrIdx != 0);
+        addOptSpinnerRow("Super Resolução (MSR)",
+            "Upscaling FP16 em 1 passada para mobile — melhora bordas, cenário e legendas em resoluções menores",
+            new String[]{ "Desligado", "Equilibrado", "Qualidade" }, curMsrIdx, pos -> {
+                SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString("malvyr_post_upscaler", POST_UPSCALER_KEYS[pos]);
+                if (pos != 0) ed.putBoolean("malvyr_post_smaa", false);
+                ed.apply();
+                renderModal();
+            });
 
         int curSh = getSelectedPostSharpenPct();
         int shIdx = 0;
         for (int i = 0; i < POST_SHARPEN_VALUES.length; i++) if (POST_SHARPEN_VALUES[i] == curSh) shIdx = i;
-        addOptSliderRow("Boost de Nitidez (Sharpening)", "Afiamento zero-pass fundido no blit Vulkan (sem perda de FPS)",
+        addOptSliderRow("Boost de Nitidez (Sharpening)",
+            msrActive
+                ? "Intensidade da nitidez integrada ao MSR (zero custo extra)"
+                : "Afiamento zero-pass fundido no blit Vulkan (sem perda de FPS)",
             POST_SHARPEN_VALUES.length - 1, shIdx,
             p -> POST_SHARPEN_VALUES[p] == 0 ? "Off (0%)" : (POST_SHARPEN_VALUES[p] + "%"),
             p -> getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putInt("malvyr_post_sharpen", POST_SHARPEN_VALUES[p]).apply());
 
         String curShMode = getSelectedPostSharpenMode();
         int shModeIdx = "adaptive".equals(curShMode) ? 1 : 0;
-        addOptSpinnerRow("Tipo de Nitidez", "Alterna entre nitidez Normal e Adaptativo",
+        addOptSpinnerRow("Tipo de Nitidez",
+            msrActive ? "Desativado com MSR ativo" : "Alterna entre nitidez Normal e Adaptativo",
             new String[]{ "Normal", "Adaptativo" },
-            shModeIdx, pos -> getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            shModeIdx, !msrActive, pos -> getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                 .putString("malvyr_post_sharpen_mode", POST_SHARPEN_MODE_KEYS[pos]).apply());
 
         String curCol = getSelectedPostColorProfile();
@@ -5233,9 +5262,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         etIniEditor.setTextColor(theme.text);
         etIniEditor.setGravity(Gravity.TOP | Gravity.START);
         etIniEditor.setMinLines(12);
-        etIniEditor.setMaxLines(20);
-        etIniEditor.setVerticalScrollBarEnabled(true);
-        etIniEditor.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
+        etIniEditor.setMaxLines(Integer.MAX_VALUE);
         etIniEditor.setHorizontallyScrolling(false);
         GradientDrawable ebg = new GradientDrawable();
         ebg.setColor(theme.inputBg);
@@ -5258,16 +5285,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         });
-        etIniEditor.setOnTouchListener((v, ev) -> {
-            if (v.hasFocus()) {
-                v.getParent().requestDisallowInterceptTouchEvent(true);
-                if ((ev.getAction() & MotionEvent.ACTION_MASK) == MotionEvent.ACTION_UP) {
-                    v.getParent().requestDisallowInterceptTouchEvent(false);
-                }
-            }
-            return false;
-        });
-
         modalBodyContainer.addView(etIniEditor, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
@@ -5579,7 +5596,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void addOptSpinnerRow(String title, String subtitle, String[] items, int selectedIdx, final IntConsumer onSelected) {
-        addOptRow(title, subtitle, makeStyledSpinner(items, selectedIdx, dp(185), onSelected));
+        addOptSpinnerRow(title, subtitle, items, selectedIdx, true, onSelected);
+    }
+
+    private void addOptSpinnerRow(String title, String subtitle, String[] items, int selectedIdx, boolean enabled, final IntConsumer onSelected) {
+        Spinner sp = makeStyledSpinner(items, selectedIdx, dp(185), enabled ? onSelected : null);
+        sp.setEnabled(enabled);
+        sp.setClickable(enabled);
+        sp.setFocusable(enabled);
+        int before = modalBodyContainer.getChildCount();
+        addOptRow(title, subtitle, sp);
+        if (!enabled && modalBodyContainer.getChildCount() > before) {
+            View row = modalBodyContainer.getChildAt(modalBodyContainer.getChildCount() - 1);
+            row.setAlpha(0.42f);
+            row.setEnabled(false);
+            row.setClickable(false);
+        }
     }
 
     private void addOptSliderRow(String title, String subtitle, int max, int progress, final IntFormatter fmt, final IntConsumer onChanged) {
@@ -5725,6 +5757,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             .putInt("malvyr_post_sharpen", prof.sharpenPct)
             .putString("malvyr_post_color_profile", prof.colorProfile)
             .putBoolean("malvyr_post_smaa", false)
+            .putString("malvyr_post_upscaler", "off")
             .apply();
     }
 
@@ -5950,6 +5983,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private boolean getSelectedPostSmaaEnabled() {
         return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("malvyr_post_smaa", false);
+    }
+
+    private String getSelectedPostUpscalerMode() {
+        String s = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString("malvyr_post_upscaler", "off");
+        if ("balanced".equals(s) || "quality".equals(s)) return s;
+        return "off";
+    }
+
+    private int getSelectedPostUpscalerIdx() {
+        String s = getSelectedPostUpscalerMode();
+        if ("balanced".equals(s)) return 1;
+        if ("quality".equals(s)) return 2;
+        return 0;
     }
 
     private String getSelectedPostColorProfile() {
@@ -6513,7 +6559,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             txt = upsertConfKey(txt, "malvyr.maxAvailableMemory", String.valueOf(getEffectiveVramLimitMb()));
             txt = upsertConfKey(txt, "malvyr.postSharpen", String.valueOf(getSelectedPostSharpenPct()));
             txt = upsertConfKey(txt, "malvyr.postSharpenMode", getSelectedPostSharpenMode());
-            txt = upsertConfKey(txt, "malvyr.postSmaa", (getSelectedPostSmaaEnabled() && cfgFxaa == 0) ? "1" : "0");
+            String upMode = getSelectedPostUpscalerMode();
+            txt = upsertConfKey(txt, "malvyr.postUpscaler", upMode);
+            txt = upsertConfKey(txt, "malvyr.postSmaa", ("off".equals(upMode) && getSelectedPostSmaaEnabled() && cfgFxaa == 0) ? "1" : "0");
             txt = upsertConfKey(txt, "malvyr.postColorProfile", getSelectedPostColorProfile());
             /* Config-file-only advanced overlays: preserve manual values in malvyr9.conf without clobbering */
             txt = upsertConfKey(txt, "malvyr.hud", (preservedHud != null && !preservedHud.isEmpty()) ? preservedHud : "0");
@@ -6690,7 +6738,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v0.7b r3";
+        return "v0.8b";
     }
 
     private boolean isTouchMapEnabled() {

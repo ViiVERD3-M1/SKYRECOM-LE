@@ -1270,6 +1270,38 @@ static int try_resolve_button_icon_dir(const char* resolved, char* out_cache_dir
     return kind;
 }
 
+/* Returns 1 if a user mod installed a loose menu file at Data/Interface/<base>.swf
+ * (or Data/Interface/exported/<base>.swf), e.g. SkyHUD / Customizable UI Replacer /
+ * Less Intrusive HUD installing Data/Interface/hudmenu.swf. When present, our virtual
+ * Cache/btn_icons/<theme>/exported/<base>.gfx MUST NOT shadow the user's mod! */
+static int has_loose_interface_mod_menu(const char* exp_name) {
+    if (!exp_name || !exp_name[0] || !s_game_root[0]) return 0;
+    size_t len = strlen(exp_name);
+    if (len <= 4u || len >= 60u) return 0;
+    char stem[64];
+    size_t stem_len = len - 4u;
+    memcpy(stem, exp_name, stem_len);
+    stem[stem_len] = '\0';
+    char probe[512];
+    snprintf(probe, sizeof(probe), "%s/Data/Interface/%s.swf", s_game_root, stem);
+#if defined(_WIN32)
+    struct _stat64 st;
+    if (_stat64(probe, &st) == 0 && !S_ISDIR(st.st_mode)) return 1;
+    snprintf(probe, sizeof(probe), "%s/Data/Interface/exported/%s.swf", s_game_root, stem);
+    if (_stat64(probe, &st) == 0 && !S_ISDIR(st.st_mode)) return 1;
+    return 0;
+#else
+    int ex = 0, idir = 0;
+    posix_ci_refine_ex(s_game_root, probe, sizeof(probe), &ex, &idir);
+    if (ex == 1 && idir == 0) return 1;
+    ex = 0; idir = 0;
+    snprintf(probe, sizeof(probe), "%s/Data/Interface/exported/%s.swf", s_game_root, stem);
+    posix_ci_refine_ex(s_game_root, probe, sizeof(probe), &ex, &idir);
+    if (ex == 1 && idir == 0) return 1;
+    return 0;
+#endif
+}
+
 static int is_data_interface_dir(const char* resolved) {
     if (!resolved || !s_game_root[0]) return 0;
     size_t root_len = strlen(s_game_root);
@@ -1418,6 +1450,7 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
                 struct stat orig_st;
                 if (stat(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
 #endif
+                if (has_loose_interface_mod_menu(exp_gfx)) return 0;
             }
             char low[64];
             for (size_t i = 0; i < elen && i + 1 < sizeof(low); ++i) {
@@ -2486,37 +2519,99 @@ HANDLE skyrecom_find_first_file_a(const char* lpFileName, SKYRECOM_WIN32_FIND_DA
     }
 
     /* Serve virtual button icon directories (Data/Interface/skyui/* and Data/Interface/exported/*)
-     * directly from Cache/btn_icons/<theme>/ with ZERO writes inside Data/. */
+     * merged cleanly WITH real on-disk mod files & subdirectories (e.g. Data/Interface/exported/widgets/
+     * from Customizable UI Replacer / Widget Mod / AMOT) and NEVER shadowing loose mod menus! */
     if (virtual_icon_dir_kind != 0 && virtual_icon_cache_dir[0]) {
-        vfs_find_snap_entry_t* snap = (vfs_find_snap_entry_t*)malloc(32u * sizeof(vfs_find_snap_entry_t));
+        size_t snap_cap = 64u;
+        vfs_find_snap_entry_t* snap = (vfs_find_snap_entry_t*)malloc(snap_cap * sizeof(vfs_find_snap_entry_t));
         size_t snap_n = 0u;
         if (snap) {
+            /* 1. Merge ALL real on-disk entries first (files AND subdirectories like exported/widgets/) */
+            DIR* real_dp = opendir(dir_path);
+            if (real_dp) {
+                struct dirent* rde;
+                while ((rde = readdir(real_dp)) != NULL) {
+                    if (strcmp(rde->d_name, ".") == 0 || strcmp(rde->d_name, "..") == 0) continue;
+                    if (!wildmatch_ci(pat, rde->d_name)) continue;
+                    char rfp[512];
+                    snprintf(rfp, sizeof(rfp), "%s/%s", dir_path, rde->d_name);
+                    struct stat rst;
+                    if (stat(rfp, &rst) != 0) continue;
+                    if (snap_n >= snap_cap) {
+                        size_t ncap = snap_cap * 2u;
+                        vfs_find_snap_entry_t* ns = (vfs_find_snap_entry_t*)realloc(snap, ncap * sizeof(vfs_find_snap_entry_t));
+                        if (!ns) break;
+                        snap = ns;
+                        snap_cap = ncap;
+                    }
+                    vfs_find_snap_entry_t* out_e = &snap[snap_n++];
+                    strncpy(out_e->name, rde->d_name, sizeof(out_e->name) - 1);
+                    out_e->name[sizeof(out_e->name) - 1] = '\0';
+                    if (S_ISDIR(rst.st_mode)) {
+                        out_e->attrs = FILE_ATTRIBUTE_DIRECTORY;
+                        out_e->size  = 0u;
+                        out_e->ct = out_e->at = out_e->wt = 0u;
+                    } else {
+                        out_e->attrs = FILE_ATTRIBUTE_ARCHIVE;
+                        out_e->size  = (uint64_t)rst.st_size;
+                        out_e->ct    = unix_sec_to_filetime(rst.st_ctime);
+                        out_e->at    = unix_sec_to_filetime(rst.st_atime);
+                        out_e->wt    = unix_sec_to_filetime(rst.st_mtime);
+                    }
+                }
+                closedir(real_dp);
+            }
+
+            /* 2. Merge virtual button icon cache entries without duplicating real files or shadowing loose HUD mods */
             if (virtual_icon_dir_kind == 1) {
                 char swf_path[512];
                 snprintf(swf_path, sizeof(swf_path), "%s/skyui_buttonart.swf", virtual_icon_cache_dir);
                 struct stat st;
-                if (stat(swf_path, &st) == 0 && st.st_size >= 128 && wildmatch_ci(pat, "buttonart.swf")) {
-                    vfs_find_snap_entry_t* out_e = &snap[snap_n++];
-                    strcpy(out_e->name, "buttonart.swf");
-                    out_e->attrs = FILE_ATTRIBUTE_ARCHIVE;
-                    out_e->size  = (uint64_t)st.st_size;
-                    out_e->ct    = unix_sec_to_filetime(st.st_ctime);
-                    out_e->at    = unix_sec_to_filetime(st.st_atime);
-                    out_e->wt    = unix_sec_to_filetime(st.st_mtime);
+                int dup = 0;
+                for (size_t j = 0; j < snap_n; ++j) {
+                    if (ascii_strcasecmp_local(snap[j].name, "buttonart.swf") == 0) { dup = 1; break; }
+                }
+                if (!dup && stat(swf_path, &st) == 0 && st.st_size >= 128 && wildmatch_ci(pat, "buttonart.swf")) {
+                    if (snap_n >= snap_cap) {
+                        size_t ncap = snap_cap * 2u;
+                        vfs_find_snap_entry_t* ns = (vfs_find_snap_entry_t*)realloc(snap, ncap * sizeof(vfs_find_snap_entry_t));
+                        if (ns) { snap = ns; snap_cap = ncap; }
+                    }
+                    if (snap_n < snap_cap) {
+                        vfs_find_snap_entry_t* out_e = &snap[snap_n++];
+                        strcpy(out_e->name, "buttonart.swf");
+                        out_e->attrs = FILE_ATTRIBUTE_ARCHIVE;
+                        out_e->size  = (uint64_t)st.st_size;
+                        out_e->ct    = unix_sec_to_filetime(st.st_ctime);
+                        out_e->at    = unix_sec_to_filetime(st.st_atime);
+                        out_e->wt    = unix_sec_to_filetime(st.st_mtime);
+                    }
                 }
                 char sdir_path[512];
                 snprintf(sdir_path, sizeof(sdir_path), "%s/skyui", virtual_icon_cache_dir);
                 DIR* sdp = opendir(sdir_path);
                 if (sdp) {
                     struct dirent* de;
-                    while ((de = readdir(sdp)) != NULL && snap_n < 30u) {
+                    while ((de = readdir(sdp)) != NULL) {
                         size_t nlen = strlen(de->d_name);
                         if (nlen <= 4u || ascii_strcasecmp_local(de->d_name + nlen - 4u, ".swf") != 0) continue;
                         if (!wildmatch_ci(pat, de->d_name)) continue;
+                        int already = 0;
+                        for (size_t j = 0; j < snap_n; ++j) {
+                            if (ascii_strcasecmp_local(snap[j].name, de->d_name) == 0) { already = 1; break; }
+                        }
+                        if (already) continue;
                         char fp[512];
                         snprintf(fp, sizeof(fp), "%s/%s", sdir_path, de->d_name);
                         struct stat sst;
                         if (stat(fp, &sst) != 0 || sst.st_size < 128) continue;
+                        if (snap_n >= snap_cap) {
+                            size_t ncap = snap_cap * 2u;
+                            vfs_find_snap_entry_t* ns = (vfs_find_snap_entry_t*)realloc(snap, ncap * sizeof(vfs_find_snap_entry_t));
+                            if (!ns) break;
+                            snap = ns;
+                            snap_cap = ncap;
+                        }
                         vfs_find_snap_entry_t* out_e = &snap[snap_n++];
                         strncpy(out_e->name, de->d_name, sizeof(out_e->name) - 1);
                         out_e->name[sizeof(out_e->name) - 1] = '\0';
@@ -2532,15 +2627,27 @@ HANDLE skyrecom_find_first_file_a(const char* lpFileName, SKYRECOM_WIN32_FIND_DA
                 DIR* vdp = opendir(virtual_icon_cache_dir);
                 if (vdp) {
                     struct dirent* de;
-                    while ((de = readdir(vdp)) != NULL && snap_n < 24u) {
+                    while ((de = readdir(vdp)) != NULL) {
                         size_t nlen = strlen(de->d_name);
                         if (nlen <= 12u || ascii_strncasecmp(de->d_name, "360_", 4) != 0 ||
                             ascii_strcasecmp_local(de->d_name + nlen - 8u, ".png.dds") != 0) continue;
                         if (!wildmatch_ci(pat, de->d_name)) continue;
+                        int already = 0;
+                        for (size_t j = 0; j < snap_n; ++j) {
+                            if (ascii_strcasecmp_local(snap[j].name, de->d_name) == 0) { already = 1; break; }
+                        }
+                        if (already) continue;
                         char fp[512];
                         snprintf(fp, sizeof(fp), "%s/%s", virtual_icon_cache_dir, de->d_name);
                         struct stat st;
                         if (stat(fp, &st) != 0 || st.st_size < 128) continue;
+                        if (snap_n >= snap_cap) {
+                            size_t ncap = snap_cap * 2u;
+                            vfs_find_snap_entry_t* ns = (vfs_find_snap_entry_t*)realloc(snap, ncap * sizeof(vfs_find_snap_entry_t));
+                            if (!ns) break;
+                            snap = ns;
+                            snap_cap = ncap;
+                        }
                         vfs_find_snap_entry_t* out_e = &snap[snap_n++];
                         strncpy(out_e->name, de->d_name, sizeof(out_e->name) - 1);
                         out_e->name[sizeof(out_e->name) - 1] = '\0';
@@ -2557,15 +2664,29 @@ HANDLE skyrecom_find_first_file_a(const char* lpFileName, SKYRECOM_WIN32_FIND_DA
                 DIR* edp = opendir(edir_path);
                 if (edp) {
                     struct dirent* de;
-                    while ((de = readdir(edp)) != NULL && snap_n < 30u) {
+                    while ((de = readdir(edp)) != NULL) {
                         size_t nlen = strlen(de->d_name);
                         if (nlen <= 4u || (ascii_strcasecmp_local(de->d_name + nlen - 4u, ".gfx") != 0 &&
                                            ascii_strcasecmp_local(de->d_name + nlen - 4u, ".swf") != 0)) continue;
                         if (!wildmatch_ci(pat, de->d_name)) continue;
+                        int allow_over_loose = (ascii_strcasecmp_local(de->d_name, "racesex_menu.swf") == 0);
+                        if (!allow_over_loose && has_loose_interface_mod_menu(de->d_name)) continue;
+                        int already = 0;
+                        for (size_t j = 0; j < snap_n; ++j) {
+                            if (ascii_strcasecmp_local(snap[j].name, de->d_name) == 0) { already = 1; break; }
+                        }
+                        if (already) continue;
                         char fp[512];
                         snprintf(fp, sizeof(fp), "%s/%s", edir_path, de->d_name);
                         struct stat est;
                         if (stat(fp, &est) != 0 || est.st_size < 128) continue;
+                        if (snap_n >= snap_cap) {
+                            size_t ncap = snap_cap * 2u;
+                            vfs_find_snap_entry_t* ns = (vfs_find_snap_entry_t*)realloc(snap, ncap * sizeof(vfs_find_snap_entry_t));
+                            if (!ns) break;
+                            snap = ns;
+                            snap_cap = ncap;
+                        }
                         vfs_find_snap_entry_t* out_e = &snap[snap_n++];
                         strncpy(out_e->name, de->d_name, sizeof(out_e->name) - 1);
                         out_e->name[sizeof(out_e->name) - 1] = '\0';

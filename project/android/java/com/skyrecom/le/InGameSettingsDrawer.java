@@ -56,6 +56,8 @@ public final class InGameSettingsDrawer {
             .edit().putBoolean(KEY_HOME_BTN_OPENS_DRAWER, enabled).apply();
     }
     private static final int[] POST_SHARPEN_VALUES = { 0, 15, 25, 40, 75, 100 };
+    private static final String[] POST_UPSCALER_KEYS = { "off", "balanced", "quality" };
+    private static final String[] POST_UPSCALER_LABELS = { "Desligado", "Equilibrado", "Qualidade" };
     private static final String[] POST_SHARPEN_MODE_KEYS = { "classic", "adaptive" };
     private static final String[] POST_SHARPEN_MODE_LABELS = { "Normal", "Adaptativo" };
     private static final String[] POST_COLOR_KEYS  = { "off", "natural", "vivid", "cool" };
@@ -234,9 +236,11 @@ public final class InGameSettingsDrawer {
 
         updateTabStyles();
         try {
+            int initUp = getSavedUpscalerModeIdx();
             SkyrimSDLActivity.nativeSetLivePostFx(getSavedSharpenPct(), getSavedColorProfileIdx());
             SkyrimSDLActivity.nativeSetLiveSharpenMode(getSavedSharpenModeIdx());
-            SkyrimSDLActivity.nativeSetLiveSmaa(getSavedSmaaEnabled());
+            SkyrimSDLActivity.nativeSetLiveUpscalerMode(initUp);
+            SkyrimSDLActivity.nativeSetLiveSmaa(initUp == 0 && getSavedSmaaEnabled());
         } catch (Throwable ignored) {}
     }
 
@@ -696,11 +700,23 @@ public final class InGameSettingsDrawer {
         });
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-        lp2.bottomMargin = dp(12);
+        lp2.bottomMargin = dp(10);
         tabBody.addView(btnLoad, lp2);
 
+        Button btnPrint = makeActionButton("Capturar Tela (Print)", false);
+        btnPrint.setOnClickListener(v -> {
+            closeDrawer();
+            if (activity instanceof SkyrimSDLActivity) {
+                ((SkyrimSDLActivity) activity).captureCleanScreenshot();
+            }
+        });
+        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        lp3.bottomMargin = dp(12);
+        tabBody.addView(btnPrint, lp3);
+
         TextView note = new TextView(activity);
-        note.setText(tr("Usa o sistema nativo de QuickSave / QuickLoad do Skyrim. Funciona durante o gameplay fora de telas de carregamento."));
+        note.setText(tr("Usa o sistema nativo de QuickSave / QuickLoad do Skyrim. A captura de tela salva uma imagem limpa em Pictures/SKYRECOM LE sem os controles na tela."));
         note.setTextColor(0xFF94A3B8);
         note.setTextSize(10.5f);
         tabBody.addView(note);
@@ -734,6 +750,55 @@ public final class InGameSettingsDrawer {
     private boolean getSavedSmaaEnabled() {
         return activity.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE)
             .getBoolean("malvyr_post_smaa", false);
+    }
+
+    private int getSavedUpscalerModeIdx() {
+        String key = activity.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE)
+            .getString("malvyr_post_upscaler", "off");
+        if ("balanced".equals(key)) return 1;
+        if ("quality".equals(key)) return 2;
+        return 0;
+    }
+
+    private void applyAndPersistUpscaler(int mode) {
+        int safe = Math.max(0, Math.min(2, mode));
+        try { SkyrimSDLActivity.nativeSetLiveUpscalerMode(safe); } catch (Throwable ignored) {}
+        SharedPreferences.Editor ed = activity.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE).edit()
+            .putString("malvyr_post_upscaler", POST_UPSCALER_KEYS[safe]);
+        if (safe != 0) {
+            try { SkyrimSDLActivity.nativeSetLiveSmaa(false); } catch (Throwable ignored) {}
+            ed.putBoolean("malvyr_post_smaa", false);
+        }
+        ed.apply();
+        syncUpscalerToMalvyrConf(safe);
+    }
+
+    private void syncUpscalerToMalvyrConf(int mode) {
+        if (gameRoot.isEmpty()) return;
+        File conf = new File(gameRoot, "SKYRECOM/Recomp/malvyr9.conf");
+        if (!conf.exists() || !conf.isFile()) return;
+        try {
+            byte[] bytes = new byte[(int) Math.min(conf.length(), 128 * 1024)];
+            try (FileInputStream fis = new FileInputStream(conf)) {
+                int n = fis.read(bytes);
+                if (n < 0) n = 0;
+                String text = new String(bytes, 0, n, StandardCharsets.UTF_8);
+                StringBuilder out = new StringBuilder();
+                for (String line : text.split("\n")) {
+                    String t = line.trim();
+                    if (t.startsWith("malvyr.postUpscaler")) continue;
+                    if (mode != 0 && t.startsWith("malvyr.postSmaa")) continue;
+                    out.append(line).append('\n');
+                }
+                out.append("malvyr.postUpscaler = ").append(POST_UPSCALER_KEYS[Math.max(0, Math.min(2, mode))]).append('\n');
+                if (mode != 0) {
+                    out.append("malvyr.postSmaa = 0\n");
+                }
+                try (FileOutputStream fos = new FileOutputStream(conf)) {
+                    fos.write(out.toString().getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void applyAndPersistSmaa(boolean enabled) {
@@ -869,9 +934,57 @@ public final class InGameSettingsDrawer {
     }
 
     private void renderTabImagem() {
+        final int[] curUpscaler    = { getSavedUpscalerModeIdx() };
         final int[] curSharpen     = { getSavedSharpenPct() };
         final int[] curColor       = { getSavedColorProfileIdx() };
         final int[] curSharpenMode = { getSavedSharpenModeIdx() };
+
+        /* 0. Super Resolução (MSR) — 1st item on Imagem tab, live zero-crash FP16 toggle! */
+        addSectionTitle("Super Resolução (MSR)");
+        LinearLayout msrRow = new LinearLayout(activity);
+        msrRow.setOrientation(LinearLayout.HORIZONTAL);
+        final Button[] msrBtns = new Button[POST_UPSCALER_LABELS.length];
+        final Runnable[] refreshInterlocksHolder = { null };
+        Runnable refreshMsrBtns = () -> {
+            for (int i = 0; i < msrBtns.length; i++) {
+                styleChoiceChip(msrBtns[i], i == curUpscaler[0]);
+            }
+            if (refreshInterlocksHolder[0] != null) refreshInterlocksHolder[0].run();
+        };
+        for (int i = 0; i < POST_UPSCALER_LABELS.length; i++) {
+            final int uIdx = i;
+            Button ub = new Button(activity);
+            ub.setText(tr(POST_UPSCALER_LABELS[i]));
+            ub.setAllCaps(false);
+            ub.setTextSize(11f);
+            ub.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            ub.setMinimumWidth(0);
+            ub.setMinimumHeight(dp(30));
+            ub.setPadding(dp(4), dp(2), dp(4), dp(2));
+            ub.setOnClickListener(v -> {
+                curUpscaler[0] = uIdx;
+                applyAndPersistUpscaler(uIdx);
+                refreshMsrBtns.run();
+            });
+            msrBtns[i] = ub;
+            LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(0, dp(32), 1f);
+            if (i > 0) ulp.leftMargin = dp(6);
+            msrRow.addView(ub, ulp);
+        }
+        LinearLayout.LayoutParams msrRowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        msrRowLp.bottomMargin = dp(4);
+        tabBody.addView(msrRow, msrRowLp);
+
+        TextView msrNote = new TextView(activity);
+        msrNote.setText(tr("Upscaling FP16 em 1 passada para bordas e legendas mais nítidas em resoluções menores."));
+        msrNote.setTextColor(0xFF94A3B8);
+        msrNote.setTextSize(10f);
+        LinearLayout.LayoutParams msrNoteLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        msrNoteLp.bottomMargin = dp(10);
+        tabBody.addView(msrNote, msrNoteLp);
+        addDivider();
 
         /* 1. Color Boost (4 profiles — real-time Vulkan blit) */
         addSectionTitle("Color Boost (Perfil de Cores)");
@@ -918,7 +1031,7 @@ public final class InGameSettingsDrawer {
         tabBody.addView(row2, r2lp);
         refreshColBtns.run();
 
-        /* 2. Boost de Nitidez (0%, 15%, 25%, 40%, 75%, 100% — real-time Vulkan blit) */
+        /* 2. Boost de Nitidez (0%, 15%, 25%, 40%, 75%, 100% — real-time Vulkan blit; also controls MSR sharpness) */
         int shIdx = 0;
         for (int i = 0; i < POST_SHARPEN_VALUES.length; i++) {
             if (POST_SHARPEN_VALUES[i] == curSharpen[0]) shIdx = i;
@@ -931,15 +1044,26 @@ public final class InGameSettingsDrawer {
             });
         shValTv.setText(POST_SHARPEN_VALUES[shIdx] == 0 ? tr("Desligado (0%)") : (POST_SHARPEN_VALUES[shIdx] + "%"));
 
-        /* 2b. Tipo de Nitidez (Normal vs Adaptativo — live toggle!) */
+        /* 2b. Tipo de Nitidez (Normal vs Adaptativo — disabled when MSR is active) */
         addSectionTitle("Tipo de Nitidez");
         LinearLayout modeRow = new LinearLayout(activity);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         final Button[] modeBtns = new Button[POST_SHARPEN_MODE_LABELS.length];
+        final TextView modeLockNote = new TextView(activity);
+        modeLockNote.setText(tr("Desativado com MSR ativo"));
+        modeLockNote.setTextColor(0xFFF59E0B);
+        modeLockNote.setTextSize(10f);
+
         Runnable refreshModeBtns = () -> {
+            boolean locked = (curUpscaler[0] != 0);
             for (int i = 0; i < modeBtns.length; i++) {
-                styleChoiceChip(modeBtns[i], i == curSharpenMode[0]);
+                styleChoiceChip(modeBtns[i], !locked && i == curSharpenMode[0]);
+                modeBtns[i].setEnabled(!locked);
+                modeBtns[i].setClickable(!locked);
+                modeBtns[i].setFocusable(!locked);
+                modeBtns[i].setAlpha(locked ? 0.36f : 1.0f);
             }
+            modeLockNote.setVisibility(locked ? View.VISIBLE : View.GONE);
         };
         for (int i = 0; i < POST_SHARPEN_MODE_LABELS.length; i++) {
             final int mIdx = i;
@@ -952,6 +1076,7 @@ public final class InGameSettingsDrawer {
             mb.setMinimumHeight(dp(30));
             mb.setPadding(dp(6), dp(2), dp(6), dp(2));
             mb.setOnClickListener(v -> {
+                if (curUpscaler[0] != 0) return;
                 curSharpenMode[0] = mIdx;
                 refreshModeBtns.run();
                 applyAndPersistPostFx(curSharpen[0], curColor[0], curSharpenMode[0]);
@@ -963,23 +1088,43 @@ public final class InGameSettingsDrawer {
         }
         LinearLayout.LayoutParams mrlp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mrlp.bottomMargin = dp(10);
+        mrlp.bottomMargin = dp(4);
         tabBody.addView(modeRow, mrlp);
-        refreshModeBtns.run();
+        LinearLayout.LayoutParams mlnLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlnLp.bottomMargin = dp(8);
+        tabBody.addView(modeLockNote, mlnLp);
 
-        /* 3. Anti-Aliasing (Mutually exclusive: Desligado / FXAA / SMAA — zero-crash live toggle + synced with Launcher!) */
+        /* 3. Anti-Aliasing (Mutually exclusive: Desligado / FXAA / SMAA; SMAA locked off when MSR is active) */
         addDivider();
         addSectionTitle("Anti-Aliasing");
         boolean fxaaNow = false;
         try { fxaaNow = SkyrimSDLActivity.nativeGetLiveFxaa(); } catch (Throwable ignored) {}
-        boolean smaaNow = getSavedSmaaEnabled();
+        boolean smaaNow = (curUpscaler[0] == 0) && getSavedSmaaEnabled();
         final int[] curAa = { smaaNow ? 2 : (fxaaNow ? 1 : 0) };
         String[] aaLabels = { "Desligado", "FXAA", "SMAA" };
         LinearLayout aaRow = new LinearLayout(activity);
         aaRow.setOrientation(LinearLayout.HORIZONTAL);
         final Button[] aaBtns = new Button[3];
+        final TextView aaNote = new TextView(activity);
+        aaNote.setTextColor(0xFF94A3B8);
+        aaNote.setTextSize(10f);
+
         Runnable refreshAaBtns = () -> {
-            for (int i = 0; i < 3; i++) styleChoiceChip(aaBtns[i], i == curAa[0]);
+            boolean msrOn = (curUpscaler[0] != 0);
+            if (msrOn && curAa[0] == 2) curAa[0] = 0;
+            for (int i = 0; i < 3; i++) {
+                boolean smaaLocked = (msrOn && i == 2);
+                styleChoiceChip(aaBtns[i], !smaaLocked && i == curAa[0]);
+                aaBtns[i].setEnabled(!smaaLocked);
+                aaBtns[i].setClickable(!smaaLocked);
+                aaBtns[i].setFocusable(!smaaLocked);
+                aaBtns[i].setAlpha(smaaLocked ? 0.36f : 1.0f);
+            }
+            aaNote.setText(tr(msrOn
+                ? "SMAA desativado com MSR ativo (FXAA continua disponível)."
+                : "Escolha apenas um modo por vez: FXAA (nativo) ou SMAA (nitidez superior e leve no blit Vulkan)."));
+            aaNote.setTextColor(msrOn ? 0xFFF59E0B : 0xFF94A3B8);
         };
         for (int i = 0; i < 3; i++) {
             final int aaIdx = i;
@@ -992,6 +1137,7 @@ public final class InGameSettingsDrawer {
             ab.setMinimumHeight(dp(30));
             ab.setPadding(dp(6), dp(2), dp(6), dp(2));
             ab.setOnClickListener(v -> {
+                if (curUpscaler[0] != 0 && aaIdx == 2) return;
                 curAa[0] = aaIdx;
                 refreshAaBtns.run();
                 boolean wantFxaa = (aaIdx == 1);
@@ -1008,13 +1154,13 @@ public final class InGameSettingsDrawer {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         aarlp.bottomMargin = dp(6);
         tabBody.addView(aaRow, aarlp);
-        refreshAaBtns.run();
-
-        TextView aaNote = new TextView(activity);
-        aaNote.setText(tr("Escolha apenas um modo por vez: FXAA (nativo) ou SMAA (nitidez superior e leve no blit Vulkan)."));
-        aaNote.setTextColor(0xFF94A3B8);
-        aaNote.setTextSize(10f);
         tabBody.addView(aaNote);
+
+        refreshInterlocksHolder[0] = () -> {
+            refreshModeBtns.run();
+            refreshAaBtns.run();
+        };
+        refreshMsrBtns.run();
 
         /* 4. Limite de FPS ao vivo (30 / 45 / 60 FPS + Havok fMaxTime sync — zero stutter, synced with Launcher!) */
         addDivider();

@@ -2834,6 +2834,23 @@ Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLiveSmaa(JNIEnv* env, jclass cls
 }
 
 JNIEXPORT void JNICALL
+Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLiveUpscalerMode(JNIEnv* env, jclass cls, jint mode) {
+    (void)env; (void)cls;
+    int32_t m = (mode < 0) ? 0 : (mode > 2 ? 2 : (int32_t)mode);
+    static void* s_up_handle = NULL;
+    static pfn_m9_set_sharpen_mode_t s_pfn_up = NULL;
+    if (s_m9_dl_handle) {
+        if (s_up_handle != s_m9_dl_handle) {
+            s_up_handle = s_m9_dl_handle;
+            s_pfn_up = (pfn_m9_set_sharpen_mode_t)dlsym(s_m9_dl_handle, "SkyRecomD3D9SetUpscalerMode");
+        }
+        if (s_pfn_up) {
+            s_pfn_up(m);
+        }
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLiveHudMode(JNIEnv* env, jclass cls, jint mode) {
     (void)env; (void)cls;
     int32_t m = (mode < 0) ? 0 : (mode > 2 ? 2 : (int32_t)mode);

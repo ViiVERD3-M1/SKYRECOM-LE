@@ -1,5 +1,6 @@
 package com.skyrecom.le;
 
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -8,16 +9,21 @@ import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
 import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
@@ -33,6 +39,13 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import org.libsdl.app.HIDDeviceManager;
 import org.libsdl.app.SDLActivity;
 
@@ -53,6 +66,7 @@ public class SkyrimSDLActivity extends SDLActivity {
     public static native void nativeSetLivePostFx(int sharpenPct, int colorProfile);
     public static native void nativeSetLiveSharpenMode(int mode);
     public static native void nativeSetLiveSmaa(boolean enabled);
+    public static native void nativeSetLiveUpscalerMode(int mode);
     public static native void nativeSetLiveHudMode(int mode);
     public static native boolean nativeSetLiveFxaa(String gameRoot, boolean enabled);
     public static native boolean nativeGetLiveFxaa();
@@ -665,6 +679,12 @@ public class SkyrimSDLActivity extends SDLActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_SYSRQ
+                && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0) {
+            captureCleanScreenshot();
+            return true;
+        }
         if (homeBtnOpensDrawer && inGameDrawer != null && isControllerHomeButtonEvent(event)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 inGameDrawer.toggleDrawer(true);
@@ -803,6 +823,7 @@ public class SkyrimSDLActivity extends SDLActivity {
             boolean touchMapOn = i != null && i.getBooleanExtra("touch_map_enabled", false);
             vpadView.touchMapEnabled = touchMapOn;
             vpadView.bindGameRoot(root != null ? root : "");
+            vpadView.setOnScreenshotListener(this::captureCleanScreenshot);
             try {
                 String cfgText = MainActivity.nativeLoadGamepadConfig(root != null ? root : "");
                 vpadView.loadFromSerialized(cfgText);
@@ -1087,6 +1108,126 @@ public class SkyrimSDLActivity extends SDLActivity {
             useMonotonicClock ? "1" : "0",
             ramSaverEnabled ? "1" : "0"
         };
+    }
+
+    private volatile boolean screenshotInFlight = false;
+    private long lastScreenshotMs = 0L;
+
+    /**
+     * Clean native screenshot via Android PixelCopy on the pure Vulkan SurfaceView.
+     * Captures the exact final image (with MSR, Color Boost, Nitidez and SMAA) while
+     * excluding virtual gamepad buttons, telemetry pill and side drawer. Zero overhead
+     * during gameplay and zero extra Android permissions required (MediaStore API 29+).
+     */
+    public void captureCleanScreenshot() {
+        runOnUiThread(() -> {
+            long now = SystemClock.uptimeMillis();
+            if (screenshotInFlight || (now - lastScreenshotMs) < 350L) return;
+            if (mSurface == null || mSurface.getHolder() == null) return;
+            android.view.Surface surf = mSurface.getHolder().getSurface();
+            int w = mSurface.getWidth();
+            int h = mSurface.getHeight();
+            if (surf == null || !surf.isValid() || w <= 0 || h <= 0) {
+                Toast.makeText(this, LauncherI18n.t(this, "Falha ao capturar tela."), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            screenshotInFlight = true;
+            lastScreenshotMs = now;
+            final Bitmap bmp;
+            try {
+                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            } catch (Throwable oom) {
+                screenshotInFlight = false;
+                Toast.makeText(this, LauncherI18n.t(this, "Falha ao capturar tela."), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                PixelCopy.request(mSurface, bmp, copyResult -> {
+                    if (copyResult != PixelCopy.SUCCESS) {
+                        bmp.recycle();
+                        screenshotInFlight = false;
+                        Toast.makeText(this, LauncherI18n.t(this, "Falha ao capturar tela."), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    Thread saveThread = new Thread(() -> {
+                        boolean ok = false;
+                        try {
+                            /* Force opaque alpha=0xFF on all pixels so D3D9 backbuffer alpha masks
+                             * (sky/bloom) NEVER render transparent/grey in the saved PNG! */
+                            int bw = bmp.getWidth(), bh = bmp.getHeight();
+                            int[] rowBuf = new int[bw];
+                            for (int y = 0; y < bh; y++) {
+                                bmp.getPixels(rowBuf, 0, bw, 0, y, bw, 1);
+                                for (int x = 0; x < bw; x++) rowBuf[x] |= 0xFF000000;
+                                bmp.setPixels(rowBuf, 0, bw, 0, y, bw, 1);
+                            }
+                            bmp.setHasAlpha(false);
+
+                            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+                            String fileName = "SKYRECOM_" + stamp + ".png";
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                ContentValues cv = new ContentValues();
+                                cv.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+                                cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                                cv.put(MediaStore.Images.Media.RELATIVE_PATH,
+                                    Environment.DIRECTORY_PICTURES + "/SKYRECOM LE");
+                                cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+                                Uri uri = getContentResolver().insert(
+                                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                                if (uri != null) {
+                                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                                        if (os != null && bmp.compress(Bitmap.CompressFormat.PNG, 100, os)) {
+                                            ok = true;
+                                        }
+                                    }
+                                    if (ok) {
+                                        ContentValues done = new ContentValues();
+                                        done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                                        getContentResolver().update(uri, done, null, null);
+                                    } else {
+                                        try { getContentResolver().delete(uri, null, null); } catch (Throwable ignored) {}
+                                    }
+                                }
+                            } else {
+                                File dir = new File(
+                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                                    "SKYRECOM LE");
+                                if (!dir.exists()) dir.mkdirs();
+                                File outFile = new File(dir, fileName);
+                                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                    if (bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                                        ok = true;
+                                    }
+                                }
+                                if (ok) {
+                                    MediaScannerConnection.scanFile(
+                                        this, new String[]{ outFile.getAbsolutePath() },
+                                        new String[]{ "image/png" }, null);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                            ok = false;
+                        } finally {
+                            try { bmp.recycle(); } catch (Throwable ignored) {}
+                            screenshotInFlight = false;
+                        }
+                        final boolean savedOk = ok;
+                        runOnUiThread(() -> Toast.makeText(
+                            this,
+                            LauncherI18n.t(this, savedOk
+                                ? "Captura salva em Pictures/SKYRECOM LE"
+                                : "Falha ao capturar tela."),
+                            Toast.LENGTH_SHORT).show());
+                    }, "skyrecom-screenshot");
+                    saveThread.setDaemon(true);
+                    saveThread.start();
+                }, new Handler(Looper.getMainLooper()));
+            } catch (Throwable t) {
+                try { bmp.recycle(); } catch (Throwable ignored) {}
+                screenshotInFlight = false;
+                Toast.makeText(this, LauncherI18n.t(this, "Falha ao capturar tela."), Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     @Override

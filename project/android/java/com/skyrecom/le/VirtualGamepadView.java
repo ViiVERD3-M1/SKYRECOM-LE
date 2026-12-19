@@ -236,6 +236,7 @@ public class VirtualGamepadView extends View {
     }
 
     public static final KeyCatalogEntry[] KEY_CATALOG = {
+        new KeyCatalogEntry("Print (Captura)",    "PRT",  0xB7),
         new KeyCatalogEntry("Inventário (I)",     "INV",  0x17),
         new KeyCatalogEntry("Mapa (M)",           "MAP",  0x32),
         new KeyCatalogEntry("Diário / Journal (J)","JOUR",0x24),
@@ -263,6 +264,16 @@ public class VirtualGamepadView extends View {
         new KeyCatalogEntry("Atalho 7",           "7",    0x08),
         new KeyCatalogEntry("Atalho 8",           "8",    0x09),
         /* Teclas livres no Skyrim LE vanilla (controlmap.txt verificado) para mapear mods / MCM */
+        new KeyCatalogEntry("Tecla F1 (Mod)",     "F1",   0x3B),
+        new KeyCatalogEntry("Tecla F2 (Mod)",     "F2",   0x3C),
+        new KeyCatalogEntry("Tecla F3 (Mod)",     "F3",   0x3D),
+        new KeyCatalogEntry("Tecla F4 (Mod)",     "F4",   0x3E),
+        new KeyCatalogEntry("Tecla F6 (Mod)",     "F6",   0x40),
+        new KeyCatalogEntry("Tecla F7 (Mod)",     "F7",   0x41),
+        new KeyCatalogEntry("Tecla F8 (Mod)",     "F8",   0x42),
+        new KeyCatalogEntry("Tecla F10 (Mod)",    "F10",  0x44),
+        new KeyCatalogEntry("Tecla F11 (Mod)",    "F11",  0x57),
+        new KeyCatalogEntry("Tecla F12 (Mod)",    "F12",  0x58),
         new KeyCatalogEntry("Tecla B (Mod)",      "B",    0x30),
         new KeyCatalogEntry("Tecla G (Mod)",      "G",    0x22),
         new KeyCatalogEntry("Tecla H (Mod)",      "H",    0x23),
@@ -366,6 +377,8 @@ public class VirtualGamepadView extends View {
     private boolean hiddenByPhysical = false;
 
     /* Touch-Screen Camera state (completely decoupled from Right Stick!) */
+    private Runnable onScreenshotListener = null;
+    public void setOnScreenshotListener(Runnable listener) { this.onScreenshotListener = listener; }
     private int touchCamPointerId = -1;
     private float touchCamLastX = 0f, touchCamLastY = 0f;
     private float touchCamRemX = 0f, touchCamRemY = 0f;
@@ -1455,6 +1468,10 @@ public class VirtualGamepadView extends View {
                     if (!nextDik[d]) {
                         try { nativeToggleConsole(); } catch (Throwable ignored) {}
                     }
+                } else if (d == 0xB7) {
+                    if (!nextDik[d] && onScreenshotListener != null) {
+                        onScreenshotListener.run();
+                    }
                 } else {
                     try { nativeSendVirtualKey(d, nextDik[d]); } catch (Throwable ignored) {}
                 }
@@ -1473,10 +1490,10 @@ public class VirtualGamepadView extends View {
         boolean needRedraw = (visBtns != lastDrawnBtns)
             || (keyHash != lastDrawnKeyHash)
             || (leftStickAutoSprint != lastDrawnAutoSprint)
-            || Math.abs(lStickX - lastDrawnLx) > 0.015f || Math.abs(lStickY - lastDrawnLy) > 0.015f
-            || Math.abs(rStickX - lastDrawnRx) > 0.015f || Math.abs(rStickY - lastDrawnRy) > 0.015f
-            || Math.abs(dialAngleRad - lastDrawnDial) > 0.015f
-            || Math.abs(cylAngleRad - lastDrawnCyl) > 0.015f;
+            || Math.abs(lStickX - lastDrawnLx) > 0.032f || Math.abs(lStickY - lastDrawnLy) > 0.032f
+            || Math.abs(rStickX - lastDrawnRx) > 0.032f || Math.abs(rStickY - lastDrawnRy) > 0.032f
+            || Math.abs(dialAngleRad - lastDrawnDial) > 0.020f
+            || Math.abs(cylAngleRad - lastDrawnCyl) > 0.020f;
         if (needRedraw) {
             lastDrawnBtns = visBtns;
             lastDrawnKeyHash = keyHash;
@@ -1649,13 +1666,17 @@ public class VirtualGamepadView extends View {
                         }
                     } else if (!cursorMenuOpen && rightStickTouchCamera && p == touchCamPointerId) {
                         float minDim = Math.max(120f, Math.min(getWidth(), getHeight()));
-                        float maxStep = minDim * 0.75f;
+                        float maxStep = minDim * 0.35f;
                         if (screenCamNative) {
-                            /* Native Mobile Touch Camera (zero mouse emulation, zero analog emulation):
-                             * Measures physical finger distance in cm (via xdpi/ydpi) & real velocity (cm/s),
-                             * applies adaptive micro-tremor anchor for slow precision aiming + smooth
-                             * progressive speed curve for effortless 180-deg flick turns, and feeds exact
-                             * radians directly into Skyrim's PlayerControls camera rotation pipeline. */
+                            /* Native Mobile Touch Camera (AAA Mobile FPS Grade — Issue #4 Multi-Touch Fix):
+                             * 1) Multi-touch zero-delta isolation: when Left Stick fires ACTION_MOVE while
+                             *    the camera finger has zero displacement, never overwrite touchCamLastTimeMs
+                             *    or decay velocity/filter state (fixes stutter/freeze while walking + aiming).
+                             * 2) Batch-accumulates historical samples with jump rejection & sub-pixel
+                             *    micro-anchor preservation (zero dropped micro-aim on 120–240 Hz panels).
+                             * 3) Poll-rate-independent 1-Euro velocity smoothing (filters velocity cm/s
+                             *    instead of raw delta, then integrates by dtSec) -> immune to irregular
+                             *    multi-touch packet timing across 60 Hz budget & 240 Hz flagship screens. */
                             DisplayMetrics dm = getResources().getDisplayMetrics();
                             float density = Math.max(1.0f, dm.density);
                             float xdpi = (dm.xdpi >= 120f && dm.xdpi <= 640f) ? dm.xdpi : (density * 160f);
@@ -1664,57 +1685,82 @@ public class VirtualGamepadView extends View {
                             float pxPerCmY = ydpi / 2.54f;
                             float sensMul = screenCamNativeSens / CAM_SENS_DEFAULT;
                             int hist = ev.getHistorySize();
-                            float totalYawRad = 0f, totalPitchRad = 0f;
+                            float sumDx = 0f, sumDy = 0f;
+                            float curX = touchCamLastX, curY = touchCamLastY;
+                            long  lastMoveTime = touchCamLastTimeMs;
                             for (int h = 0; h <= hist; h++) {
                                 float sx = (h < hist) ? ev.getHistoricalX(i, h) : ev.getX(i);
                                 float sy = (h < hist) ? ev.getHistoricalY(i, h) : ev.getY(i);
                                 long  st = (h < hist) ? ev.getHistoricalEventTime(h) : ev.getEventTime();
-                                float dx = sx - touchCamLastX;
-                                float dy = sy - touchCamLastY;
-                                float dtSec = (touchCamLastTimeMs > 0L && st > touchCamLastTimeMs)
-                                    ? ((st - touchCamLastTimeMs) * 0.001f) : 0.008f;
-                                if (dtSec < 0.002f) dtSec = 0.002f;
-                                if (dtSec > 0.050f) dtSec = 0.050f;
-                                touchCamLastTimeMs = st;
-
-                                if (Math.abs(dx) >= maxStep || Math.abs(dy) >= maxStep) {
+                                float stepDx = sx - curX;
+                                float stepDy = sy - curY;
+                                if (stepDx == 0f && stepDy == 0f) continue;
+                                curX = sx;
+                                curY = sy;
+                                lastMoveTime = st;
+                                if (Math.abs(stepDx) >= maxStep || Math.abs(stepDy) >= maxStep) {
+                                    /* Hardware ghost jump: re-anchor silently without injecting spin */
                                     touchCamLastX = sx;
                                     touchCamLastY = sy;
+                                    touchCamLastTimeMs = st;
                                     continue;
                                 }
-                                float distDp = (float) Math.hypot(dx, dy) / density;
-                                if (distDp < 0.22f && touchCamSpeedEma < 2.5f) {
-                                    touchCamFiltDx *= 0.55f;
-                                    touchCamFiltDy *= 0.55f;
-                                    touchCamSpeedEma *= 0.70f;
-                                    continue;
-                                }
-                                touchCamLastX = sx;
-                                touchCamLastY = sy;
-
-                                float dxCm = dx / pxPerCmX;
-                                float dyCm = dy / pxPerCmY;
-                                float distCm = (float) Math.hypot(dxCm, dyCm);
-                                float instSpeed = distCm / dtSec;
-                                touchCamSpeedEma = touchCamSpeedEma + (instSpeed - touchCamSpeedEma) * 0.35f;
-
-                                /* Smoothstep progressive mobile curve (calibrated 4x finer to Skyrim's
-                                 * internal TESCameraState angular multiplier so 40% default = sweet spot):
-                                 * Slow (<= 2.5 cm/s): ~6.8 units/cm (surgical bow/magic aim)
-                                 * Fast (>= 22 cm/s):  ~24.4 units/cm (smooth 180-deg flick in ~2 cm) */
-                                float u = clamp((touchCamSpeedEma - 2.5f) / 19.5f, 0f, 1f);
-                                float smoothU = u * u * (3f - 2f * u);
-                                float degPerCm = (6.8f + 17.6f * smoothU) * sensMul;
-
-                                /* Velocity-adaptive 1-Euro style micro-smoothing: silky slow, raw instant fast */
-                                float alpha = clamp(0.38f + smoothU * 0.62f, 0.38f, 1.0f);
-                                touchCamFiltDx = touchCamFiltDx + (dxCm - touchCamFiltDx) * alpha;
-                                touchCamFiltDy = touchCamFiltDy + (dyCm - touchCamFiltDy) * alpha;
-
-                                float radPerDeg = (float) (Math.PI / 180.0);
-                                totalYawRad   += (touchCamFiltDx * degPerCm) * radPerDeg;
-                                totalPitchRad += (touchCamFiltDy * degPerCm * 0.78f) * radPerDeg;
+                                sumDx += stepDx;
+                                sumDy += stepDy;
                             }
+                            if (sumDx == 0f && sumDy == 0f) {
+                                /* Left-Stick-only multi-touch packet: preserve camera timing & EMA untouched */
+                                continue;
+                            }
+                            float distDp = (float) Math.hypot(sumDx, sumDy) / density;
+                            if (distDp < 0.16f && touchCamSpeedEma < 1.8f) {
+                                /* Capacitive micro-tremor anchor: keep touchCamLastX/Y so sub-pixel drift
+                                 * accumulates cleanly until finger intentionally moves > 0.16 dp. */
+                                continue;
+                            }
+                            touchCamLastX = curX;
+                            touchCamLastY = curY;
+
+                            long rawDtMs = (touchCamLastTimeMs > 0L && lastMoveTime > touchCamLastTimeMs)
+                                ? (lastMoveTime - touchCamLastTimeMs) : 8L;
+                            touchCamLastTimeMs = lastMoveTime;
+                            if (rawDtMs > 120L) {
+                                /* Finger paused >120ms then resumed: clear stale velocity inertia */
+                                touchCamSpeedEma = 0f;
+                                touchCamFiltDx = 0f;
+                                touchCamFiltDy = 0f;
+                                rawDtMs = 16L;
+                            }
+                            float dtSec = clamp(rawDtMs * 0.001f, 0.004f, 0.050f);
+
+                            float dxCm = sumDx / pxPerCmX;
+                            float dyCm = sumDy / pxPerCmY;
+                            float vxCm = dxCm / dtSec;
+                            float vyCm = dyCm / dtSec;
+                            float instSpeed = (float) Math.hypot(vxCm, vyCm);
+
+                            /* Poll-rate-independent velocity EMA */
+                            float velAlpha = 1f - (float) Math.exp(-dtSec * 28.0);
+                            touchCamSpeedEma += (instSpeed - touchCamSpeedEma) * velAlpha;
+
+                            /* Smoothstep progressive mobile curve (calibrated to Skyrim's angular scale):
+                             * Slow (<= 2.5 cm/s): ~6.8 deg/cm (surgical bow/magic aim)
+                             * Fast (>= 22 cm/s):  ~24.4 deg/cm (effortless 180-deg flick turn) */
+                            float u = clamp((touchCamSpeedEma - 2.5f) / 19.5f, 0f, 1f);
+                            float smoothU = u * u * (3f - 2f * u);
+                            float degPerCm = (6.8f + 17.6f * smoothU) * sensMul;
+
+                            /* Velocity-space 1-Euro adaptive filter: silky slow, raw instant fast */
+                            float cutoffHz = 16.0f + smoothU * 96.0f;
+                            float filtAlpha = 1f - (float) Math.exp(-dtSec * cutoffHz);
+                            touchCamFiltDx += (vxCm - touchCamFiltDx) * filtAlpha;
+                            touchCamFiltDy += (vyCm - touchCamFiltDy) * filtAlpha;
+
+                            float effDxCm = touchCamFiltDx * dtSec;
+                            float effDyCm = touchCamFiltDy * dtSec;
+                            float radPerDeg = (float) (Math.PI / 180.0);
+                            float totalYawRad   = (effDxCm * degPerCm) * radPerDeg;
+                            float totalPitchRad = (effDyCm * degPerCm * 0.78f) * radPerDeg;
                             if (Math.abs(totalYawRad) > 1.0e-5f || Math.abs(totalPitchRad) > 1.0e-5f) {
                                 try { nativeInjectNativeTouchCameraRadians(totalYawRad, totalPitchRad); } catch (Throwable ignored) {}
                                 movedCursor = true;
@@ -1725,6 +1771,7 @@ public class VirtualGamepadView extends View {
                             float cxPos = ev.getX(i), cyPos = ev.getY(i);
                             float dx = cxPos - touchCamLastX;
                             float dy = cyPos - touchCamLastY;
+                            if (dx == 0f && dy == 0f) continue;
                             touchCamLastX = cxPos;
                             touchCamLastY = cyPos;
                             if (Math.abs(dx) < maxStep && Math.abs(dy) < maxStep) {
@@ -1740,40 +1787,42 @@ public class VirtualGamepadView extends View {
                                 }
                             }
                         } else {
-                            /* Mouse + "Aprimorar Precisão" ON */
+                            /* Mouse + "Aprimorar Precisão" ON (with multi-touch zero-delta isolation) */
                             float countsPerPx = (11500f / minDim) * screenCamSensitivity;
                             float density = Math.max(1.0f, getResources().getDisplayMetrics().density);
                             int hist = ev.getHistorySize();
-                            float sumEffDx = 0f, sumEffDy = 0f;
+                            float sumDx = 0f, sumDy = 0f;
+                            float curX = touchCamLastX, curY = touchCamLastY;
                             for (int h = 0; h <= hist; h++) {
                                 float sx = (h < hist) ? ev.getHistoricalX(i, h) : ev.getX(i);
                                 float sy = (h < hist) ? ev.getHistoricalY(i, h) : ev.getY(i);
-                                float dx = sx - touchCamLastX;
-                                float dy = sy - touchCamLastY;
-                                if (Math.abs(dx) >= maxStep || Math.abs(dy) >= maxStep) {
+                                float stepDx = sx - curX;
+                                float stepDy = sy - curY;
+                                if (stepDx == 0f && stepDy == 0f) continue;
+                                curX = sx;
+                                curY = sy;
+                                if (Math.abs(stepDx) >= maxStep || Math.abs(stepDy) >= maxStep) {
                                     touchCamLastX = sx;
                                     touchCamLastY = sy;
                                     continue;
                                 }
-                                float distDp = (float) Math.hypot(dx, dy) / density;
-                                if (distDp < 0.28f) {
-                                    /* Hold anchor while within capacitive noise floor (~0.28 dp) */
-                                    touchCamFiltDx *= 0.5f;
-                                    touchCamFiltDy *= 0.5f;
-                                    continue;
-                                }
-                                touchCamLastX = sx;
-                                touchCamLastY = sy;
-                                float alpha = clamp(0.32f + (distDp / 5.5f) * 0.68f, 0.32f, 1.0f);
-                                touchCamFiltDx = touchCamFiltDx + (dx - touchCamFiltDx) * alpha;
-                                touchCamFiltDy = touchCamFiltDy + (dy - touchCamFiltDy) * alpha;
-                                float microScale = (distDp < 3.0f) ? (0.72f + (distDp / 3.0f) * 0.28f) : 1.0f;
-                                sumEffDx += touchCamFiltDx * microScale;
-                                sumEffDy += touchCamFiltDy * microScale;
+                                sumDx += stepDx;
+                                sumDy += stepDy;
                             }
-                            if (sumEffDx != 0f || sumEffDy != 0f) {
-                                float fdx = sumEffDx * countsPerPx + touchCamRemX;
-                                float fdy = sumEffDy * countsPerPx + touchCamRemY;
+                            if (sumDx == 0f && sumDy == 0f) continue;
+                            float distDp = (float) Math.hypot(sumDx, sumDy) / density;
+                            if (distDp < 0.22f) continue;
+                            touchCamLastX = curX;
+                            touchCamLastY = curY;
+                            float alpha = clamp(0.36f + (distDp / 5.0f) * 0.64f, 0.36f, 1.0f);
+                            touchCamFiltDx += (sumDx - touchCamFiltDx) * alpha;
+                            touchCamFiltDy += (sumDy - touchCamFiltDy) * alpha;
+                            float microScale = (distDp < 3.0f) ? (0.75f + (distDp / 3.0f) * 0.25f) : 1.0f;
+                            float effDx = touchCamFiltDx * microScale;
+                            float effDy = touchCamFiltDy * microScale;
+                            if (effDx != 0f || effDy != 0f) {
+                                float fdx = effDx * countsPerPx + touchCamRemX;
+                                float fdy = effDy * countsPerPx + touchCamRemY;
                                 int mdx = Math.round(fdx);
                                 int mdy = Math.round(fdy);
                                 touchCamRemX = fdx - mdx;

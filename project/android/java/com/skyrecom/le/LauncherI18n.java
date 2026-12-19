@@ -1550,6 +1550,68 @@ public final class LauncherI18n {
             + "• ModSanity — Концептуальный ориентир (clean-room, без копирования кода) для архитектуры менеджера модов Skyrim и установщика FOMOD (ModuleConfig.xml / info.xml).\n"
             + "• SKSE 1.7.3 (Иэн Паттерсон, Стивен Эйбел и команда SKSE) и SkyUI (schlangster) — Спецификация ABI/Scaleform/Papyrus для clean-room слоя совместимости.\n"
             + "• Инструменты анализа и сборки на ПК (вне APK): Ghidra (NSA), LLVM/Clang/Android NDK, Slang, Capstone, Unicorn Engine (только дифференциальные тесты на ПК), pefile и pyelftools.");
+
+        /* ==================== MSR, PRINT SCREEN & FREE F-KEYS ==================== */
+        add("Super Resolução (MSR)",
+            "Super Resolution (MSR)",
+            "Super Resolución (MSR)",
+            "Супер-разрешение (MSR)");
+        add("Equilibrado", "Balanced", "Equilibrado", "Баланс");
+        add("Qualidade", "Quality", "Calidad", "Качество");
+        add("Upscaling FP16 em 1 passada para mobile — melhora bordas, cenário e legendas em resoluções menores",
+            "1-pass mobile FP16 upscaling — sharpens edges, world detail and subtitles at lower resolutions",
+            "Escalado FP16 móvil en 1 pasada — mejora bordes, escenario y subtítulos en resoluciones menores",
+            "Однопроходный мобильный FP16-апскейлинг — улучшает чёткость границ, мира и субтитров на низких разрешениях");
+        add("Upscaling FP16 em 1 passada para bordas e legendas mais nítidas em resoluções menores.",
+            "1-pass FP16 upscaling for sharper edges and subtitles at lower resolutions.",
+            "Escalado FP16 en 1 pasada para bordes y subtítulos más nítidos en resoluciones menores.",
+            "Однопроходный FP16-апскейлинг для более чётких границ и субтитров на низких разрешениях.");
+        add("Intensidade da nitidez integrada ao MSR (zero custo extra)",
+            "MSR integrated sharpening strength (zero extra cost)",
+            "Intensidad de nitidez integrada en MSR (sin costo extra)",
+            "Сила встроенной резкости MSR (без доп. нагрузки)");
+        add("Desativado com MSR ativo",
+            "Disabled while MSR is active",
+            "Desactivado con MSR activo",
+            "Отключено при активном MSR");
+        add("FXAA disponível — SMAA desativado com MSR ativo",
+            "FXAA available — SMAA disabled while MSR is active",
+            "FXAA disponible — SMAA desactivado con MSR activo",
+            "FXAA доступен — SMAA отключён при активном MSR");
+        add("SMAA desativado com MSR ativo (FXAA continua disponível).",
+            "SMAA disabled while MSR is active (FXAA remains available).",
+            "SMAA desactivado con MSR activo (FXAA sigue disponible).",
+            "SMAA отключён при активном MSR (FXAA остаётся доступным).");
+        add("Capturar Tela (Print)",
+            "Take Screenshot (Print)",
+            "Capturar Pantalla (Print)",
+            "Снимок экрана (Print)");
+        add("Print (Captura)",
+            "Print (Screenshot)",
+            "Print (Captura)",
+            "Print (Скриншот)");
+        add("Captura salva em Pictures/SKYRECOM LE",
+            "Screenshot saved to Pictures/SKYRECOM LE",
+            "Captura guardada en Pictures/SKYRECOM LE",
+            "Скриншот сохранён в Pictures/SKYRECOM LE");
+        add("Falha ao capturar tela.",
+            "Failed to capture screenshot.",
+            "Error al capturar pantalla.",
+            "Не удалось сделать скриншот.");
+        add("Usa o sistema nativo de QuickSave / QuickLoad do Skyrim. A captura de tela salva uma imagem limpa em Pictures/SKYRECOM LE sem os controles na tela.",
+            "Uses Skyrim's native QuickSave / QuickLoad system. Screenshot saves a clean image to Pictures/SKYRECOM LE without on-screen controls.",
+            "Usa el sistema nativo de QuickSave / QuickLoad de Skyrim. La captura guarda una imagen limpia en Pictures/SKYRECOM LE sin controles en pantalla.",
+            "Использует встроенную систему QuickSave / QuickLoad в Skyrim. Скриншот сохраняет чистое изображение в Pictures/SKYRECOM LE без экранных кнопок.");
+        add("Tecla F1 (Mod)",  "Key F1 (Mod)",  "Tecla F1 (Mod)",  "Клавиша F1 (Мод)");
+        add("Tecla F2 (Mod)",  "Key F2 (Mod)",  "Tecla F2 (Mod)",  "Клавиша F2 (Мод)");
+        add("Tecla F3 (Mod)",  "Key F3 (Mod)",  "Tecla F3 (Mod)",  "Клавиша F3 (Мод)");
+        add("Tecla F4 (Mod)",  "Key F4 (Mod)",  "Tecla F4 (Mod)",  "Клавиша F4 (Мод)");
+        add("Tecla F6 (Mod)",  "Key F6 (Mod)",  "Tecla F6 (Mod)",  "Клавиша F6 (Мод)");
+        add("Tecla F7 (Mod)",  "Key F7 (Mod)",  "Tecla F7 (Mod)",  "Клавиша F7 (Мод)");
+        add("Tecla F8 (Mod)",  "Key F8 (Mod)",  "Tecla F8 (Mod)",  "Клавиша F8 (Мод)");
+        add("Tecla F10 (Mod)", "Key F10 (Mod)", "Tecla F10 (Mod)", "Клавиша F10 (Мод)");
+        add("Tecla F11 (Mod)", "Key F11 (Mod)", "Tecla F11 (Mod)", "Клавиша F11 (Мод)");
+        add("Tecla F12 (Mod)", "Key F12 (Mod)", "Tecla F12 (Mod)", "Клавиша F12 (Мод)");
     }
 
     private static void add(String pt, String en, String es, String ru) {

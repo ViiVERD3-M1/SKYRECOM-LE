@@ -2006,6 +2006,334 @@ static void bridge_GetOpenFileNameA(void)   { pe_stdcall_ret(0u, 4u); }
 static void bridge_GetSaveFileNameA(void)   { pe_stdcall_ret(0u, 4u); }
 static void bridge_SetWindowsHookExW(void)  { pe_stdcall_ret(0u, 16u); }
 
+/* ============================================================================
+ * SKSE Plugin Compatibility Expansion (FISS, MinimalHUD, CobbBugFixes,
+ * LoadGameFix, havok_fix — lock-free, zero-allocation real Win32 semantics)
+ * ============================================================================ */
+
+/* KERNEL32.dll!HeapValidate(HANDLE hHeap, DWORD dwFlags, LPCVOID lpMem) */
+static void bridge_HeapValidate(void) {
+    uint32_t hHeap = pe_arg32(0);
+    uint32_t lpMem = pe_arg32(2);
+    if (hHeap == 0u) { pe_stdcall_ret(0u, 12u); return; }
+    if (lpMem != 0u && !skyrecom_memory_is_readable(lpMem, 1u)) {
+        pe_stdcall_ret(0u, 12u);
+        return;
+    }
+    pe_stdcall_ret(1u, 12u);
+}
+
+/* KERNEL32.dll!HeapQueryInformation(hHeap, infoClass, buf, bufLen, outLen) */
+static void bridge_HeapQueryInformation(void) {
+    uint32_t hHeap     = pe_arg32(0);
+    uint32_t infoClass = pe_arg32(1);
+    uint32_t buf_va    = pe_arg32(2);
+    uint32_t buf_len   = pe_arg32(3);
+    uint32_t retlen_va = pe_arg32(4);
+    if (hHeap == 0u) { pe_stdcall_ret(0u, 20u); return; }
+    if (retlen_va) {
+        uint32_t* rl = (uint32_t*)guest_to_host_checked(retlen_va, 4u, 1);
+        if (rl) *rl = 4u;
+    }
+    if (infoClass == 0u /* HeapCompatibilityInformation */) {
+        if (buf_va && buf_len >= 4u) {
+            uint32_t* out = (uint32_t*)guest_to_host_checked(buf_va, 4u, 1);
+            if (!out) { pe_stdcall_ret(0u, 20u); return; }
+            *out = 2u; /* Low-Fragmentation Heap */
+            pe_stdcall_ret(1u, 20u);
+            return;
+        }
+        pe_stdcall_ret(0u, 20u);
+        return;
+    }
+    if (buf_va && buf_len >= 4u) {
+        uint32_t* out = (uint32_t*)guest_to_host_checked(buf_va, 4u, 1);
+        if (out) *out = 0u;
+    }
+    pe_stdcall_ret(1u, 20u);
+}
+
+/* KERNEL32.dll!SetConsoleCtrlHandler(PHANDLER_ROUTINE, BOOL) */
+static void bridge_SetConsoleCtrlHandler(void) {
+    pe_stdcall_ret(1u, 8u);
+}
+
+/* KERNEL32.dll!FatalAppExitA / FatalAppExitW (void __stdcall, 2 args) */
+static void bridge_FatalAppExitA(void) {
+    const char* msg = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    fprintf(stderr, "[SKYRECOM:KERNEL32] FatalAppExitA: %s\n", msg ? msg : "(null)");
+    fflush(stderr);
+    pe_stdcall_ret(0u, 8u);
+}
+static void bridge_FatalAppExitW(void) {
+    char msg[256];
+    w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0), msg, sizeof(msg));
+    fprintf(stderr, "[SKYRECOM:KERNEL32] FatalAppExitW: %s\n", msg[0] ? msg : "(null)");
+    fflush(stderr);
+    pe_stdcall_ret(0u, 8u);
+}
+
+/* KERNEL32.dll!SetProcessAffinityMask(HANDLE hProcess, DWORD_PTR dwMask) */
+static void bridge_SetProcessAffinityMask(void) {
+    /* Accept cleanly without disturbing our tuned ARM64 big.LITTLE core pinning */
+    pe_stdcall_ret(1u, 8u);
+}
+
+/* KERNEL32.dll!IsBadReadPtr / IsBadWritePtr / IsBadCodePtr / IsBadStringPtrA/W */
+static void bridge_IsBadReadPtr(void) {
+    uint32_t lp  = pe_arg32(0);
+    uint32_t ucb = pe_arg32(1);
+    if (ucb == 0u) { pe_stdcall_ret(0u, 8u); return; }
+    uint32_t bad = (lp == 0u || !skyrecom_memory_is_readable(lp, ucb)) ? 1u : 0u;
+    pe_stdcall_ret(bad, 8u);
+}
+static void bridge_IsBadWritePtr(void) {
+    uint32_t lp  = pe_arg32(0);
+    uint32_t ucb = pe_arg32(1);
+    if (ucb == 0u) { pe_stdcall_ret(0u, 8u); return; }
+    uint32_t bad = (lp == 0u || !skyrecom_memory_is_writable(lp, ucb)) ? 1u : 0u;
+    pe_stdcall_ret(bad, 8u);
+}
+static void bridge_IsBadCodePtr(void) {
+    uint32_t lp = pe_arg32(0);
+    uint32_t bad = (lp == 0u || !skyrecom_memory_is_readable(lp, 1u)) ? 1u : 0u;
+    pe_stdcall_ret(bad, 4u);
+}
+static void bridge_IsBadStringPtrA(void) {
+    uint32_t lp  = pe_arg32(0);
+    uint32_t max = pe_arg32(1);
+    if (max == 0u) { pe_stdcall_ret(0u, 8u); return; }
+    if (lp == 0u)  { pe_stdcall_ret(1u, 8u); return; }
+    uint32_t lim = (max > 65536u) ? 65536u : max;
+    for (uint32_t i = 0u; i < lim; ) {
+        uint32_t va = lp + i;
+        uint32_t page_rem = 4096u - (va & 4095u);
+        uint32_t chunk = (lim - i < page_rem) ? (lim - i) : page_rem;
+        const char* p = (const char*)guest_to_host_checked(va, chunk, 0);
+        if (!p) { pe_stdcall_ret(1u, 8u); return; }
+        if (memchr(p, 0, chunk) != NULL) { pe_stdcall_ret(0u, 8u); return; }
+        i += chunk;
+    }
+    pe_stdcall_ret(0u, 8u);
+}
+static void bridge_IsBadStringPtrW(void) {
+    uint32_t lp  = pe_arg32(0);
+    uint32_t max = pe_arg32(1);
+    if (max == 0u) { pe_stdcall_ret(0u, 8u); return; }
+    if (lp == 0u)  { pe_stdcall_ret(1u, 8u); return; }
+    uint32_t lim = (max > 32768u) ? 32768u : max;
+    for (uint32_t i = 0u; i < lim; ++i) {
+        const uint16_t* p = (const uint16_t*)guest_to_host_checked(lp + i * 2u, 2u, 0);
+        if (!p) { pe_stdcall_ret(1u, 8u); return; }
+        if (*p == 0u) { pe_stdcall_ret(0u, 8u); return; }
+    }
+    pe_stdcall_ret(0u, 8u);
+}
+
+/* KERNEL32.dll!MoveFileExA & ReplaceFileA / ReplaceFileW */
+static void bridge_MoveFileExA(void) {
+    const char* src = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    const char* dst = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    if (!src || !dst) { pe_stdcall_ret(0u, 12u); return; }
+    pe_stdcall_ret(skyrecom_move_file_a(src, dst) ? 1u : 0u, 12u);
+}
+static void bridge_ReplaceFileA(void) {
+    const char* replaced    = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    const char* replacement = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    const char* backup      = pe_arg32(2) ? (const char*)guest_to_host_checked(pe_arg32(2), 1u, 0) : NULL;
+    if (!replaced || !replacement) { pe_stdcall_ret(0u, 24u); return; }
+    if (backup && backup[0]) {
+        skyrecom_copy_file_a(replaced, backup, 0);
+    }
+    pe_stdcall_ret(skyrecom_move_file_a(replacement, replaced) ? 1u : 0u, 24u);
+}
+static void bridge_ReplaceFileW(void) {
+    char replaced[512], replacement[512], backup[512];
+    w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(0), 2u, 0), replaced, sizeof(replaced));
+    w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0), replacement, sizeof(replacement));
+    backup[0] = '\0';
+    if (pe_arg32(2)) {
+        w16_to_ascii((const uint16_t*)guest_to_host_checked(pe_arg32(2), 2u, 0), backup, sizeof(backup));
+    }
+    if (!replaced[0] || !replacement[0]) { pe_stdcall_ret(0u, 24u); return; }
+    if (backup[0]) {
+        skyrecom_copy_file_a(replaced, backup, 0);
+    }
+    pe_stdcall_ret(skyrecom_move_file_a(replacement, replaced) ? 1u : 0u, 24u);
+}
+
+/* KERNEL32.dll!OpenProcess / WriteProcessMemory / ReadProcessMemory (self-process patching) */
+static void bridge_OpenProcess(void) {
+    uint32_t pid = pe_arg32(2);
+    /* Current Skyrim guest PID is 0x1337 (matches win32_imports.c GetCurrentProcessId) */
+    uint32_t h = (pid == 0x1337u) ? 0xFFFFFFFFu : 0u;
+    pe_stdcall_ret(h, 12u);
+}
+static void bridge_WriteProcessMemory(void) {
+    uint32_t hProc    = pe_arg32(0);
+    uint32_t base_va  = pe_arg32(1);
+    uint32_t src_va   = pe_arg32(2);
+    uint32_t n_size   = pe_arg32(3);
+    uint32_t out_va   = pe_arg32(4);
+    uint32_t* out_cnt = out_va ? (uint32_t*)guest_to_host_checked(out_va, 4u, 1) : NULL;
+    if (out_cnt) *out_cnt = 0u;
+    if (hProc != 0xFFFFFFFFu || !base_va || !src_va) { pe_stdcall_ret(0u, 20u); return; }
+    if (n_size == 0u) { pe_stdcall_ret(1u, 20u); return; }
+    const void* src = guest_to_host_checked(src_va, n_size, 0);
+    if (!src) { pe_stdcall_ret(0u, 20u); return; }
+    DWORD old_prot = 0u;
+    int changed_prot = 0;
+    void* dst = guest_to_host_checked(base_va, n_size, 1);
+    if (!dst) {
+        if (skyrecom_virtual_protect(base_va, n_size, 0x40u /* PAGE_EXECUTE_READWRITE */, &old_prot)) {
+            changed_prot = 1;
+            dst = guest_to_host_checked(base_va, n_size, 1);
+        }
+    }
+    if (!dst) { pe_stdcall_ret(0u, 20u); return; }
+    memcpy(dst, src, n_size);
+    if (changed_prot) {
+        DWORD dummy = 0u;
+        skyrecom_virtual_protect(base_va, n_size, old_prot ? old_prot : 0x20u, &dummy);
+    }
+    if (base_va >= 0x00401000u && base_va < 0x01200000u) {
+        skyrecom_text_patch_rescan_all_dirty();
+    }
+    if (out_cnt) *out_cnt = n_size;
+    pe_stdcall_ret(1u, 20u);
+}
+static void bridge_ReadProcessMemory(void) {
+    uint32_t hProc    = pe_arg32(0);
+    uint32_t base_va  = pe_arg32(1);
+    uint32_t dst_va   = pe_arg32(2);
+    uint32_t n_size   = pe_arg32(3);
+    uint32_t out_va   = pe_arg32(4);
+    uint32_t* out_cnt = out_va ? (uint32_t*)guest_to_host_checked(out_va, 4u, 1) : NULL;
+    if (out_cnt) *out_cnt = 0u;
+    if (hProc != 0xFFFFFFFFu || !base_va || !dst_va) { pe_stdcall_ret(0u, 20u); return; }
+    if (n_size == 0u) { pe_stdcall_ret(1u, 20u); return; }
+    const void* src = guest_to_host_checked(base_va, n_size, 0);
+    void* dst       = guest_to_host_checked(dst_va, n_size, 1);
+    if (!src || !dst) { pe_stdcall_ret(0u, 20u); return; }
+    memcpy(dst, src, n_size);
+    if (out_cnt) *out_cnt = n_size;
+    pe_stdcall_ret(1u, 20u);
+}
+
+/* USER32.dll!MapVirtualKeyExA / MapVirtualKeyExW / MapVirtualKeyW / ToAsciiEx / ToAscii */
+static uint32_t pe_vsc_to_vk_us(uint32_t sc) {
+    static const uint8_t k_vsc_to_vk[128] = {
+        /* 0x00 */ 0x00, 0x1B, '1',  '2',  '3',  '4',  '5',  '6',
+        /* 0x08 */ '7',  '8',  '9',  '0',  0xBD, 0xBB, 0x08, 0x09,
+        /* 0x10 */ 'Q',  'W',  'E',  'R',  'T',  'Y',  'U',  'I',
+        /* 0x18 */ 'O',  'P',  0xDB, 0xDD, 0x0D, 0x11, 'A',  'S',
+        /* 0x20 */ 'D',  'F',  'G',  'H',  'J',  'K',  'L',  0xBA,
+        /* 0x28 */ 0xDE, 0xC0, 0x10, 0xDC, 'Z',  'X',  'C',  'V',
+        /* 0x30 */ 'B',  'N',  'M',  0xBC, 0xBE, 0xBF, 0x10, 0x6A,
+        /* 0x38 */ 0x12, 0x20, 0x14, 0x70, 0x71, 0x72, 0x73, 0x74,
+        /* 0x40 */ 0x75, 0x76, 0x77, 0x78, 0x79, 0x90, 0x91, 0x24,
+        /* 0x48 */ 0x26, 0x21, 0x6D, 0x25, 0x0C, 0x27, 0x6B, 0x23,
+        /* 0x50 */ 0x28, 0x22, 0x2D, 0x2E, 0x00, 0x00, 0xE2, 0x7A,
+        /* 0x58 */ 0x7B
+    };
+    if (sc == 0xC8u) return 0x26u;
+    if (sc == 0xD0u) return 0x28u;
+    if (sc == 0xCBu) return 0x25u;
+    if (sc == 0xCDu) return 0x27u;
+    if (sc == 0xD3u) return 0x2Eu;
+    if (sc == 0xC7u) return 0x24u;
+    if (sc == 0xCFu) return 0x23u;
+    if (sc == 0x9Cu) return 0x0Du;
+    uint32_t base = sc & 0x7Fu;
+    return (base < 128u) ? (uint32_t)k_vsc_to_vk[base] : 0u;
+}
+static uint32_t pe_map_virtual_key_impl(uint32_t code, uint32_t type) {
+    if (type == 0u /* MAPVK_VK_TO_VSC */ || type == 4u) {
+        for (uint32_t sc = 1u; sc < 0x59u; ++sc) {
+            if (pe_vsc_to_vk_us(sc) == code) return sc;
+        }
+        return 0u;
+    }
+    if (type == 1u /* MAPVK_VSC_TO_VK */ || type == 3u /* MAPVK_VSC_TO_VK_EX */) {
+        return pe_vsc_to_vk_us(code);
+    }
+    if (type == 2u /* MAPVK_VK_TO_CHAR */) {
+        if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9') || code == ' ') return code;
+        switch (code) {
+            case 0x0Du: return '\r';
+            case 0x08u: return '\b';
+            case 0x09u: return '\t';
+            case 0xBDu: return '-';
+            case 0xBBu: return '=';
+            case 0xBCu: return ',';
+            case 0xBEu: return '.';
+            case 0xBFu: return '/';
+            case 0xBAu: return ';';
+            case 0xDEu: return '\'';
+            case 0xDBu: return '[';
+            case 0xDDu: return ']';
+            case 0xDCu: return '\\';
+            case 0xC0u: return '`';
+            default:    return 0u;
+        }
+    }
+    return 0u;
+}
+static void bridge_MapVirtualKeyW(void) {
+    pe_stdcall_ret(pe_map_virtual_key_impl(pe_arg32(0), pe_arg32(1)), 8u);
+}
+static void bridge_MapVirtualKeyExA(void) {
+    pe_stdcall_ret(pe_map_virtual_key_impl(pe_arg32(0), pe_arg32(1)), 12u);
+}
+static void bridge_MapVirtualKeyExW(void) {
+    pe_stdcall_ret(pe_map_virtual_key_impl(pe_arg32(0), pe_arg32(1)), 12u);
+}
+static uint32_t pe_to_ascii_impl(uint32_t vk, uint32_t sc, uint32_t kstate_va, uint32_t lpchar_va) {
+    uint16_t* out_ch = lpchar_va ? (uint16_t*)guest_to_host_checked(lpchar_va, 2u, 1) : NULL;
+    if (!out_ch) return 0u;
+    const uint8_t* ks = kstate_va ? (const uint8_t*)guest_to_host_checked(kstate_va, 256u, 0) : NULL;
+    if (vk == 0u && sc != 0u) vk = pe_vsc_to_vk_us(sc);
+    int shift = (ks && ((ks[0x10] & 0x80u) || (ks[0xA0] & 0x80u) || (ks[0xA1] & 0x80u))) ? 1 : 0;
+    int caps  = (ks && (ks[0x14] & 0x01u)) ? 1 : 0;
+    unsigned char ch = 0u;
+    if (vk >= 'A' && vk <= 'Z') {
+        ch = (unsigned char)((shift ^ caps) ? vk : (vk + ('a' - 'A')));
+    } else if (vk >= '0' && vk <= '9') {
+        static const char k_sh[10] = { ')', '!', '@', '#', '$', '%', '^', '&', '*', '(' };
+        ch = (unsigned char)(shift ? k_sh[vk - '0'] : (char)vk);
+    } else {
+        switch (vk) {
+            case ' ':   ch = ' '; break;
+            case 0x0Du: ch = '\r'; break;
+            case 0x08u: ch = '\b'; break;
+            case 0x09u: ch = '\t'; break;
+            case 0xBDu: ch = (unsigned char)(shift ? '_' : '-'); break;
+            case 0xBBu: ch = (unsigned char)(shift ? '+' : '='); break;
+            case 0xDBu: ch = (unsigned char)(shift ? '{' : '['); break;
+            case 0xDDu: ch = (unsigned char)(shift ? '}' : ']'); break;
+            case 0xDCu: ch = (unsigned char)(shift ? '|' : '\\'); break;
+            case 0xBAu: ch = (unsigned char)(shift ? ':' : ';'); break;
+            case 0xDEu: ch = (unsigned char)(shift ? '"' : '\''); break;
+            case 0xBCu: ch = (unsigned char)(shift ? '<' : ','); break;
+            case 0xBEu: ch = (unsigned char)(shift ? '>' : '.'); break;
+            case 0xBFu: ch = (unsigned char)(shift ? '?' : '/'); break;
+            case 0xC0u: ch = (unsigned char)(shift ? '~' : '`'); break;
+            default: break;
+        }
+    }
+    if (ch) {
+        *out_ch = (uint16_t)ch;
+        return 1u;
+    }
+    return 0u;
+}
+static void bridge_ToAscii(void) {
+    pe_stdcall_ret(pe_to_ascii_impl(pe_arg32(0), pe_arg32(1), pe_arg32(2), pe_arg32(3)), 20u);
+}
+static void bridge_ToAsciiEx(void) {
+    pe_stdcall_ret(pe_to_ascii_impl(pe_arg32(0), pe_arg32(1), pe_arg32(2), pe_arg32(3)), 24u);
+}
+
 /* d3dx9_42.dll Pure Math + Safe Texture/Effect Stubs (for CharGen / RaceMenu) */
 static inline float pe_arg_f32(uint32_t idx) {
     uint32_t bits = pe_arg32(idx);
@@ -2368,6 +2696,29 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "GetOpenFileNameA",              bridge_GetOpenFileNameA },
     { "GetSaveFileNameA",              bridge_GetSaveFileNameA },
     { "SetWindowsHookExW",             bridge_SetWindowsHookExW },
+    /* SKSE Plugin Compatibility Expansion (FISS, MinimalHUD, CobbBugFixes, LoadGameFix, havok_fix) */
+    { "HeapValidate",                  bridge_HeapValidate },
+    { "HeapQueryInformation",          bridge_HeapQueryInformation },
+    { "SetConsoleCtrlHandler",         bridge_SetConsoleCtrlHandler },
+    { "FatalAppExitA",                 bridge_FatalAppExitA },
+    { "FatalAppExitW",                 bridge_FatalAppExitW },
+    { "SetProcessAffinityMask",        bridge_SetProcessAffinityMask },
+    { "IsBadReadPtr",                  bridge_IsBadReadPtr },
+    { "IsBadWritePtr",                 bridge_IsBadWritePtr },
+    { "IsBadCodePtr",                  bridge_IsBadCodePtr },
+    { "IsBadStringPtrA",               bridge_IsBadStringPtrA },
+    { "IsBadStringPtrW",               bridge_IsBadStringPtrW },
+    { "MoveFileExA",                   bridge_MoveFileExA },
+    { "ReplaceFileA",                  bridge_ReplaceFileA },
+    { "ReplaceFileW",                  bridge_ReplaceFileW },
+    { "OpenProcess",                   bridge_OpenProcess },
+    { "WriteProcessMemory",            bridge_WriteProcessMemory },
+    { "ReadProcessMemory",             bridge_ReadProcessMemory },
+    { "MapVirtualKeyW",                bridge_MapVirtualKeyW },
+    { "MapVirtualKeyExA",              bridge_MapVirtualKeyExA },
+    { "MapVirtualKeyExW",              bridge_MapVirtualKeyExW },
+    { "ToAscii",                       bridge_ToAscii },
+    { "ToAsciiEx",                     bridge_ToAsciiEx },
     { "D3DXQuaternionMultiply",        bridge_D3DXQuaternionMultiply },
     { "D3DXMatrixRotationQuaternion",  bridge_D3DXMatrixRotationQuaternion },
     { "D3DXQuaternionRotationMatrix",  bridge_D3DXQuaternionRotationMatrix },
@@ -2459,12 +2810,51 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "_ftol2_sse",                    crt_ftol2 },
 };
 
+/* O(1) open-addressed FNV-1a lookup index for s_pe_ext_bridges (built once lazily, 0 runtime lock) */
+#define PE_EXT_HASH_CAP 512u
+static int16_t s_pe_ext_hash[PE_EXT_HASH_CAP];
+static int     s_pe_ext_hash_ready = 0;
+
+static inline uint32_t pe_ext_fnv1a(const char* s) {
+    uint32_t h = 2166136261u;
+    while (*s) {
+        h ^= (uint8_t)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void pe_ext_hash_ensure_init(void) {
+    if (__builtin_expect(__atomic_load_n(&s_pe_ext_hash_ready, __ATOMIC_ACQUIRE) != 0, 1)) {
+        return;
+    }
+    br_lock();
+    if (!s_pe_ext_hash_ready) {
+        for (uint32_t i = 0u; i < PE_EXT_HASH_CAP; ++i) s_pe_ext_hash[i] = -1;
+        size_t n = sizeof(s_pe_ext_bridges) / sizeof(s_pe_ext_bridges[0]);
+        for (size_t i = 0; i < n; ++i) {
+            uint32_t slot = pe_ext_fnv1a(s_pe_ext_bridges[i].name) & (PE_EXT_HASH_CAP - 1u);
+            while (s_pe_ext_hash[slot] >= 0) {
+                slot = (slot + 1u) & (PE_EXT_HASH_CAP - 1u);
+            }
+            s_pe_ext_hash[slot] = (int16_t)i;
+        }
+        __atomic_store_n(&s_pe_ext_hash_ready, 1, __ATOMIC_RELEASE);
+    }
+    br_unlock();
+}
+
 static recomp_func_t find_pe_ext_bridge(const char* name) {
     if (!name || !*name) return NULL;
-    for (size_t i = 0; i < sizeof(s_pe_ext_bridges) / sizeof(s_pe_ext_bridges[0]); ++i) {
-        if (strcmp(s_pe_ext_bridges[i].name, name) == 0) {
-            return s_pe_ext_bridges[i].fn;
+    pe_ext_hash_ensure_init();
+    uint32_t slot = pe_ext_fnv1a(name) & (PE_EXT_HASH_CAP - 1u);
+    for (uint32_t probe = 0u; probe < PE_EXT_HASH_CAP; ++probe) {
+        int16_t idx = s_pe_ext_hash[slot];
+        if (idx < 0) return NULL;
+        if (strcmp(s_pe_ext_bridges[idx].name, name) == 0) {
+            return s_pe_ext_bridges[idx].fn;
         }
+        slot = (slot + 1u) & (PE_EXT_HASH_CAP - 1u);
     }
     return NULL;
 }
