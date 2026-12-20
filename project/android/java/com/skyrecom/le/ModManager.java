@@ -352,7 +352,17 @@ public final class ModManager {
             files.add(p);
         }
 
-        /* Strategy A: Look for explicit "Data/" directory segment */
+        /* Strategy A: Root itself already has Skyrim Data markers (meshes/, textures/, scripts/, SKSE/, *.esp/*.esm/*.bsa).
+         * Checked BEFORE scanning subdirectories for "Data/" so mods that bundle C++/SKSE source trees
+         * (e.g. TrueHUD LE containing Source/original-SKSE/.../Data/example.txt) never get misrouted! */
+        if (hasSkyrimDataMarkersAtPrefix(files, "")) {
+            LinkedHashMap<String, String> map = new LinkedHashMap<>();
+            for (String f : files) map.put(f, f);
+            return map;
+        }
+
+        /* Strategy B: Look for explicit top-level "Data/" or "<Wrapper>/Data/" directory segment
+         * (ignoring any nested Source/.../Data/ directories). */
         String dataPrefix = findDataSegmentPrefix(files);
         if (dataPrefix != null) {
             LinkedHashMap<String, String> map = new LinkedHashMap<>();
@@ -364,13 +374,6 @@ public final class ModManager {
                 }
             }
             if (!map.isEmpty()) return map;
-        }
-
-        /* Strategy B: Root itself already has Skyrim Data markers */
-        if (hasSkyrimDataMarkersAtPrefix(files, "")) {
-            LinkedHashMap<String, String> map = new LinkedHashMap<>();
-            for (String f : files) map.put(f, f);
-            return map;
         }
 
         /* Strategy C: Single top-level wrapper directory (or nested up to 2 levels) containing Skyrim markers */
@@ -404,6 +407,14 @@ public final class ModManager {
             if (low.startsWith("data/")) return "Data/".length() <= f.length() ? f.substring(0, 5) : null;
             int idx = low.indexOf("/data/");
             if (idx >= 0) {
+                String before = low.substring(0, idx);
+                /* Ignore Data/ folders buried inside bundled Source/ repositories or deep non-wrapper subtrees */
+                if (before.equals("source") || before.startsWith("source/") || before.contains("/source/")) continue;
+                int slashCount = 0;
+                for (int i = 0; i < before.length(); i++) {
+                    if (before.charAt(i) == '/') slashCount++;
+                }
+                if (slashCount > 1) continue;
                 String cand = f.substring(0, idx + 6);
                 if (best == null || cand.length() < best.length()) best = cand;
             }
@@ -741,10 +752,16 @@ public final class ModManager {
             }
         }
 
-        /* 2. Move-deploy new or updated/overridden files & silently verify every destination file in Data/ */
+        /* 2. Fast Delta Move-Deploy: skip unchanged files already owned by the same mod in deployed_index.json
+         * (eliminates 30,000+ redundant Android FUSE syscalls when toggling a single mod on/off!).
+         * Only newly enabled, overridden, or re-enabled files are moved and verified in Data/. */
         LinkedHashMap<String, String> nextDeployed = new LinkedHashMap<>();
         List<String> failedDeploy = new ArrayList<>();
-        int totalDesired = desired.size();
+        int totalDelta = 0;
+        for (Map.Entry<String, String[]> want : desired.entrySet()) {
+            String wantVal = want.getValue()[0] + "|" + want.getValue()[1];
+            if (!wantVal.equals(prevDeployed.get(want.getKey()))) totalDelta++;
+        }
         int doneDeploy = 0;
         for (Map.Entry<String, String[]> want : desired.entrySet()) {
             String relLow = want.getKey();
@@ -753,96 +770,69 @@ public final class ModManager {
             String prevVal = prevDeployed.get(relLow);
             String wantVal = modId + "|" + relExact;
 
+            if (wantVal.equals(prevVal)) {
+                /* Unchanged active owner: trust deployed_index.json without touching Android FUSE */
+                nextDeployed.put(relLow, wantVal);
+                continue;
+            }
+
             File modStageDir = new File(stagingRoot, modId);
             File src = resolveCaseInsensitiveFile(modStageDir, relExact);
             if (src == null) src = new File(modStageDir, relExact);
             File dst = resolveCaseInsensitiveFile(dataDir, relExact);
 
-            if (wantVal.equals(prevVal)) {
-                /* Same mod is already the active owner in Data/ */
+            /* New file or ownership changed (conflict override / re-enabled mod) */
+            if (!src.isFile()) {
                 if (dst != null && dst.isFile()) {
-                    if (src.isFile()) {
-                        /* Clean up any legacy copy-based duplicate left in staging/ */
-                        if (src.length() == dst.length()) {
-                            src.delete();
-                            pruneEmptyParents(src.getParentFile(), stagingRoot);
-                            nextDeployed.put(relLow, wantVal);
-                        } else {
-                            long expectedLen = src.length();
-                            moveFile(src, dst);
-                            pruneEmptyParents(src.getParentFile(), stagingRoot);
-                            if (dst.isFile() && dst.length() == expectedLen) {
-                                nextDeployed.put(relLow, wantVal);
-                            } else {
-                                failedDeploy.add("Data/" + relExact);
-                            }
-                        }
-                    } else {
-                        nextDeployed.put(relLow, wantVal);
-                    }
-                } else if (src.isFile()) {
-                    /* File vanished from Data/ manually, recover by moving from staging/ */
-                    File finalDst = new File(dataDir, relExact);
-                    long expectedLen = src.length();
-                    moveFile(src, finalDst);
-                    pruneEmptyParents(src.getParentFile(), stagingRoot);
-                    if (finalDst.isFile() && finalDst.length() == expectedLen) {
-                        nextDeployed.put(relLow, wantVal);
-                    } else {
-                        failedDeploy.add("Data/" + relExact);
-                    }
+                    /* File is already physically present at Data/ destination (e.g. recovered index) */
+                    nextDeployed.put(relLow, wantVal);
                 } else {
-                    failedDeploy.add("Data/" + relExact + " (ausente em Data/ e staging)");
-                }
-            } else {
-                /* New file or ownership changed (conflict override / re-enabled mod) */
-                if (!src.isFile()) {
                     failedDeploy.add("Data/" + relExact + " (origem ausente)");
                     if (prevVal != null) nextDeployed.put(relLow, prevVal);
-                    doneDeploy++;
-                    continue;
                 }
-                if (prevVal != null) {
-                    /* Park previous mod's active file back to its staging folder if still installed */
-                    String[] prevParts = prevVal.split("\\|", 2);
-                    String prevModId = prevParts.length == 2 ? prevParts[0] : "";
-                    String prevRelExact = prevParts.length == 2 ? prevParts[1] : relLow;
-                    File prevTarget = resolveCaseInsensitiveFile(dataDir, prevRelExact);
-                    if (prevTarget != null && prevTarget.isFile()) {
-                        if (!prevModId.isEmpty() && installedModIds.contains(prevModId)) {
-                            File prevStageDst = new File(new File(stagingRoot, prevModId), prevRelExact);
-                            moveFile(prevTarget, prevStageDst);
-                        } else {
-                            prevTarget.delete();
-                        }
-                        pruneEmptyParents(prevTarget.getParentFile(), dataDir);
-                    }
-                } else if (dst != null && dst.isFile()) {
-                    /* Pre-existing unmanaged/vanilla file in Data/: move to vanilla_backup/ (0% duplication) */
-                    File bk = resolveCaseInsensitiveFile(backupRoot, relExact);
-                    if (bk == null) bk = new File(backupRoot, relExact);
-                    if (!bk.isFile()) {
-                        moveFile(dst, bk);
+                doneDeploy++;
+                continue;
+            }
+            if (prevVal != null) {
+                /* Park previous mod's active file back to its staging folder if still installed */
+                String[] prevParts = prevVal.split("\\|", 2);
+                String prevModId = prevParts.length == 2 ? prevParts[0] : "";
+                String prevRelExact = prevParts.length == 2 ? prevParts[1] : relLow;
+                File prevTarget = resolveCaseInsensitiveFile(dataDir, prevRelExact);
+                if (prevTarget != null && prevTarget.isFile()) {
+                    if (!prevModId.isEmpty() && installedModIds.contains(prevModId)) {
+                        File prevStageDst = new File(new File(stagingRoot, prevModId), prevRelExact);
+                        moveFile(prevTarget, prevStageDst);
                     } else {
-                        dst.delete();
+                        prevTarget.delete();
                     }
+                    pruneEmptyParents(prevTarget.getParentFile(), dataDir);
                 }
-
-                File finalDst = new File(dataDir, relExact);
-                long expectedLen = src.length();
-                moveFile(src, finalDst);
-                pruneEmptyParents(src.getParentFile(), stagingRoot);
-
-                /* Silent post-move confirmation: verify file landed at exact Data/ destination with matching length */
-                if (!finalDst.isFile() || finalDst.length() != expectedLen) {
-                    failedDeploy.add("Data/" + relExact);
+            } else if (dst != null && dst.isFile()) {
+                /* Pre-existing unmanaged/vanilla file in Data/: move to vanilla_backup/ (0% duplication) */
+                File bk = resolveCaseInsensitiveFile(backupRoot, relExact);
+                if (bk == null) bk = new File(backupRoot, relExact);
+                if (!bk.isFile()) {
+                    moveFile(dst, bk);
                 } else {
-                    nextDeployed.put(relLow, wantVal);
+                    dst.delete();
                 }
             }
+
+            File finalDst = new File(dataDir, relExact);
+            long expectedLen = src.length();
+            moveFile(src, finalDst);
+            pruneEmptyParents(src.getParentFile(), stagingRoot);
+
+            /* Silent post-move confirmation: verify file landed at exact Data/ destination with matching length */
+            if (!finalDst.isFile() || finalDst.length() != expectedLen) {
+                failedDeploy.add("Data/" + relExact);
+            } else {
+                nextDeployed.put(relLow, wantVal);
+            }
             doneDeploy++;
-            if (cb != null && (doneDeploy == 1 || doneDeploy == totalDesired || (doneDeploy % 12) == 0)) {
-                cb.onProgress(doneDeploy, Math.max(1, totalDesired), "Data/" + relExact);
+            if (cb != null && (doneDeploy == 1 || doneDeploy == totalDelta || (doneDeploy % 12) == 0)) {
+                cb.onProgress(doneDeploy, Math.max(1, totalDelta), "Data/" + relExact);
             }
         }
 

@@ -816,6 +816,92 @@ static void bridge_WakeAllConditionVariable(void) {
     if (p) __atomic_fetch_add(p, 1u, __ATOMIC_RELEASE);
     pe_stdcall_ret(0u, 4u);
 }
+static uint64_t pe_monotonic_ms(void) {
+#if defined(_WIN32)
+    return (uint64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+#endif
+}
+static void bridge_SleepConditionVariableSRW(void) {
+    /* BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK srw, DWORD dwMilliseconds, ULONG Flags) */
+    uint32_t cv_va  = pe_arg32(0);
+    uint32_t srw_va = pe_arg32(1);
+    uint32_t ms     = pe_arg32(2);
+    uint32_t flags  = pe_arg32(3);
+    uint32_t* cv    = (uint32_t*)guest_to_host_checked(cv_va, 4u, 1);
+    uint32_t* srw   = (uint32_t*)guest_to_host_checked(srw_va, 4u, 1);
+    if (!cv || !srw) {
+        skyrecom_set_last_error(87u /* ERROR_INVALID_PARAMETER */);
+        pe_stdcall_ret(0u, 16u);
+        return;
+    }
+    int shared = (flags & 1u) ? 1 : 0;
+    uint32_t seq = __atomic_load_n(cv, __ATOMIC_ACQUIRE);
+
+    /* Release SRWLock before sleeping */
+    if (shared) {
+        __atomic_fetch_sub(srw, 1u, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(srw, 0u, __ATOMIC_RELEASE);
+    }
+
+    int woke = 0;
+    uint64_t start_ms = (ms != 0xFFFFFFFFu && ms != 0u) ? pe_monotonic_ms() : 0ULL;
+    uint32_t spins = 0u;
+    for (;;) {
+        if (__atomic_load_n(cv, __ATOMIC_ACQUIRE) != seq) {
+            woke = 1;
+            break;
+        }
+        if (ms == 0u) break;
+        if (ms != 0xFFFFFFFFu && (pe_monotonic_ms() - start_ms) >= (uint64_t)ms) break;
+        if (++spins < 64u) {
+#if defined(_WIN32)
+            SwitchToThread();
+#else
+            sched_yield();
+#endif
+        } else {
+#if defined(_WIN32)
+            Sleep(1);
+#else
+            usleep(1000);
+#endif
+        }
+    }
+
+    /* Re-acquire SRWLock in original mode before returning */
+    if (shared) {
+        for (;;) {
+            uint32_t cur = __atomic_load_n(srw, __ATOMIC_RELAXED);
+            if ((cur & 0x80000000u) == 0u &&
+                __atomic_compare_exchange_n(srw, &cur, cur + 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                break;
+            }
+#if defined(_WIN32)
+            SwitchToThread();
+#else
+            sched_yield();
+#endif
+        }
+    } else {
+        uint32_t expected = 0u;
+        while (!__atomic_compare_exchange_n(srw, &expected, 0x80000000u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            expected = 0u;
+#if defined(_WIN32)
+            SwitchToThread();
+#else
+            sched_yield();
+#endif
+        }
+    }
+
+    if (!woke) skyrecom_set_last_error(1460u /* ERROR_TIMEOUT */);
+    pe_stdcall_ret(woke ? 1u : 0u, 16u);
+}
 static void bridge_InitOnceExecuteOnce(void) {
     /* BOOL InitOnceExecuteOnce(PINIT_ONCE, PINIT_ONCE_FN, PVOID Param, LPVOID* Context) */
     uint32_t once_va = pe_arg32(0);
@@ -2334,6 +2420,207 @@ static void bridge_ToAsciiEx(void) {
     pe_stdcall_ret(pe_to_ascii_impl(pe_arg32(0), pe_arg32(1), pe_arg32(2), pe_arg32(3)), 24u);
 }
 
+/* SKSE Plugin Compatibility Expansion Wave 2 (QuickLootIELE, TrueHUD LE) */
+static void bridge_GetFileSize(void) {
+    /* DWORD GetFileSize(HANDLE hFile, LPDWORD lpFileSizeHigh) */
+    HANDLE h = (HANDLE)(uintptr_t)pe_arg32(0);
+    uint32_t hi_va = pe_arg32(1);
+    int64_t sz = 0;
+    if (!skyrecom_get_file_size_ex(h, &sz) || sz < 0) {
+        skyrecom_set_last_error(6u /* ERROR_INVALID_HANDLE */);
+        pe_stdcall_ret(0xFFFFFFFFu /* INVALID_FILE_SIZE */, 8u);
+        return;
+    }
+    if (hi_va) {
+        uint32_t* hi = (uint32_t*)guest_to_host_checked(hi_va, 4u, 1);
+        if (hi) *hi = (uint32_t)((uint64_t)sz >> 32);
+    }
+    skyrecom_set_last_error(0u);
+    pe_stdcall_ret((uint32_t)((uint64_t)sz & 0xFFFFFFFFu), 8u);
+}
+
+static void bridge_IsDBCSLeadByte(void) {
+    /* BOOL IsDBCSLeadByte(BYTE TestChar) — CP1252/UTF-8 single-byte locale */
+    pe_stdcall_ret(0u, 4u);
+}
+
+static void bridge_RtlCaptureStackBackTrace(void) {
+    /* USHORT RtlCaptureStackBackTrace(DWORD FramesToSkip, DWORD FramesToCapture, PVOID* BackTrace, PDWORD BackTraceHash) */
+    uint32_t hash_va = pe_arg32(3);
+    if (hash_va) {
+        uint32_t* hp = (uint32_t*)guest_to_host_checked(hash_va, 4u, 1);
+        if (hp) *hp = 0u;
+    }
+    pe_stdcall_ret(0u, 16u);
+}
+
+static void bridge_LCMapStringEx(void) {
+    /* int LCMapStringEx(LPCWSTR lpLocaleName, DWORD dwMapFlags, LPCWSTR lpSrcStr, int cchSrc,
+     *                   LPWSTR lpDestStr, int cchDest, LPNLSVERSIONINFO lpVer, LPVOID lpReserved, LPARAM sortHandle) */
+    uint32_t dwFlags = pe_arg32(1);
+    uint32_t lpSrcVa = pe_arg32(2);
+    int cchSrc       = (int)pe_arg32(3);
+    uint32_t lpDstVa = pe_arg32(4);
+    int cchDest      = (int)pe_arg32(5);
+    if (!lpSrcVa) {
+        skyrecom_set_last_error(87u);
+        pe_stdcall_ret(0u, 36u);
+        return;
+    }
+    const uint16_t* src = (const uint16_t*)guest_to_host_checked(lpSrcVa, 2u, 0);
+    if (!src) {
+        skyrecom_set_last_error(87u);
+        pe_stdcall_ret(0u, 36u);
+        return;
+    }
+    int len = cchSrc;
+    if (len < 0) {
+        len = 0;
+        while (len < 65535 && src[len] != 0u) len++;
+        len++; /* include NUL terminator */
+    }
+    if (dwFlags & 0x0400u /* LCMAP_SORTKEY */) {
+        /* Sort key output is byte-oriented (cchDest in bytes) */
+        int need = len + 1;
+        if (cchDest == 0) { pe_stdcall_ret((uint32_t)need, 36u); return; }
+        if (!lpDstVa || cchDest < need) {
+            skyrecom_set_last_error(122u /* ERROR_INSUFFICIENT_BUFFER */);
+            pe_stdcall_ret(0u, 36u);
+            return;
+        }
+        uint8_t* dst = (uint8_t*)guest_to_host_checked(lpDstVa, (uint32_t)need, 1);
+        if (!dst) { pe_stdcall_ret(0u, 36u); return; }
+        for (int i = 0; i < len; ++i) {
+            uint16_t c = src[i];
+            if ((dwFlags & 0x0001u /* NORM_IGNORECASE */) && c >= 'A' && c <= 'Z') c = (uint16_t)(c + 32);
+            dst[i] = (uint8_t)(c & 0xFFu);
+        }
+        dst[len] = 0u;
+        pe_stdcall_ret((uint32_t)need, 36u);
+        return;
+    }
+    if (cchDest == 0) {
+        pe_stdcall_ret((uint32_t)len, 36u);
+        return;
+    }
+    if (!lpDstVa || cchDest < len) {
+        skyrecom_set_last_error(122u /* ERROR_INSUFFICIENT_BUFFER */);
+        pe_stdcall_ret(0u, 36u);
+        return;
+    }
+    uint16_t* dst = (uint16_t*)guest_to_host_checked(lpDstVa, (uint32_t)len * 2u, 1);
+    if (!dst) {
+        pe_stdcall_ret(0u, 36u);
+        return;
+    }
+    for (int i = 0; i < len; ++i) {
+        uint16_t c = src[i];
+        if (dwFlags & 0x0100u /* LCMAP_LOWERCASE */) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 0x00C0u && c <= 0x00DEu && c != 0x00D7u)) c = (uint16_t)(c + 32);
+        } else if (dwFlags & 0x0200u /* LCMAP_UPPERCASE */) {
+            if ((c >= 'a' && c <= 'z') || (c >= 0x00E0u && c <= 0x00FEu && c != 0x00F7u)) c = (uint16_t)(c - 32);
+        }
+        dst[i] = c;
+    }
+    pe_stdcall_ret((uint32_t)len, 36u);
+}
+
+static void bridge_GetKeyNameTextW(void) {
+    /* int GetKeyNameTextW(LONG lParam, LPWSTR lpString, int cchSize) */
+    uint32_t lparam = pe_arg32(0);
+    uint32_t str_va = pe_arg32(1);
+    int cch = (int)pe_arg32(2);
+    if (!str_va || cch <= 0) { pe_stdcall_ret(0u, 12u); return; }
+    uint16_t* dst = (uint16_t*)guest_to_host_checked(str_va, (uint32_t)cch * 2u, 1);
+    if (!dst) { pe_stdcall_ret(0u, 12u); return; }
+    uint32_t sc = (lparam >> 16) & 0xFFu;
+    uint32_t vk = pe_vsc_to_vk_us(sc);
+    char name[32];
+    name[0] = '\0';
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+        name[0] = (char)vk;
+        name[1] = '\0';
+    } else if (vk >= 0x70u && vk <= 0x7Bu) {
+        snprintf(name, sizeof(name), "F%u", (unsigned)(vk - 0x6Fu));
+    } else {
+        switch (vk) {
+            case 0x1Bu: snprintf(name, sizeof(name), "Esc"); break;
+            case 0x08u: snprintf(name, sizeof(name), "Backspace"); break;
+            case 0x09u: snprintf(name, sizeof(name), "Tab"); break;
+            case 0x0Du: snprintf(name, sizeof(name), "Enter"); break;
+            case 0x10u: snprintf(name, sizeof(name), "Shift"); break;
+            case 0x11u: snprintf(name, sizeof(name), "Ctrl"); break;
+            case 0x12u: snprintf(name, sizeof(name), "Alt"); break;
+            case 0x14u: snprintf(name, sizeof(name), "Caps Lock"); break;
+            case 0x20u: snprintf(name, sizeof(name), "Space"); break;
+            case 0x21u: snprintf(name, sizeof(name), "Page Up"); break;
+            case 0x22u: snprintf(name, sizeof(name), "Page Down"); break;
+            case 0x23u: snprintf(name, sizeof(name), "End"); break;
+            case 0x24u: snprintf(name, sizeof(name), "Home"); break;
+            case 0x25u: snprintf(name, sizeof(name), "Left"); break;
+            case 0x26u: snprintf(name, sizeof(name), "Up"); break;
+            case 0x27u: snprintf(name, sizeof(name), "Right"); break;
+            case 0x28u: snprintf(name, sizeof(name), "Down"); break;
+            case 0x2Du: snprintf(name, sizeof(name), "Insert"); break;
+            case 0x2Eu: snprintf(name, sizeof(name), "Delete"); break;
+            default:    snprintf(name, sizeof(name), "Key%02X", (unsigned)sc); break;
+        }
+    }
+    int n = 0;
+    while (name[n] && n + 1 < cch) {
+        dst[n] = (uint16_t)(unsigned char)name[n];
+        n++;
+    }
+    dst[n] = 0u;
+    pe_stdcall_ret((uint32_t)n, 12u);
+}
+
+static void bridge_DefWindowProcW(void) {
+    /* LRESULT DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) */
+    uint32_t msg = pe_arg32(1);
+    uint32_t ret = 0u;
+    if (msg == 0x0084u /* WM_NCHITTEST */) ret = 1u /* HTCLIENT */;
+    else if (msg == 0x0020u /* WM_SETCURSOR */) ret = 1u;
+    pe_stdcall_ret(ret, 16u);
+}
+
+static void bridge_GetMessageExtraInfo(void) {
+    pe_stdcall_ret(0u, 0u);
+}
+
+static void bridge_LoadCursorA(void) {
+    /* HCURSOR LoadCursorA(HINSTANCE hInstance, LPCSTR lpCursorName) */
+    pe_stdcall_ret(0x50010001u, 8u);
+}
+
+static uint32_t s_pe_capture_hwnd = 0u;
+static void bridge_GetCapture(void) {
+    pe_stdcall_ret(__atomic_load_n(&s_pe_capture_hwnd, __ATOMIC_ACQUIRE), 0u);
+}
+static void bridge_SetCapture(void) {
+    uint32_t hwnd = pe_arg32(0);
+    uint32_t prev = __atomic_exchange_n(&s_pe_capture_hwnd, hwnd, __ATOMIC_ACQ_REL);
+    pe_stdcall_ret(prev, 4u);
+}
+static void bridge_ReleaseCapture(void) {
+    __atomic_store_n(&s_pe_capture_hwnd, 0u, __ATOMIC_RELEASE);
+    pe_stdcall_ret(1u, 0u);
+}
+static void bridge_TrackMouseEvent(void) {
+    /* BOOL TrackMouseEvent(LPTRACKMOUSEEVENT lpEventTrack) */
+    uint32_t va = pe_arg32(0);
+    const uint32_t* p = va ? (const uint32_t*)guest_to_host_checked(va, 16u, 0) : NULL;
+    pe_stdcall_ret((p && *p >= 16u) ? 1u : 0u, 4u);
+}
+static void bridge_IsWindowUnicode(void) {
+    /* BOOL IsWindowUnicode(HWND hWnd) — Skyrim registers an ANSI window */
+    pe_stdcall_ret(0u, 4u);
+}
+static void bridge_SetCursorPos(void) {
+    /* BOOL SetCursorPos(int X, int Y) */
+    pe_stdcall_ret(1u, 8u);
+}
+
 /* d3dx9_42.dll Pure Math + Safe Texture/Effect Stubs (for CharGen / RaceMenu) */
 static inline float pe_arg_f32(uint32_t idx) {
     uint32_t bits = pe_arg32(idx);
@@ -2589,6 +2876,7 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "InitializeConditionVariable",   bridge_InitializeConditionVariable },
     { "WakeConditionVariable",         bridge_WakeConditionVariable },
     { "WakeAllConditionVariable",      bridge_WakeAllConditionVariable },
+    { "SleepConditionVariableSRW",     bridge_SleepConditionVariableSRW },
     { "InitOnceExecuteOnce",           bridge_InitOnceExecuteOnce },
     { "InitializeCriticalSectionEx",   bridge_InitializeCriticalSectionEx },
     /* Module & Wide-char File/Dir APIs */
@@ -2719,6 +3007,21 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "MapVirtualKeyExW",              bridge_MapVirtualKeyExW },
     { "ToAscii",                       bridge_ToAscii },
     { "ToAsciiEx",                     bridge_ToAsciiEx },
+    /* SKSE Plugin Compatibility Wave 2 (QuickLootIELE, TrueHUD LE) */
+    { "GetFileSize",                   bridge_GetFileSize },
+    { "IsDBCSLeadByte",                bridge_IsDBCSLeadByte },
+    { "RtlCaptureStackBackTrace",      bridge_RtlCaptureStackBackTrace },
+    { "LCMapStringEx",                 bridge_LCMapStringEx },
+    { "GetKeyNameTextW",               bridge_GetKeyNameTextW },
+    { "DefWindowProcW",                bridge_DefWindowProcW },
+    { "GetMessageExtraInfo",           bridge_GetMessageExtraInfo },
+    { "LoadCursorA",                   bridge_LoadCursorA },
+    { "GetCapture",                    bridge_GetCapture },
+    { "SetCapture",                    bridge_SetCapture },
+    { "ReleaseCapture",                bridge_ReleaseCapture },
+    { "TrackMouseEvent",               bridge_TrackMouseEvent },
+    { "IsWindowUnicode",               bridge_IsWindowUnicode },
+    { "SetCursorPos",                  bridge_SetCursorPos },
     { "D3DXQuaternionMultiply",        bridge_D3DXQuaternionMultiply },
     { "D3DXMatrixRotationQuaternion",  bridge_D3DXMatrixRotationQuaternion },
     { "D3DXQuaternionRotationMatrix",  bridge_D3DXQuaternionRotationMatrix },
@@ -2811,7 +3114,7 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
 };
 
 /* O(1) open-addressed FNV-1a lookup index for s_pe_ext_bridges (built once lazily, 0 runtime lock) */
-#define PE_EXT_HASH_CAP 512u
+#define PE_EXT_HASH_CAP 1024u
 static int16_t s_pe_ext_hash[PE_EXT_HASH_CAP];
 static int     s_pe_ext_hash_ready = 0;
 

@@ -232,6 +232,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private List<ModManager.PluginEntry> cachedPlugins = new ArrayList<>();
     private boolean modsMultiSelect = false;
     private final Set<String> multiModIds = new HashSet<>();
+    private String modSearchQuery = "";
+    private Runnable applyModSearchFilter = null;
     private volatile String lastLegacyDedupRoot = "";
     private final Set<String> pendingReenabledPlugins = new HashSet<>();
     private final Map<String, Bitmap> modPreviewCache = new LinkedHashMap<>();
@@ -1040,6 +1042,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void closeModal() {
         boolean wasOptions = "options".equals(currentModal);
+        modSearchQuery = "";
+        applyModSearchFilter = null;
+        try {
+            View cf = getCurrentFocus();
+            if (cf != null) {
+                android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(cf.getWindowToken(), 0);
+                cf.clearFocus();
+            }
+        } catch (Throwable ignored) {}
         /* Commit any text inputs synchronously (< 0.1ms), hide modal immediately for instant UI response,
          * and persist config to disk asynchronously on launcherIoExecutor. */
         commitCustomResolutionInputs();
@@ -1140,9 +1153,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } else {
             modalBodyScroll.scrollTo(0, 0);
         }
-        /* Never let gamepad D-Pad/Stick focus footer buttons on standard modals (they have direct button shortcuts) */
+        /* Never let gamepad D-Pad/Stick focus footer/tab buttons on standard modals (they have direct button shortcuts);
+         * keep modalTabsBar open to touch focus only on Mods tab so the top search EditText opens the keyboard. */
         boolean isOnb = currentModal != null && currentModal.startsWith("onboarding_");
         modalFooterBar.setDescendantFocusability(isOnb
+            ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        boolean allowTabsSearchFocus = "mods".equals(currentModal) && "mods".equals(activeModsTab);
+        modalTabsBar.setDescendantFocusability(allowTabsSearchFocus
             ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         refreshLauncherGamepadHints(true);
     }
@@ -2177,9 +2194,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
         }
 
-        /* Exclusive 2-tab bar: Mods | Plugins  +  [Multiseleção]  +  [↻ Atualizar] */
+        /* Exclusive 2-tab bar: Mods | Plugins  +  [Search]  +  [Multiseleção]  +  [↻ Atualizar] */
         Button tMods = theme.makeTabButton(this, "Mods", "mods".equals(activeModsTab));
         Button tPlg  = theme.makeTabButton(this, "Plugins", "plugins".equals(activeModsTab));
+        tMods.setFocusable(false);
+        tPlg.setFocusable(false);
         tMods.setOnClickListener(v -> { activeModsTab = "mods"; renderModal(); });
         tPlg.setOnClickListener(v -> {
             activeModsTab = "plugins";
@@ -2189,12 +2208,105 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         });
         addTabButtons(tMods, tPlg);
 
-        View tabSpacer = new View(this);
-        modalTabsBar.addView(tabSpacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
+        if ("mods".equals(activeModsTab)) {
+            /* Lightweight top-bar search box (filters modRows in-place in <0.1ms with zero modal rebuild) */
+            LinearLayout searchBox = new LinearLayout(this);
+            searchBox.setOrientation(LinearLayout.HORIZONTAL);
+            searchBox.setGravity(Gravity.CENTER_VERTICAL);
+            searchBox.setPadding(dp(8), 0, dp(4), 0);
+            searchBox.setMinimumWidth(dp(130));
+            searchBox.setFocusable(false);
+            android.graphics.drawable.GradientDrawable sbg = new android.graphics.drawable.GradientDrawable();
+            sbg.setColor(theme.inputBg);
+            sbg.setCornerRadius(dp(6));
+            sbg.setStroke(dp(1), theme.rowBorder);
+            searchBox.setBackground(sbg);
+
+            EditText searchEt = new EditText(this);
+            searchEt.setHint(tr("Pesquisar mods..."));
+            searchEt.setText(modSearchQuery);
+            searchEt.setTextColor(theme.text);
+            searchEt.setHintTextColor(theme.muted);
+            searchEt.setTextSize(11.5f);
+            searchEt.setSingleLine(true);
+            searchEt.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_FILTER
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            searchEt.setBackground(null);
+            searchEt.setPadding(0, dp(2), dp(2), dp(2));
+            searchEt.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            searchEt.setFocusable(true);
+            searchEt.setFocusableInTouchMode(true);
+            searchEt.setOnEditorActionListener((tv, actionId, ev) -> {
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                        || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                    try {
+                        android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.hideSoftInputFromWindow(searchEt.getWindowToken(), 0);
+                    } catch (Throwable ignored) {}
+                    searchEt.clearFocus();
+                    return true;
+                }
+                return false;
+            });
+            searchBox.setOnClickListener(v -> {
+                searchEt.requestFocus();
+                searchEt.setSelection(searchEt.getText().length());
+                searchEt.post(() -> {
+                    try {
+                        android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.showSoftInput(searchEt, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                    } catch (Throwable ignored) {}
+                });
+            });
+            searchBox.addView(searchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+            TextView clearBtn = new TextView(this);
+            clearBtn.setText("✕");
+            clearBtn.setTextColor(theme.muted);
+            clearBtn.setTextSize(11f);
+            clearBtn.setGravity(Gravity.CENTER);
+            clearBtn.setPadding(dp(4), dp(2), dp(4), dp(2));
+            clearBtn.setFocusable(false);
+            clearBtn.setVisibility(modSearchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+            clearBtn.setOnClickListener(v -> {
+                searchEt.setText("");
+                try {
+                    android.view.inputmethod.InputMethodManager imm =
+                        (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.hideSoftInputFromWindow(searchEt.getWindowToken(), 0);
+                } catch (Throwable ignored) {}
+                searchEt.clearFocus();
+            });
+            searchBox.addView(clearBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            searchEt.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(android.text.Editable s) {
+                    modSearchQuery = s != null ? s.toString() : "";
+                    clearBtn.setVisibility(modSearchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                    if (applyModSearchFilter != null) applyModSearchFilter.run();
+                }
+            });
+
+            LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, dp(28), 1f);
+            sblp.leftMargin = dp(10);
+            sblp.rightMargin = dp(2);
+            modalTabsBar.addView(searchBox, sblp);
+        } else {
+            View tabSpacer = new View(this);
+            modalTabsBar.addView(tabSpacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
+        }
 
         if ("mods".equals(activeModsTab)) {
             Button modMultiBtn = theme.makeActionButton(
                 this, modsMultiSelect ? "✓ Multiseleção Ativa" : "Multiseleção", modsMultiSelect, false);
+            modMultiBtn.setFocusable(false);
             modMultiBtn.setMinHeight(dp(26));
             modMultiBtn.setMinimumHeight(dp(26));
             modMultiBtn.setMinWidth(dp(84));
@@ -2216,6 +2328,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
 
         View refreshWheelBtn = makeModRefreshWheelButton();
+        refreshWheelBtn.setFocusable(false);
         if (activeShortcutL3Btn == null && !modsMultiSelect) {
             activeShortcutL3Btn = refreshWheelBtn;
         }
@@ -2712,6 +2825,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
                 modalBodyContainer.addView(row, rlp);
             }
+
+            final TextView emptySearchTv = new TextView(this);
+            emptySearchTv.setText(tr("Nenhum mod encontrado para a pesquisa."));
+            emptySearchTv.setTextColor(theme.muted);
+            emptySearchTv.setTextSize(12.5f);
+            emptySearchTv.setGravity(Gravity.CENTER);
+            emptySearchTv.setPadding(dp(20), dp(30), dp(20), dp(30));
+            emptySearchTv.setVisibility(View.GONE);
+            modalBodyContainer.addView(emptySearchTv);
+
+            applyModSearchFilter = () -> {
+                String q = modSearchQuery == null ? "" : modSearchQuery.trim().toLowerCase(Locale.ROOT);
+                int visibleCount = 0;
+                for (int i = 0; i < modRows.size() && i < cachedMods.size(); i++) {
+                    ModManager.ModEntry me = cachedMods.get(i);
+                    boolean match = q.isEmpty()
+                        || (me.name != null && me.name.toLowerCase(Locale.ROOT).contains(q))
+                        || (me.archiveName != null && me.archiveName.toLowerCase(Locale.ROOT).contains(q));
+                    modRows.get(i).setVisibility(match ? View.VISIBLE : View.GONE);
+                    if (match) visibleCount++;
+                }
+                emptySearchTv.setVisibility((!q.isEmpty() && visibleCount == 0) ? View.VISIBLE : View.GONE);
+            };
+            if (!modSearchQuery.isEmpty()) applyModSearchFilter.run();
         }
 
         if (modsMultiSelect) {

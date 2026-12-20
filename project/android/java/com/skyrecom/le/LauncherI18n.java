@@ -96,6 +96,8 @@ public final class LauncherI18n {
             "Выберите официальный архив SKSE 1.7.3 (.7z, .zip или .rar), скачанный с Silverlock (или skse_1_9_32.dll).\n\nУстановщик проверит все подпапки, разместит каждый файл в нужной папке игры и проверит целостность каждого файла.");
         add("Selecionar Arquivo", "Select File", "Seleccionar Archivo", "Выбрать файл");
         add("Lista de mods e plugins atualizada.", "Mod and plugin list refreshed.", "Lista de mods y plugins actualizada.", "Список модов и плагинов обновлён.");
+        add("Pesquisar mods...", "Search mods...", "Buscar mods...", "Поиск модов...");
+        add("Nenhum mod encontrado para a pesquisa.", "No mods match your search.", "No se encontraron mods para la búsqueda.", "Моды по запросу не найдены.");
         add("Os mods selecionados já estavam ativados.", "Selected mods were already enabled.", "Los mods seleccionados ya estaban activados.", "Выбранные моды уже были включены.");
         add("Instalando Mod", "Installing Mod", "Instalando Mod", "Установка мода");
         add("Instalando SKSE 1.7.3", "Installing SKSE 1.7.3", "Instalando SKSE 1.7.3", "Установка SKSE 1.7.3");
