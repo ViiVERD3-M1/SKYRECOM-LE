@@ -2344,6 +2344,7 @@ void skyrecom_graphics_set_fps_limit(uint32_t fps) {
 
 void skyrecom_graphics_set_max_texture_dim(uint32_t max_dim) {
     __atomic_store_n(&s_max_texture_dim, max_dim, __ATOMIC_RELEASE);
+    skyrecom_vfs_set_dds_max_dim(max_dim);
 }
 
 uint32_t skyrecom_graphics_get_max_texture_dim(void) {
@@ -6432,7 +6433,55 @@ static void d3d9_box_downsample_u8(const uint8_t* src, uint32_t sw, uint32_t sh,
         const uint8_t* r0 = src + (size_t)y0 * sw * bpp;
         const uint8_t* r1 = src + (size_t)y1 * sw * bpp;
         uint8_t* d = dst + (size_t)y * dw * bpp;
-        for (uint32_t x = 0u; x < dw; ++x) {
+        uint32_t x = 0u;
+#if defined(__aarch64__)
+        if (bpp == 4u && sw >= 8u && dw >= 4u) {
+            uint32_t vec_end = (sw / 2u < dw) ? (sw / 2u) : dw;
+            vec_end &= ~3u;
+            for (; x < vec_end; x += 4u) {
+                uint32x4x2_t v0 = vld2q_u32((const uint32_t*)(r0 + (size_t)x * 8u));
+                uint32x4x2_t v1 = vld2q_u32((const uint32_t*)(r1 + (size_t)x * 8u));
+                uint8x16_t a0 = vreinterpretq_u8_u32(v0.val[0]);
+                uint8x16_t b0 = vreinterpretq_u8_u32(v0.val[1]);
+                uint8x16_t a1 = vreinterpretq_u8_u32(v1.val[0]);
+                uint8x16_t b1 = vreinterpretq_u8_u32(v1.val[1]);
+                uint16x8_t lo = vaddq_u16(vaddl_u8(vget_low_u8(a0), vget_low_u8(b0)),
+                                          vaddl_u8(vget_low_u8(a1), vget_low_u8(b1)));
+                uint16x8_t hi = vaddq_u16(vaddl_u8(vget_high_u8(a0), vget_high_u8(b0)),
+                                          vaddl_u8(vget_high_u8(a1), vget_high_u8(b1)));
+                vst1q_u8(d + (size_t)x * 4u, vcombine_u8(vrshrn_n_u16(lo, 2), vrshrn_n_u16(hi, 2)));
+            }
+        } else if (bpp == 2u && sw >= 16u && dw >= 8u) {
+            uint32_t vec_end = (sw / 2u < dw) ? (sw / 2u) : dw;
+            vec_end &= ~7u;
+            for (; x < vec_end; x += 8u) {
+                uint16x8x2_t v0 = vld2q_u16((const uint16_t*)(r0 + (size_t)x * 4u));
+                uint16x8x2_t v1 = vld2q_u16((const uint16_t*)(r1 + (size_t)x * 4u));
+                uint8x16_t a0 = vreinterpretq_u8_u16(v0.val[0]);
+                uint8x16_t b0 = vreinterpretq_u8_u16(v0.val[1]);
+                uint8x16_t a1 = vreinterpretq_u8_u16(v1.val[0]);
+                uint8x16_t b1 = vreinterpretq_u8_u16(v1.val[1]);
+                uint16x8_t lo = vaddq_u16(vaddl_u8(vget_low_u8(a0), vget_low_u8(b0)),
+                                          vaddl_u8(vget_low_u8(a1), vget_low_u8(b1)));
+                uint16x8_t hi = vaddq_u16(vaddl_u8(vget_high_u8(a0), vget_high_u8(b0)),
+                                          vaddl_u8(vget_high_u8(a1), vget_high_u8(b1)));
+                vst1q_u8(d + (size_t)x * 2u, vcombine_u8(vrshrn_n_u16(lo, 2), vrshrn_n_u16(hi, 2)));
+            }
+        } else if (bpp == 1u && sw >= 32u && dw >= 16u) {
+            uint32_t vec_end = (sw / 2u < dw) ? (sw / 2u) : dw;
+            vec_end &= ~15u;
+            for (; x < vec_end; x += 16u) {
+                uint8x16x2_t v0 = vld2q_u8(r0 + (size_t)x * 2u);
+                uint8x16x2_t v1 = vld2q_u8(r1 + (size_t)x * 2u);
+                uint16x8_t lo = vaddq_u16(vaddl_u8(vget_low_u8(v0.val[0]), vget_low_u8(v0.val[1])),
+                                          vaddl_u8(vget_low_u8(v1.val[0]), vget_low_u8(v1.val[1])));
+                uint16x8_t hi = vaddq_u16(vaddl_u8(vget_high_u8(v0.val[0]), vget_high_u8(v0.val[1])),
+                                          vaddl_u8(vget_high_u8(v1.val[0]), vget_high_u8(v1.val[1])));
+                vst1q_u8(d + x, vcombine_u8(vrshrn_n_u16(lo, 2), vrshrn_n_u16(hi, 2)));
+            }
+        }
+#endif
+        for (; x < dw; ++x) {
             uint32_t x0 = x * 2u;
             uint32_t x1 = (x0 + 1u < sw) ? (x0 + 1u) : x0;
             const uint8_t* p00 = r0 + (size_t)x0 * bpp;
@@ -6905,7 +6954,7 @@ static HRESULT upload_dxt_mipchain(IDirect3DDevice9* dev,
             uint32_t nh = (bh > 1u) ? (bh >> 1) : 1u;
             if (!tmp_bgra) break;
             d3d9_box_downsample_u8(cur_bgra, bw, bh, tmp_bgra, nw, nh, 4u);
-            memcpy(cur_bgra, tmp_bgra, (size_t)nw * nh * 4u);
+            { uint8_t* swp = cur_bgra; cur_bgra = tmp_bgra; tmp_bgra = swp; }
             bw = nw; bh = nh;
         }
     }
@@ -7151,22 +7200,7 @@ static HRESULT create_texture_from_memory_internal(IDirect3DDevice9* dev,
                         uint32_t nh = (up_h > 1u) ? (up_h >> 1) : 1u;
                         uint8_t* nxt = (uint8_t*)malloc((size_t)nw * nh * dst_bpp);
                         if (!nxt) break;
-                        for (uint32_t y = 0u; y < nh; ++y) {
-                            uint32_t sy0 = (y * 2u < up_h) ? (y * 2u) : (up_h - 1u);
-                            uint32_t sy1 = (sy0 + 1u < up_h) ? (sy0 + 1u) : sy0;
-                            const uint8_t* r0 = up_buf + (size_t)sy0 * up_w * dst_bpp;
-                            const uint8_t* r1 = up_buf + (size_t)sy1 * up_w * dst_bpp;
-                            uint8_t* dr = nxt + (size_t)y * nw * dst_bpp;
-                            for (uint32_t x = 0u; x < nw; ++x) {
-                                uint32_t sx0 = (x * 2u < up_w) ? (x * 2u) : (up_w - 1u);
-                                uint32_t sx1 = (sx0 + 1u < up_w) ? (sx0 + 1u) : sx0;
-                                for (uint32_t c = 0u; c < dst_bpp; ++c) {
-                                    uint32_t s = (uint32_t)r0[sx0 * dst_bpp + c] + r0[sx1 * dst_bpp + c]
-                                               + r1[sx0 * dst_bpp + c] + r1[sx1 * dst_bpp + c];
-                                    dr[x * dst_bpp + c] = (uint8_t)((s + 2u) >> 2);
-                                }
-                            }
-                        }
+                        d3d9_box_downsample_u8(up_buf, up_w, up_h, nxt, nw, nh, dst_bpp);
                         if (up_buf != lvl0) free(up_buf);
                         up_buf = nxt;
                         up_w = nw;

@@ -42,7 +42,7 @@ import java.util.zip.Inflater;
  */
 public final class ButtonIconAssetInjector {
     private static final String TAG = "SKYRECOM_ICONS";
-    private static final String STAMP_VERSION = "v7_racemenu_buttonart";
+    private static final String STAMP_VERSION = "v8_tag36_loose_racemenu";
     private static final String[] THEMES = { "xbox", "playstation", "nintendo" };
 
     /* Exact colors sampled from SKYRECOM Virtual Gamepad assets/ui/vbtn/default/abxy/ */
@@ -132,8 +132,14 @@ public final class ButtonIconAssetInjector {
 
         /* Prepare Vanilla Skyrim menu SWFs (StatsMenu/Skills, StartMenu, TweenMenu, Lockpicking,
          * Book, SleepWait, Dialogue, Training — plus Inventory/Magic/Container/Barter/Gift/Crafting/Map
-         * when SkyUI is NOT active) so EVERY screen in the game shows the chosen button icons! */
+         * when SkyUI is NOT active, plus SkyUI quest_journal.swf & RaceMenu buttonart.swf) so EVERY
+         * screen in the game shows the chosen button icons! */
         prepareVanillaSwfsForAllThemes(rootDir, baseCacheDir, skyUiActive);
+
+        /* Prepare patched copies of any loose mod SWFs in Data/Interface/ (e.g. Scoped Bows'
+         * hudmenu.swf, SkyHUD, Less Intrusive HUD, iHUD) into Cache/btn_icons/<theme>/loose/
+         * without ever writing to Data/ and auto-cleaning stale entries when mods are removed. */
+        prepareLooseModSwfsForAllThemes(rootDir, baseCacheDir);
         return skyUiActive;
     }
 
@@ -677,10 +683,12 @@ public final class ButtonIconAssetInjector {
         File skyUiBsa = skyUiActive ? findChildCaseInsensitive(dataDir, "SkyUI.bsa") : null;
         File raceMenuLooseExp = findPathCaseInsensitive(dataDir, "Interface", "exported", "racesex_menu.swf");
         File raceMenuLooseRoot = findPathCaseInsensitive(dataDir, "Interface", "racesex_menu.swf");
+        File raceMenuLooseBtnArt = findPathCaseInsensitive(dataDir, "Interface", "racemenu", "buttonart.swf");
         File raceMenuBsa = findChildCaseInsensitive(dataDir, "RaceMenu.bsa");
-        File raceMenuSrcFile = (raceMenuLooseExp != null && raceMenuLooseExp.isFile()) ? raceMenuLooseExp
+        File raceMenuSrcFile = (raceMenuLooseBtnArt != null && raceMenuLooseBtnArt.isFile()) ? raceMenuLooseBtnArt
+            : ((raceMenuLooseExp != null && raceMenuLooseExp.isFile()) ? raceMenuLooseExp
             : ((raceMenuLooseRoot != null && raceMenuLooseRoot.isFile()) ? raceMenuLooseRoot
-            : ((raceMenuBsa != null && raceMenuBsa.isFile()) ? raceMenuBsa : null));
+            : ((raceMenuBsa != null && raceMenuBsa.isFile()) ? raceMenuBsa : null)));
         boolean raceMenuActive = (raceMenuSrcFile != null);
 
         List<String> targetVanillaMenus = new ArrayList<>(ALWAYS_VANILLA_MENUS.length + NON_SKYUI_VANILLA_MENUS.length);
@@ -823,12 +831,19 @@ public final class ButtonIconAssetInjector {
             }
         }
 
-        /* 4. RaceMenu racesex_menu.swf (loose or inside RaceMenu.bsa): patch BOTH embedded
-         *    ButtonArt (frames 270..281) and 360_* sprites so injected button icons show in
-         *    RaceMenu Sliders, Presets, Camera and Sculpt! */
+        /* 4. RaceMenu: patch BOTH racemenu/buttonart.swf (imported by RaceMenu's racesex_menu.swf
+         *    and racemenu/bottombar.swf) AND racesex_menu.swf (if an older RaceMenu embeds sprites)
+         *    so injected button icons show in RaceMenu Sliders, Presets, Camera and Sculpt — even
+         *    when RaceMenu is installed without SkyUI! */
         if (raceMenuActive) {
+            byte[] rmBtnArt = null;
             byte[] rmSwf = null;
             try {
+                if (raceMenuLooseBtnArt != null && raceMenuLooseBtnArt.isFile()) {
+                    rmBtnArt = readAllBytes(raceMenuLooseBtnArt);
+                } else if (raceMenuBsa != null && raceMenuBsa.isFile()) {
+                    rmBtnArt = extractFromBsasInOrder("interface\\racemenu\\buttonart.swf", raceMenuBsa);
+                }
                 if (raceMenuLooseExp != null && raceMenuLooseExp.isFile()) {
                     rmSwf = readAllBytes(raceMenuLooseExp);
                 } else if (raceMenuLooseRoot != null && raceMenuLooseRoot.isFile()) {
@@ -842,6 +857,18 @@ public final class ButtonIconAssetInjector {
                 File themeDir = new File(baseCacheDir, theme);
                 File oldGfx = new File(new File(themeDir, "exported"), "racesex_menu.gfx");
                 if (oldGfx.isFile()) oldGfx.delete();
+                if (rmBtnArt != null && rmBtnArt.length >= 64) {
+                    try {
+                        byte[] pBtn = injectCustomIconsIntoSkyUiSwf(rmBtnArt, theme);
+                        if (pBtn != null && pBtn.length >= 128) {
+                            if (!themeDir.isDirectory()) themeDir.mkdirs();
+                            writeAllBytes(new File(themeDir, "racemenu_buttonart.swf"), pBtn);
+                            patchedCount++;
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "RaceMenu buttonart.swf patch skipped (" + theme + "): " + t.getMessage());
+                    }
+                }
                 if (rmSwf != null && rmSwf.length >= 64) {
                     try {
                         byte[] cur = rmSwf;
@@ -867,8 +894,10 @@ public final class ButtonIconAssetInjector {
         } else {
             for (String theme : THEMES) {
                 File themeDir = new File(baseCacheDir, theme);
+                File f0 = new File(themeDir, "racemenu_buttonart.swf");
                 File f1 = new File(new File(themeDir, "exported"), "racesex_menu.swf");
                 File f2 = new File(new File(themeDir, "vanilla"), "racesex_menu.swf");
+                if (f0.isFile()) f0.delete();
                 if (f1.isFile()) f1.delete();
                 if (f2.isFile()) f2.delete();
             }
@@ -882,6 +911,157 @@ public final class ButtonIconAssetInjector {
             } catch (Throwable ignored) {}
         }
         Log.i(TAG, "Prepared " + patchedCount + " patched Vanilla/SkyUI/GFX menu files across 3 themes (skyUiActive=" + skyUiActive + ")");
+    }
+
+    /**
+     * Patches any loose mod SWF placed in Data/Interface/*.swf (such as Scoped Bows' hudmenu.swf,
+     * SkyHUD, Less Intrusive HUD, iHUD, etc.) into SKYRECOM/Recomp/Cache/btn_icons/<theme>/loose/
+     * without ever modifying Data/. Stale cached files are deleted automatically whenever a mod
+     * is disabled or removed.
+     */
+    private static void prepareLooseModSwfsForAllThemes(File rootDir, File baseCacheDir) {
+        File dataDir = findChildCaseInsensitive(rootDir, "Data");
+        File ifaceDir = (dataDir != null && dataDir.isDirectory())
+            ? findChildCaseInsensitive(dataDir, "Interface") : null;
+
+        TreeMap<String, File> looseSwfs = new TreeMap<>();
+        if (ifaceDir != null && ifaceDir.isDirectory()) {
+            File[] files = ifaceDir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    String low = f.getName().toLowerCase(Locale.ROOT);
+                    if (!low.endsWith(".swf")) continue;
+                    if (low.startsWith("fonts_") || "gfxfontlib.swf".equals(low)
+                        || "cursor.swf".equals(low) || "console.swf".equals(low)
+                        || "loadingmenu.swf".equals(low) || "racesex_menu.swf".equals(low)
+                        || "buttonart.swf".equals(low)) {
+                        continue;
+                    }
+                    long len = f.length();
+                    if (len < 64L || len > 4L * 1024L * 1024L) continue;
+                    looseSwfs.put(low, f);
+                }
+            }
+        }
+
+        StringBuilder sb = new StringBuilder(STAMP_VERSION);
+        sb.append("|loose=");
+        if (looseSwfs.isEmpty()) {
+            sb.append("empty");
+        } else {
+            for (Map.Entry<String, File> e : looseSwfs.entrySet()) {
+                File f = e.getValue();
+                sb.append(e.getKey()).append(':').append(f.length()).append(':').append(f.lastModified()).append(';');
+            }
+        }
+        String baseStamp = sb.toString();
+
+        boolean anyNeeded = false;
+        for (String theme : THEMES) {
+            File ldir = new File(new File(baseCacheDir, theme), "loose");
+            File st = new File(ldir, "loose.stamp");
+            if (!st.isFile() || !(baseStamp + "|" + theme).equals(readUtf8(st))) {
+                anyNeeded = true;
+                break;
+            }
+        }
+        if (!anyNeeded) return;
+
+        /* Always remove stale cached loose SWFs first so disabled/removed mods leave zero ghosts */
+        for (String theme : THEMES) {
+            File ldir = new File(new File(baseCacheDir, theme), "loose");
+            if (ldir.isDirectory()) {
+                File[] existing = ldir.listFiles();
+                if (existing != null) {
+                    for (File ef : existing) {
+                        if (ef.isFile() && ef.getName().toLowerCase(Locale.ROOT).endsWith(".swf")) {
+                            ef.delete();
+                        }
+                    }
+                }
+            }
+        }
+
+        int patchedCount = 0;
+        for (Map.Entry<String, File> e : looseSwfs.entrySet()) {
+            String lowName = e.getKey();
+            byte[] srcSwf;
+            try {
+                srcSwf = readAllBytes(e.getValue());
+            } catch (Throwable ignored) {
+                continue;
+            }
+            if (srcSwf == null || srcSwf.length < 32) continue;
+            for (String theme : THEMES) {
+                try {
+                    byte[] patched = injectCustomIconsIntoVanillaSwf(srcSwf, theme);
+                    if (patched != null && patched.length >= 128) {
+                        File ldir = new File(new File(baseCacheDir, theme), "loose");
+                        if (!ldir.isDirectory()) ldir.mkdirs();
+                        writeAllBytes(new File(ldir, lowName), patched);
+                        patchedCount++;
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Loose mod SWF patch skipped for " + lowName + " (" + theme + "): " + t.getMessage());
+                }
+            }
+        }
+
+        for (String theme : THEMES) {
+            try {
+                File ldir = new File(new File(baseCacheDir, theme), "loose");
+                if (!ldir.isDirectory()) ldir.mkdirs();
+                writeUtf8(new File(ldir, "loose.stamp"), baseStamp + "|" + theme);
+            } catch (Throwable ignored) {}
+        }
+        if (patchedCount > 0 || !looseSwfs.isEmpty()) {
+            Log.i(TAG, "Prepared " + patchedCount + " patched loose mod SWF file(s) across 3 themes (scanned=" + looseSwfs.size() + ")");
+        }
+    }
+
+    /** Encodes a custom IconSpec into SWF Tag 36 (DefineBitsLossless2, format 5 = 32-bit premultiplied ARGB). */
+    private static byte[] encodeDefineBitsLossless2(int charId, IconSpec spec, int targetW, int targetH) {
+        Bitmap hi = renderIconBitmap(spec);
+        Bitmap bmp = (hi.getWidth() == targetW && hi.getHeight() == targetH)
+            ? hi : Bitmap.createScaledBitmap(hi, targetW, targetH, true);
+        int[] px = new int[targetW * targetH];
+        bmp.getPixels(px, 0, targetW, 0, 0, targetW, targetH);
+        if (bmp != hi) bmp.recycle();
+        hi.recycle();
+
+        byte[] rawPix = new byte[targetW * targetH * 4];
+        int o = 0;
+        for (int argb : px) {
+            int a = (argb >>> 24) & 0xFF;
+            int r = (argb >>> 16) & 0xFF;
+            int g = (argb >>> 8)  & 0xFF;
+            int b = argb & 0xFF;
+            if (a == 0) {
+                rawPix[o++] = 0;
+                rawPix[o++] = 0;
+                rawPix[o++] = 0;
+                rawPix[o++] = 0;
+            } else if (a == 255) {
+                rawPix[o++] = (byte) 255;
+                rawPix[o++] = (byte) r;
+                rawPix[o++] = (byte) g;
+                rawPix[o++] = (byte) b;
+            } else {
+                rawPix[o++] = (byte) a;
+                rawPix[o++] = (byte) ((r * a + 127) / 255);
+                rawPix[o++] = (byte) ((g * a + 127) / 255);
+                rawPix[o++] = (byte) ((b * a + 127) / 255);
+            }
+        }
+        byte[] zpix = deflateZlib(rawPix);
+        ByteArrayOutputStream tag = new ByteArrayOutputStream(7 + zpix.length);
+        writeU16le(tag, charId);
+        tag.write(5); /* BitmapFormat = 5 (32-bit ARGB) */
+        writeU16le(tag, targetW);
+        writeU16le(tag, targetH);
+        tag.write(zpix, 0, zpix.length);
+        return tag.toByteArray();
     }
 
     private static byte[] injectCustomIconsIntoVanillaSwf(byte[] swfBytes, String theme) throws Exception {
@@ -919,6 +1099,7 @@ public final class ButtonIconAssetInjector {
         Map<Integer, int[]> shapeBoundsMap = new HashMap<>();
         Map<Integer, byte[]> spriteTagsMap = new HashMap<>();
         Map<Integer, IconSpec> targetSprites = new HashMap<>();
+        Map<Integer, IconSpec> targetBitmaps = new HashMap<>();
         for (SwfTag t : topTags) {
             if (t.data.length >= 2 && isCharacterDefiningTag(t.type)) {
                 int cid = u16le(t.data, 0);
@@ -941,13 +1122,18 @@ public final class ButtonIconAssetInjector {
                     ep = z + 1;
                     String low = nm.toLowerCase(Locale.ROOT);
                     if (low.startsWith("360_")) {
-                        IconSpec sp = specMap.get(low + ".png.dds");
-                        if (sp != null) targetSprites.put(cid, sp);
+                        if (low.endsWith(".png")) {
+                            IconSpec sp = specMap.get(low + ".dds");
+                            if (sp != null) targetBitmaps.put(cid, sp);
+                        } else {
+                            IconSpec sp = specMap.get(low + ".png.dds");
+                            if (sp != null) targetSprites.put(cid, sp);
+                        }
                     }
                 }
             }
         }
-        if (targetSprites.isEmpty() || maxCharId > 60000) return null;
+        if ((targetSprites.isEmpty() && targetBitmaps.isEmpty()) || maxCharId > 60000) return null;
 
         int nextId = maxCharId + 16;
         ByteArrayOutputStream outBody = new ByteArrayOutputStream(raw.length + 16384);
@@ -955,6 +1141,19 @@ public final class ButtonIconAssetInjector {
 
         int patched = 0;
         for (SwfTag t : topTags) {
+            if ((t.type == 36 || t.type == 20) && t.data.length >= 7) {
+                int cid = u16le(t.data, 0);
+                IconSpec sp = targetBitmaps.get(cid);
+                if (sp != null) {
+                    int origW = u16le(t.data, 3);
+                    int origH = u16le(t.data, 5);
+                    if (origW >= 8 && origW <= 512 && origH >= 8 && origH <= 512) {
+                        writeSwfTag(outBody, 36, encodeDefineBitsLossless2(cid, sp, origW, origH));
+                        patched++;
+                        continue;
+                    }
+                }
+            }
             if (t.type == 39 && t.data.length >= 4) {
                 int sid = u16le(t.data, 0);
                 IconSpec sp = targetSprites.get(sid);

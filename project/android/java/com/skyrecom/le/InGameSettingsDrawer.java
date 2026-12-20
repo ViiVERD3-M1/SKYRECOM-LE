@@ -1480,6 +1480,9 @@ public final class InGameSettingsDrawer {
                 vpadView.setAutoHideOnPhysicalLive(checked);
                 try { MainActivity.nativeSaveGamepadConfig(gameRoot, vpadView.serialize()); } catch (Throwable ignored) {}
             });
+            addCheckRow("Sempre Exibir Botão Virtual Console", null, vpadView.alwaysShowConsole, checked -> {
+                vpadView.setAlwaysShowConsoleLive(checked);
+            });
         }
 
         addDivider();

@@ -146,6 +146,7 @@ public class VirtualGamepadView extends View {
     private static final String KEY_SCREEN_CAM_NATIVE   = "touch_cam_native_v2";
     private static final String KEY_SCREEN_CAM_NAT_SENS = "touch_cam_native_sens_v1";
     private static final String KEY_LOW_LATENCY_INPUT   = "low_latency_input_v1";
+    private static final String KEY_ALWAYS_SHOW_CONSOLE = "always_show_console_v1";
 
     public static boolean isScreenCamEnabledPref(Context ctx) {
         return ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
@@ -205,6 +206,16 @@ public class VirtualGamepadView extends View {
     public static void setLowLatencyInputPref(Context ctx, boolean enabled) {
         ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_LOW_LATENCY_INPUT, enabled).apply();
+    }
+
+    public static boolean isAlwaysShowConsolePref(Context ctx) {
+        return ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ALWAYS_SHOW_CONSOLE, false);
+    }
+
+    public static void setAlwaysShowConsolePref(Context ctx, boolean enabled) {
+        ctx.getSharedPreferences(PREF_STYLE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ALWAYS_SHOW_CONSOLE, enabled).apply();
     }
 
     /* XInput bitmasks */
@@ -336,6 +347,7 @@ public class VirtualGamepadView extends View {
     public boolean screenCamNative = true;
     public float screenCamNativeSens = CAM_SENS_DEFAULT;
     public boolean lowLatencyInput = false;
+    public boolean alwaysShowConsole = false;
     public boolean touchMapEnabled = false;
     public float globalOpacity = 1.00f;
     public float globalScale = 1.0f;
@@ -375,6 +387,8 @@ public class VirtualGamepadView extends View {
     private int dpadMask = 0;
     private boolean leftStickAutoSprint = false;
     private boolean hiddenByPhysical = false;
+    private int consoleOnlyPtrId = -1;
+    private ControlItem fallbackConsoleItem = null;
 
     /* Touch-Screen Camera state (completely decoupled from Right Stick!) */
     private Runnable onScreenshotListener = null;
@@ -838,6 +852,7 @@ public class VirtualGamepadView extends View {
         screenCamNative = sp.getBoolean(KEY_SCREEN_CAM_NATIVE, true);
         screenCamNativeSens = clamp(sp.getFloat(KEY_SCREEN_CAM_NAT_SENS, CAM_SENS_DEFAULT), CAM_SENS_MIN, CAM_SENS_MAX);
         lowLatencyInput = sp.getBoolean(KEY_LOW_LATENCY_INPUT, false);
+        alwaysShowConsole = sp.getBoolean(KEY_ALWAYS_SHOW_CONSOLE, false);
         applyLowLatencyTouchDispatch();
         String json = sp.getString(KEY_PROFILES_JSON, "");
         if (json != null && !json.isEmpty()) {
@@ -1093,6 +1108,37 @@ public class VirtualGamepadView extends View {
         invalidate();
     }
 
+    public void setAlwaysShowConsoleLive(boolean alwaysShow) {
+        alwaysShowConsole = alwaysShow;
+        setAlwaysShowConsolePref(getContext(), alwaysShow);
+        if (!alwaysShow) consoleOnlyPtrId = -1;
+        invalidate();
+    }
+
+    private static boolean isConsoleControlItem(ControlItem c) {
+        return c != null && ((c.kind == KIND_KEY_BTN && c.code == 0x29)
+                          || (c.kind == KIND_GAMEPAD_BTN && c.code == ELEM_CONSOLE));
+    }
+
+    private ControlItem resolveAlwaysShowConsoleItem() {
+        List<ControlItem> items = getCurrentItems();
+        for (int i = 0; i < items.size(); i++) {
+            ControlItem c = items.get(i);
+            if (isConsoleControlItem(c)) return c;
+        }
+        List<ControlItem> gp = profiles[PROFILE_GAMEPLAY];
+        if (gp != null) {
+            for (int i = 0; i < gp.size(); i++) {
+                ControlItem c = gp.get(i);
+                if (isConsoleControlItem(c)) return c;
+            }
+        }
+        if (fallbackConsoleItem == null) {
+            fallbackConsoleItem = mkKeyShortcut("Console (~)", ">_", 0x29, 0.0480f, 0.2200f, 0.78f);
+        }
+        return fallbackConsoleItem;
+    }
+
     public void refreshPhysicalVisibilityNow() {
         if (editMode) return;
         handler.post(() -> {
@@ -1182,6 +1228,7 @@ public class VirtualGamepadView extends View {
         touchCamPointerId = -1;
         touchCamRemX = touchCamRemY = 0f;
         touchCamFiltDx = touchCamFiltDy = 0f;
+        consoleOnlyPtrId = -1;
         deactivateTouchMouse(true);
         try { nativeSetVirtualGamepadState(0, 0, 0, 0, 0, 0, 0); } catch (Throwable ignored) {}
         invalidate();
@@ -1511,10 +1558,47 @@ public class VirtualGamepadView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         boolean buttonsHidden = !editMode && (hiddenByPhysical || !virtualEnabled);
-        if (buttonsHidden && !cursorMenuOpen) {
+        boolean consoleOnlyMode = buttonsHidden && alwaysShowConsole;
+        if (buttonsHidden && !cursorMenuOpen && !consoleOnlyMode) {
             return false;
         }
         int action = ev.getActionMasked();
+        if (consoleOnlyMode) {
+            int idxC = ev.getActionIndex();
+            int pidC = ev.getPointerId(idxC);
+            ControlItem conItem = resolveAlwaysShowConsoleItem();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                float cx = ev.getX(idxC), cy = ev.getY(idxC);
+                if (conItem != null && isPointOverItem(cx, cy, conItem, 1.18f)) {
+                    consoleOnlyPtrId = pidC;
+                    invalidate();
+                    return true;
+                }
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (consoleOnlyPtrId >= 0) return true;
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+                if (pidC == consoleOnlyPtrId) {
+                    consoleOnlyPtrId = -1;
+                    invalidate();
+                    try { nativeToggleConsole(); } catch (Throwable ignored) {}
+                    return true;
+                }
+                if (action == MotionEvent.ACTION_UP && consoleOnlyPtrId >= 0) {
+                    consoleOnlyPtrId = -1;
+                    invalidate();
+                    return true;
+                }
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                if (consoleOnlyPtrId >= 0) {
+                    consoleOnlyPtrId = -1;
+                    invalidate();
+                    return true;
+                }
+            }
+            if (!cursorMenuOpen) {
+                return false;
+            }
+        }
         if (editMode) {
             float x = ev.getX(), y = ev.getY();
             List<ControlItem> items = getCurrentItems();
@@ -2173,6 +2257,17 @@ public class VirtualGamepadView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (!editMode && (hiddenByPhysical || !virtualEnabled)) {
+            if (alwaysShowConsole) {
+                ControlItem con = resolveAlwaysShowConsoleItem();
+                if (con != null) {
+                    float x = itemCx(con), y = itemCy(con);
+                    float hw = itemHalfW(con), hh = itemHalfH(con);
+                    float effAlpha = con.opacity * globalOpacity;
+                    boolean pressed = (consoleOnlyPtrId >= 0);
+                    int alpha = clampInt(Math.round(effAlpha * 255f) + (pressed ? 40 : 0), 32, 255);
+                    drawThemedVectorButton(canvas, con, x, y, hw, hh, alpha, pressed);
+                }
+            }
             return;
         }
 

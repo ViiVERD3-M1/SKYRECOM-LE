@@ -1614,6 +1614,14 @@ public final class LauncherI18n {
         add("Tecla F10 (Mod)", "Key F10 (Mod)", "Tecla F10 (Mod)", "Клавиша F10 (Мод)");
         add("Tecla F11 (Mod)", "Key F11 (Mod)", "Tecla F11 (Mod)", "Клавиша F11 (Мод)");
         add("Tecla F12 (Mod)", "Key F12 (Mod)", "Tecla F12 (Mod)", "Клавиша F12 (Мод)");
+        add("Sempre Exibir Botão Virtual Console",
+            "Always Show Virtual Console Button",
+            "Mostrar Siempre Botón Virtual de Consola",
+            "Всегда показывать виртуальную кнопку консоли");
+        add("Mantém o botão virtual do Console (~) sempre visível na tela mesmo com controle físico conectado",
+            "Keeps the virtual Console (~) button visible on screen even when a physical controller is connected",
+            "Mantiene el botón virtual de Consola (~) siempre visible en pantalla incluso con mando físico conectado",
+            "Оставляет виртуальную кнопку Консоли (~) видимой на экране даже при подключённом физическом геймпаде");
     }
 
     private static void add(String pt, String en, String es, String ru) {

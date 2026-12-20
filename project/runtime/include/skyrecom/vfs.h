@@ -122,6 +122,8 @@ void   skyrecom_vfs_set_ps_gamepad_override(int enabled);
 void   skyrecom_vfs_set_button_icon_theme(int theme); /* 0=xbox, 1=playstation, 2=nintendo */
 void   skyrecom_vfs_set_large_fonts(int enabled);
 void   skyrecom_vfs_set_exe_path(const char* native_exe_path);
+void   skyrecom_vfs_set_dds_max_dim(uint32_t max_dim);
+uint32_t skyrecom_vfs_get_dds_max_dim(void);
 int    skyrecom_vfs_get_oneshot_load_force(void);
 
 /* Win32 PrivateProfile (INI) APIs */

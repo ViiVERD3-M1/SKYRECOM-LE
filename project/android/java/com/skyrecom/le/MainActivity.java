@@ -4501,6 +4501,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 try { nativeSaveGamepadConfig(gameRoot, tmpGp.serialize()); } catch (Throwable ignored) {}
             });
 
+        boolean alwaysConsole = VirtualGamepadView.isAlwaysShowConsolePref(this);
+        addOptCheckRow("Sempre Exibir Botão Virtual Console",
+            "Mantém o botão virtual do Console (~) sempre visível na tela mesmo com controle físico conectado",
+            alwaysConsole, c -> VirtualGamepadView.setAlwaysShowConsolePref(this, c));
+
         /* Precision Touch-Screen Camera (decoupled from Right Stick, Mouse or Native Touch Camera) */
         boolean touchCamOn = VirtualGamepadView.isScreenCamEnabledPref(this);
         boolean touchCamNative = VirtualGamepadView.isScreenCamNativePref(this);
@@ -6875,7 +6880,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v0.8b";
+        return "v0.9";
     }
 
     private boolean isTouchMapEnabled() {

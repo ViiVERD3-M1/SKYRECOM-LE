@@ -39,6 +39,11 @@ typedef struct {
     DWORD   share;
     uint8_t write_dirty;
     uint8_t is_ini;
+    uint8_t dds_virt;    /* 1 when virtual DDS top-mip skip is active (read-only loose .dds) */
+    uint8_t dds_hdr[128];/* Patched 128-byte DDS header reflecting skipped top mips */
+    int64_t dds_skip;    /* Bytes skipped right after byte 128 in backing file */
+    int64_t dds_vpos;    /* Current virtual read position [0..dds_vsize] */
+    int64_t dds_vsize;   /* Virtual file size = real_file_size - dds_skip */
 } vfs_file_t;
 
 #if !defined(_WIN32)
@@ -104,6 +109,192 @@ static inline void vfs_unlock(void) { pthread_mutex_unlock(&s_vfs_mutex); }
 
 static uint64_t s_vfs_read_calls = 0u;
 static uint64_t s_vfs_read_bytes = 0u;
+static uint32_t s_vfs_dds_max_dim = 0u; /* Mirrors skyrecom_graphics_set_max_texture_dim() */
+static uint32_t s_vfs_dds_skip_logs = 0u;
+
+void skyrecom_vfs_set_dds_max_dim(uint32_t max_dim) {
+    __atomic_store_n(&s_vfs_dds_max_dim, max_dim, __ATOMIC_RELEASE);
+}
+
+uint32_t skyrecom_vfs_get_dds_max_dim(void) {
+    return __atomic_load_n(&s_vfs_dds_max_dim, __ATOMIC_ACQUIRE);
+}
+
+static inline uint32_t vfs_rd32_le(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline void vfs_wr32_le(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static int vfs_try_prepare_dds_mipskip(int fd, FILE* fp, int64_t file_size, uint32_t max_dim,
+                                       uint8_t out_hdr[128], int64_t* out_skip, int64_t* out_vsize,
+                                       const char* dbg_path) {
+    if (max_dim == 0u || file_size <= 262144 || fd < 0) return 0;
+    uint8_t hdr[128];
+#if defined(_WIN32)
+    if (!fp) return 0;
+    if (fread(hdr, 1, 128, fp) != 128u) { _fseeki64(fp, 0, SEEK_SET); return 0; }
+    _fseeki64(fp, 0, SEEK_SET);
+#else
+    (void)fp;
+    ssize_t got = pread(fd, hdr, 128u, 0);
+    if (got != 128) return 0;
+#endif
+    /* Magic "DDS " + dwSize == 124 + ddspf.dwSize == 32 */
+    if (vfs_rd32_le(hdr + 0) != 0x20534444u) return 0;
+    if (vfs_rd32_le(hdr + 4) != 124u) return 0;
+    if (vfs_rd32_le(hdr + 76) != 32u) return 0;
+
+    uint32_t h = vfs_rd32_le(hdr + 12);
+    uint32_t w = vfs_rd32_le(hdr + 16);
+    uint32_t depth = vfs_rd32_le(hdr + 24);
+    uint32_t mips = vfs_rd32_le(hdr + 28);
+    uint32_t pf_flags = vfs_rd32_le(hdr + 80);
+    uint32_t fourcc = vfs_rd32_le(hdr + 84);
+    uint32_t rgb_bits = vfs_rd32_le(hdr + 88);
+    uint32_t caps2 = vfs_rd32_le(hdr + 112);
+
+    /* Strict 2D power-of-two mipmapped texture only (never touch cubemaps, volumes, DX10, or 1-mip DDS) */
+    if (depth > 1u || (caps2 & 0x00200200u) != 0u) return 0;
+    if (mips <= 1u || mips > 16u) return 0;
+    if (w < 4u || w > 16384u || (w & (w - 1u)) != 0u) return 0;
+    if (h < 4u || h > 16384u || (h & (h - 1u)) != 0u) return 0;
+    if (w <= max_dim && h <= max_dim) return 0;
+
+    uint32_t block_bytes = 0u;
+    uint32_t bpp = 0u;
+    if (pf_flags & 0x4u /* DDPF_FOURCC */) {
+        if (fourcc == 0x31545844u /* DXT1 */ || fourcc == 0x31495441u /* ATI1 */) {
+            block_bytes = 8u;
+        } else if (fourcc == 0x33545844u /* DXT3 */ || fourcc == 0x35545844u /* DXT5 */ ||
+                   fourcc == 0x32495441u /* ATI2 */) {
+            block_bytes = 16u;
+        } else {
+            return 0; /* Skip DX10 or exotic FourCC */
+        }
+    } else if ((pf_flags & (0x40u | 0x20000u)) != 0u) {
+        if (rgb_bits == 8u || rgb_bits == 16u || rgb_bits == 24u || rgb_bits == 32u) {
+            bpp = rgb_bits >> 3;
+        } else {
+            return 0;
+        }
+    } else {
+        return 0;
+    }
+
+    uint32_t orig_w = w, orig_h = h;
+    uint32_t cw = w, ch = h, cmips = mips;
+    uint64_t skip_bytes = 0u;
+    uint64_t total_bytes = 0u;
+    uint32_t new_w = w, new_h = h, new_mips = mips;
+    uint64_t new_lvl0_bytes = 0u;
+    int skipping = 1;
+
+    for (uint32_t lv = 0u; lv < mips; ++lv) {
+        uint64_t lv_bytes;
+        if (block_bytes != 0u) {
+            uint64_t bw = (cw + 3u) >> 2; if (bw == 0u) bw = 1u;
+            uint64_t bh = (ch + 3u) >> 2; if (bh == 0u) bh = 1u;
+            lv_bytes = bw * bh * (uint64_t)block_bytes;
+        } else {
+            lv_bytes = (uint64_t)cw * (uint64_t)ch * (uint64_t)bpp;
+        }
+        total_bytes += lv_bytes;
+        if (skipping && (cw > max_dim || ch > max_dim) && cmips > 1u && cw > 4u && ch > 4u) {
+            skip_bytes += lv_bytes;
+            cmips--;
+        } else {
+            if (skipping) {
+                skipping = 0;
+                new_w = cw;
+                new_h = ch;
+                new_mips = cmips;
+                new_lvl0_bytes = lv_bytes;
+            }
+        }
+        if (cw > 1u) cw >>= 1;
+        if (ch > 1u) ch >>= 1;
+    }
+
+    if (skipping || skip_bytes == 0u || new_lvl0_bytes == 0u) return 0;
+    if (128u + total_bytes > (uint64_t)file_size) return 0;
+    if (128u + skip_bytes >= (uint64_t)file_size) return 0;
+
+    memcpy(out_hdr, hdr, 128u);
+    vfs_wr32_le(out_hdr + 12, new_h);
+    vfs_wr32_le(out_hdr + 16, new_w);
+    vfs_wr32_le(out_hdr + 20, (block_bytes != 0u) ? (uint32_t)new_lvl0_bytes : (new_w * bpp));
+    vfs_wr32_le(out_hdr + 28, new_mips);
+    *out_skip = (int64_t)skip_bytes;
+    *out_vsize = file_size - (int64_t)skip_bytes;
+
+    if (__atomic_fetch_add(&s_vfs_dds_skip_logs, 1u, __ATOMIC_RELAXED) < 6u) {
+        const char* base = dbg_path ? strrchr(dbg_path, '/') : NULL;
+        fprintf(stderr, "[VFS:DDS_MIPSKIP] '%s' %ux%u -> %ux%u (mips %u->%u, saved %.1f KiB FUSE I/O)\n",
+                base ? (base + 1) : (dbg_path ? dbg_path : "?"),
+                orig_w, orig_h, new_w, new_h, mips, new_mips, (double)skip_bytes / 1024.0);
+    }
+    return 1;
+}
+
+static BOOL vfs_read_dds_virt(vfs_file_t* f, int64_t vpos, void* lpBuffer,
+                              DWORD nNumberOfBytesToRead, DWORD* out_read) {
+    if (out_read) *out_read = 0u;
+    if (nNumberOfBytesToRead == 0u || vpos < 0 || vpos >= f->dds_vsize) return TRUE;
+    int64_t avail = f->dds_vsize - vpos;
+    size_t want = ((int64_t)nNumberOfBytesToRead < avail) ? (size_t)nNumberOfBytesToRead : (size_t)avail;
+    uint8_t* dst = (uint8_t*)lpBuffer;
+    size_t total = 0u;
+
+    if (vpos < 128) {
+        size_t h_avail = (size_t)(128 - vpos);
+        size_t h_take = (want < h_avail) ? want : h_avail;
+        memcpy(dst, f->dds_hdr + vpos, h_take);
+        dst += h_take;
+        vpos += (int64_t)h_take;
+        total += h_take;
+        want -= h_take;
+    }
+
+    if (want > 0u) {
+        int64_t real_off = vpos + f->dds_skip;
+#if defined(_WIN32)
+        vfs_lock();
+        int64_t saved = _ftelli64(f->fp);
+        size_t got = 0u;
+        if (_fseeki64(f->fp, real_off, SEEK_SET) == 0) {
+            got = fread(dst, 1, want, f->fp);
+        }
+        if (saved >= 0) _fseeki64(f->fp, saved, SEEK_SET);
+        vfs_unlock();
+        total += got;
+#else
+        size_t rem = want;
+        while (rem > 0u) {
+            ssize_t r = pread(f->fd, dst, rem, (off_t)real_off);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (r == 0) break;
+            dst += (size_t)r;
+            real_off += (int64_t)r;
+            total += (size_t)r;
+            rem -= (size_t)r;
+        }
+#endif
+    }
+
+    __atomic_fetch_add(&s_vfs_read_calls, 1u, __ATOMIC_RELAXED);
+    if (total > 0u) __atomic_fetch_add(&s_vfs_read_bytes, (uint64_t)total, __ATOMIC_RELAXED);
+    if (out_read) *out_read = (DWORD)total;
+    return TRUE;
+}
 
 #define MAX_INI_CACHE_FILES   6
 #define MAX_INI_CACHE_ENTRIES 512
@@ -1237,7 +1428,7 @@ static int try_resolve_button_icon_dir(const char* resolved, char* out_cache_dir
     const char* rel = resolved + root_len;
     while (*rel == '/' || *rel == '\\') rel++;
 
-    int kind = 0; /* 1 = skyui, 2 = exported */
+    int kind = 0; /* 1 = skyui, 2 = exported, 3 = racemenu */
     if (ascii_strcasecmp_local(rel, "Data/Interface/skyui") == 0 ||
         ascii_strcasecmp_local(rel, "Interface/skyui") == 0 ||
         ascii_strcasecmp_local(rel, "Data/Interface/exported/skyui") == 0 ||
@@ -1246,6 +1437,9 @@ static int try_resolve_button_icon_dir(const char* resolved, char* out_cache_dir
     } else if (ascii_strcasecmp_local(rel, "Data/Interface/exported") == 0 ||
                ascii_strcasecmp_local(rel, "Interface/exported") == 0) {
         kind = 2;
+    } else if (ascii_strcasecmp_local(rel, "Data/Interface/racemenu") == 0 ||
+               ascii_strcasecmp_local(rel, "Interface/racemenu") == 0) {
+        kind = 3;
     } else {
         return 0;
     }
@@ -1358,6 +1552,45 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
     if (!tdir) return 0;
 
     /* 1. SkyUI/RaceMenu buttonart.swf / buttonart.gfx + patched skyui/*.swf */
+    if (ascii_strcasecmp_local(rel, "Data/Interface/racemenu/buttonart.swf") == 0 ||
+        ascii_strcasecmp_local(rel, "Interface/racemenu/buttonart.swf") == 0 ||
+        ascii_strcasecmp_local(rel, "Data/Interface/racemenu/buttonart.gfx") == 0 ||
+        ascii_strcasecmp_local(rel, "Interface/racemenu/buttonart.gfx") == 0) {
+        int n = snprintf(out, out_cap, "%s/SKYRECOM/Recomp/Cache/btn_icons/%s/racemenu_buttonart.swf",
+                         s_game_root, tdir);
+        int found = 0;
+        long long fsz = 0;
+        if (n > 0 && (size_t)n < out_cap) {
+#if defined(_WIN32)
+            struct _stat64 st;
+            if (_stat64(out, &st) == 0 && st.st_size >= 128) { found = 1; fsz = (long long)st.st_size; }
+#else
+            struct stat st;
+            if (stat(out, &st) == 0 && st.st_size >= 128) { found = 1; fsz = (long long)st.st_size; }
+#endif
+        }
+        if (!found) {
+            n = snprintf(out, out_cap, "%s/SKYRECOM/Recomp/Cache/btn_icons/%s/skyui_buttonart.swf",
+                         s_game_root, tdir);
+            if (n > 0 && (size_t)n < out_cap) {
+#if defined(_WIN32)
+                struct _stat64 st;
+                if (_stat64(out, &st) == 0 && st.st_size >= 128) { found = 1; fsz = (long long)st.st_size; }
+#else
+                struct stat st;
+                if (stat(out, &st) == 0 && st.st_size >= 128) { found = 1; fsz = (long long)st.st_size; }
+#endif
+            }
+        }
+        if (!found) return 0;
+        uint32_t lc = __atomic_fetch_add(&s_btn_icon_log_count, 1u, __ATOMIC_RELAXED);
+        if (lc < 48u) {
+            fprintf(stderr, "[VFS:BTN_ICON] theme=%s '%s' -> '%s' (%lld B)\n",
+                    tdir, rel, out, fsz);
+        }
+        return 1;
+    }
+
     if (ascii_strcasecmp_local(rel, "Data/Interface/skyui/buttonart.swf") == 0 ||
         ascii_strcasecmp_local(rel, "Interface/skyui/buttonart.swf") == 0 ||
         ascii_strcasecmp_local(rel, "Data/Interface/skyui/buttonart.gfx") == 0 ||
@@ -1365,9 +1598,7 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
         ascii_strcasecmp_local(rel, "Data/Interface/exported/skyui/buttonart.swf") == 0 ||
         ascii_strcasecmp_local(rel, "Interface/exported/skyui/buttonart.swf") == 0 ||
         ascii_strcasecmp_local(rel, "Data/Interface/exported/skyui/buttonart.gfx") == 0 ||
-        ascii_strcasecmp_local(rel, "Interface/exported/skyui/buttonart.gfx") == 0 ||
-        ascii_strcasecmp_local(rel, "Data/Interface/racemenu/buttonart.swf") == 0 ||
-        ascii_strcasecmp_local(rel, "Interface/racemenu/buttonart.swf") == 0) {
+        ascii_strcasecmp_local(rel, "Interface/exported/skyui/buttonart.gfx") == 0) {
         int n = snprintf(out, out_cap, "%s/SKYRECOM/Recomp/Cache/btn_icons/%s/skyui_buttonart.swf",
                          s_game_root, tdir);
         if (n <= 0 || (size_t)n >= out_cap) return 0;
@@ -1535,10 +1766,11 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
         }
     }
 
-    /* 3. Patched Vanilla Skyrim menu SWFs (statsmenu.swf, lockpickingmenu.swf, startmenu.swf,
+    /* 3. Patched Vanilla/SkyUI menu SWFs (statsmenu.swf, lockpickingmenu.swf, startmenu.swf,
      *    tweenmenu.swf, bookmenu.swf, sleepwaitmenu.swf, dialoguemenu.swf, trainingmenu.swf,
-     *    plus inventory/magic/container/barter/gift/crafting/map when SkyUI is NOT active).
-     *    Never clobber a real loose mod .swf already placed by the user in Data/Interface/. */
+     *    quest_journal.swf, plus inventory/magic/container/barter/gift/crafting/map when SkyUI
+     *    is NOT active), AND patched loose mod SWFs (e.g. Scoped Bows' hudmenu.swf) served from
+     *    Cache/btn_icons/<theme>/loose/<name>.swf ONLY while the real loose file exists on disk! */
     const char* swf_name = NULL;
     if (ascii_strncasecmp(rel, "Data/Interface/", 15) == 0) {
         swf_name = rel + 15;
@@ -1548,23 +1780,44 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
     if (swf_name && swf_name[0] && !strchr(swf_name, '/') && !strchr(swf_name, '\\')) {
         size_t slen = strlen(swf_name);
         if (slen > 4u && slen < 48u && ascii_strcasecmp_local(swf_name + slen - 4u, ".swf") == 0) {
-            /* Respect any real loose mod .swf in Data/Interface/ EXCEPT racesex_menu.swf
-             * (which ButtonIconAssetInjector patches directly from RaceMenu's own loose/BSA SWF). */
-            if (ascii_strcasecmp_local(swf_name, "racesex_menu.swf") != 0) {
-#if defined(_WIN32)
-                struct _stat64 orig_st;
-                if (_stat64(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
-#else
-                struct stat orig_st;
-                if (stat(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) return 0;
-#endif
-            }
             char low[64];
             for (size_t i = 0; i < slen && i + 1 < sizeof(low); ++i) {
                 char c = swf_name[i];
                 low[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
             }
             low[slen] = '\0';
+
+            /* Check whether a real loose mod .swf currently exists on disk in Data/Interface/ */
+            int orig_exists = 0;
+            if (ascii_strcasecmp_local(swf_name, "racesex_menu.swf") != 0) {
+#if defined(_WIN32)
+                struct _stat64 orig_st;
+                if (_stat64(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) orig_exists = 1;
+#else
+                struct stat orig_st;
+                if (stat(resolved, &orig_st) == 0 && !S_ISDIR(orig_st.st_mode)) orig_exists = 1;
+#endif
+            }
+            if (orig_exists) {
+                /* Double-protected: ONLY serve loose/<low> while the real loose mod file exists on disk!
+                 * If unpatched or missing in cache, return 0 to load the user's untouched loose mod SWF. */
+                int ln = snprintf(out, out_cap, "%s/SKYRECOM/Recomp/Cache/btn_icons/%s/loose/%s",
+                                  s_game_root, tdir, low);
+                if (ln <= 0 || (size_t)ln >= out_cap) return 0;
+#if defined(_WIN32)
+                struct _stat64 lst;
+                if (_stat64(out, &lst) != 0 || lst.st_size < 128) return 0;
+#else
+                struct stat lst;
+                if (stat(out, &lst) != 0 || lst.st_size < 128) return 0;
+#endif
+                uint32_t lc = __atomic_fetch_add(&s_btn_icon_log_count, 1u, __ATOMIC_RELAXED);
+                if (lc < 48u) {
+                    fprintf(stderr, "[VFS:BTN_ICON] theme=%s (loose) '%s' -> '%s' (%lld B)\n",
+                            tdir, rel, out, (long long)lst.st_size);
+                }
+                return 1;
+            }
             int n = snprintf(out, out_cap, "%s/SKYRECOM/Recomp/Cache/btn_icons/%s/vanilla/%s",
                              s_game_root, tdir, low);
             if (n <= 0 || (size_t)n >= out_cap) return 0;
@@ -1576,7 +1829,7 @@ static int try_resolve_button_icon_override(const char* resolved, char* out, siz
             if (stat(out, &st) != 0 || st.st_size < 128) return 0;
 #endif
             uint32_t lc = __atomic_fetch_add(&s_btn_icon_log_count, 1u, __ATOMIC_RELAXED);
-            if (lc < 32u) {
+            if (lc < 48u) {
                 fprintf(stderr, "[VFS:BTN_ICON] theme=%s '%s' -> '%s' (%lld B)\n",
                         tdir, rel, out, (long long)st.st_size);
             }
@@ -1701,10 +1954,51 @@ HANDLE skyrecom_create_file_a(const char* lpFileName, DWORD dwDesiredAccess, DWO
         skyrecom_set_last_error(2u /* ERROR_FILE_NOT_FOUND */);
         return INVALID_HANDLE_VALUE;
     }
+    uint8_t path_is_ini = 0u;
+    uint8_t path_is_dds = 0u;
+    {
+        size_t rlen = strlen(resolved);
+        if (rlen >= 4u) {
+            if (ascii_strcasecmp_local(resolved + rlen - 4u, ".ini") == 0) path_is_ini = 1u;
+            else if (ascii_strcasecmp_local(resolved + rlen - 4u, ".dds") == 0) path_is_dds = 1u;
+        }
+    }
+
+    int raw_fd;
+#if defined(_WIN32)
+    raw_fd = _fileno(fp);
+#else
+    raw_fd = fileno(fp);
+#endif
+    int64_t pre_size = -1;
+    uint8_t dds_virt_active = 0u;
+    uint8_t dds_hdr_tmp[128];
+    int64_t dds_skip_tmp = 0;
+    int64_t dds_vsize_tmp = 0;
+
+    if ((dwDesiredAccess & GENERIC_WRITE) == 0u && raw_fd >= 0) {
+#if defined(_WIN32)
+        struct _stat64 st;
+        if (_fstat64(raw_fd, &st) == 0) pre_size = (int64_t)st.st_size;
+#else
+        struct stat st;
+        if (fstat(raw_fd, &st) == 0) pre_size = (int64_t)st.st_size;
+#endif
+        if (read_open && path_is_dds && pre_size > 262144) {
+            uint32_t max_dim = __atomic_load_n(&s_vfs_dds_max_dim, __ATOMIC_ACQUIRE);
+            if (max_dim > 0u && vfs_try_prepare_dds_mipskip(raw_fd, fp, pre_size, max_dim,
+                                                            dds_hdr_tmp, &dds_skip_tmp,
+                                                            &dds_vsize_tmp, resolved)) {
+                dds_virt_active = 1u;
+            }
+        }
+    }
+
     /* Android FUSE I/O optimization: default bionic stdio buffer is only 4 KiB, causing
      * thousands of /dev/fuse IPC round-trips during QuickSave / QuickLoad (.ess/.skse).
-     * Use 256 KiB stdio buffering for saves/writes/archives and 64 KiB for general files. */
-    {
+     * Use 256 KiB stdio buffering for saves/writes/archives and 64 KiB for general files.
+     * Skip stdio buffer allocation for virtual DDS mip-skip handles (they read via pread). */
+    if (!dds_virt_active) {
         size_t rlen = strlen(resolved);
         int is_large_or_save = ((dwDesiredAccess & GENERIC_WRITE) != 0u) ||
             (rlen >= 4u && (
@@ -1722,28 +2016,25 @@ HANDLE skyrecom_create_file_a(const char* lpFileName, DWORD dwDesiredAccess, DWO
         vfs_dir_cache_invalidate_parent(resolved);
     }
 
-    uint8_t path_is_ini = 0u;
-    {
-        size_t rlen = strlen(resolved);
-        if (rlen >= 4u && ascii_strcasecmp_local(resolved + rlen - 4u, ".ini") == 0) path_is_ini = 1u;
-    }
-
     vfs_lock();
     HANDLE ret_handle = INVALID_HANDLE_VALUE;
     for (int i = 0; i < MAX_VFS_FILES; ++i) {
         if (!s_files[i].in_use) {
             s_files[i].in_use = 1;
             s_files[i].fp = fp;
-#if defined(_WIN32)
-            s_files[i].fd = _fileno(fp);
-#else
-            s_files[i].fd = fileno(fp);
-#endif
+            s_files[i].fd = raw_fd;
             s_files[i].access = dwDesiredAccess;
             s_files[i].share = dwShareMode;
             s_files[i].write_dirty = 0u;
             s_files[i].is_ini = path_is_ini;
-            s_files[i].cached_size = -1;
+            s_files[i].dds_virt = dds_virt_active;
+            s_files[i].dds_skip = dds_skip_tmp;
+            s_files[i].dds_vpos = 0;
+            s_files[i].dds_vsize = dds_vsize_tmp;
+            if (dds_virt_active) {
+                memcpy(s_files[i].dds_hdr, dds_hdr_tmp, 128u);
+            }
+            s_files[i].cached_size = dds_virt_active ? dds_vsize_tmp : pre_size;
             s_files[i].mem_buf = NULL;
             s_files[i].mem_size = 0;
             s_files[i].mem_pos = 0;
@@ -1759,15 +2050,6 @@ HANDLE skyrecom_create_file_a(const char* lpFileName, DWORD dwDesiredAccess, DWO
                             s_oneshot_load_save);
                     s_oneshot_load_save[0] = '\0';
                 }
-            }
-            if (!s_files[i].mem_buf && (dwDesiredAccess & GENERIC_WRITE) == 0u) {
-#if defined(_WIN32)
-                struct _stat64 st;
-                if (_fstat64(s_files[i].fd, &st) == 0) s_files[i].cached_size = (int64_t)st.st_size;
-#else
-                struct stat st;
-                if (fstat(s_files[i].fd, &st) == 0) s_files[i].cached_size = (int64_t)st.st_size;
-#endif
             }
             strncpy(s_files[i].path, resolved, sizeof(s_files[i].path) - 1);
             s_files[i].path[sizeof(s_files[i].path) - 1] = '\0';
@@ -1819,6 +2101,14 @@ BOOL skyrecom_read_file(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRea
         }
         if (lpNumberOfBytesRead) *lpNumberOfBytesRead = (DWORD)take;
         return TRUE;
+    }
+
+    if (s_files[idx].dds_virt) {
+        DWORD got = 0u;
+        BOOL ok = vfs_read_dds_virt(&s_files[idx], s_files[idx].dds_vpos, lpBuffer, nNumberOfBytesToRead, &got);
+        s_files[idx].dds_vpos += (int64_t)got;
+        if (lpNumberOfBytesRead) *lpNumberOfBytesRead = got;
+        return ok;
     }
 
     if (s_files[idx].write_dirty) {
@@ -1878,6 +2168,9 @@ BOOL skyrecom_read_file_at(HANDLE hFile, uint64_t offset, LPVOID lpBuffer, DWORD
         if (take > 0u) memcpy(lpBuffer, s_files[idx].mem_buf + (size_t)offset, take);
         if (lpNumberOfBytesRead) *lpNumberOfBytesRead = (DWORD)take;
         return TRUE;
+    }
+    if (s_files[idx].dds_virt) {
+        return vfs_read_dds_virt(&s_files[idx], (int64_t)offset, lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead);
     }
 #if defined(_WIN32)
     vfs_lock();
@@ -2015,6 +2308,18 @@ DWORD skyrecom_set_file_pointer(HANDLE hFile, LONG lDistanceToMove, LONG* lpDist
         return (DWORD)((uint64_t)np & 0xFFFFFFFFu);
     }
 
+    if (s_files[idx].dds_virt) {
+        int64_t base = 0;
+        if (origin == SEEK_CUR) base = s_files[idx].dds_vpos;
+        else if (origin == SEEK_END) base = s_files[idx].dds_vsize;
+        int64_t np = base + offset;
+        if (np < 0) return INVALID_FILE_SIZE;
+        if (np > s_files[idx].dds_vsize) np = s_files[idx].dds_vsize;
+        s_files[idx].dds_vpos = np;
+        if (lpDistanceToMoveHigh) *lpDistanceToMoveHigh = (LONG)(np >> 32);
+        return (DWORD)((uint64_t)np & 0xFFFFFFFFu);
+    }
+
 #if defined(_WIN32)
     if (_fseeki64(s_files[idx].fp, offset, origin) != 0) return INVALID_FILE_SIZE;
     s_files[idx].write_dirty = 0u;
@@ -2123,6 +2428,10 @@ BOOL skyrecom_close_handle(HANDLE hObject) {
             s_files[idx].mem_size = 0;
             s_files[idx].mem_pos = 0;
         }
+        s_files[idx].dds_virt = 0u;
+        s_files[idx].dds_skip = 0;
+        s_files[idx].dds_vpos = 0;
+        s_files[idx].dds_vsize = 0;
         s_files[idx].in_use = 0;
         vfs_unlock();
         return TRUE;
@@ -2698,6 +3007,36 @@ HANDLE skyrecom_find_first_file_a(const char* lpFileName, SKYRECOM_WIN32_FIND_DA
                     }
                     closedir(edp);
                 }
+            } else if (virtual_icon_dir_kind == 3) {
+                /* Virtual Data/Interface/racemenu/ dir: advertise patched buttonart.swf */
+                char rm_path[512];
+                snprintf(rm_path, sizeof(rm_path), "%s/racemenu_buttonart.swf", virtual_icon_cache_dir);
+                struct stat st;
+                int has_rm = (stat(rm_path, &st) == 0 && st.st_size >= 128);
+                if (!has_rm) {
+                    snprintf(rm_path, sizeof(rm_path), "%s/skyui_buttonart.swf", virtual_icon_cache_dir);
+                    has_rm = (stat(rm_path, &st) == 0 && st.st_size >= 128);
+                }
+                int dup = 0;
+                for (size_t j = 0; j < snap_n; ++j) {
+                    if (ascii_strcasecmp_local(snap[j].name, "buttonart.swf") == 0) { dup = 1; break; }
+                }
+                if (!dup && has_rm && wildmatch_ci(pat, "buttonart.swf")) {
+                    if (snap_n >= snap_cap) {
+                        size_t ncap = snap_cap * 2u;
+                        vfs_find_snap_entry_t* ns = (vfs_find_snap_entry_t*)realloc(snap, ncap * sizeof(vfs_find_snap_entry_t));
+                        if (ns) { snap = ns; snap_cap = ncap; }
+                    }
+                    if (snap_n < snap_cap) {
+                        vfs_find_snap_entry_t* out_e = &snap[snap_n++];
+                        strcpy(out_e->name, "buttonart.swf");
+                        out_e->attrs = FILE_ATTRIBUTE_ARCHIVE;
+                        out_e->size  = (uint64_t)st.st_size;
+                        out_e->ct    = unix_sec_to_filetime(st.st_ctime);
+                        out_e->at    = unix_sec_to_filetime(st.st_atime);
+                        out_e->wt    = unix_sec_to_filetime(st.st_mtime);
+                    }
+                }
             }
         }
         if (snap && snap_n > 0u) {
@@ -2793,8 +3132,19 @@ HANDLE skyrecom_find_first_file_a(const char* lpFileName, SKYRECOM_WIN32_FIND_DA
                 }
             }
             if (inject_iface_subdirs) {
-                static const char* k_vdirs[2] = { "skyui", "exported" };
-                for (int vd = 0; vd < 2; ++vd) {
+                int vtheme = __atomic_load_n(&s_button_icon_theme, __ATOMIC_ACQUIRE);
+                const char* vtdir = button_icon_theme_dir(vtheme);
+                int has_racemenu_cache = 0;
+                if (vtdir && s_game_root[0]) {
+                    char rm_chk[512];
+                    snprintf(rm_chk, sizeof(rm_chk), "%s/SKYRECOM/Recomp/Cache/btn_icons/%s/racemenu_buttonart.swf",
+                             s_game_root, vtdir);
+                    struct stat rmst;
+                    if (stat(rm_chk, &rmst) == 0 && rmst.st_size >= 128) has_racemenu_cache = 1;
+                }
+                static const char* k_vdirs[3] = { "skyui", "exported", "racemenu" };
+                int vdir_cnt = has_racemenu_cache ? 3 : 2;
+                for (int vd = 0; vd < vdir_cnt; ++vd) {
                     if (!wildmatch_ci(pat, k_vdirs[vd])) continue;
                     int already = 0;
                     for (size_t j = 0; j < snap_n; ++j) {
@@ -2814,9 +3164,7 @@ HANDLE skyrecom_find_first_file_a(const char* lpFileName, SKYRECOM_WIN32_FIND_DA
                     out_e->size = 0u;
                     out_e->ct = out_e->at = out_e->wt = 0u;
                 }
-                /* Also advertise virtual patched Vanilla menu SWFs (e.g. statsmenu.swf, lockpickingmenu.swf, ...) */
-                int vtheme = __atomic_load_n(&s_button_icon_theme, __ATOMIC_ACQUIRE);
-                const char* vtdir = button_icon_theme_dir(vtheme);
+                /* Also advertise virtual patched Vanilla/SkyUI menu SWFs (e.g. statsmenu.swf, quest_journal.swf, ...) */
                 if (vtdir && s_game_root[0]) {
                     char vdir_path[512];
                     snprintf(vdir_path, sizeof(vdir_path), "%s/SKYRECOM/Recomp/Cache/btn_icons/%s/vanilla",
