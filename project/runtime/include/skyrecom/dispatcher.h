@@ -106,6 +106,7 @@ int  skyrecom_dispatcher_register_function(uint32_t va, recomp_func_t func);
 int  skyrecom_dispatcher_register_aot_function(uint32_t va, recomp_aot_func_t func);
 int  skyrecom_dispatcher_register_override(uint32_t va, recomp_func_t func);
 int  skyrecom_dispatcher_register_import(uint32_t iat_va, recomp_func_t func);
+int  skyrecom_dispatcher_register_import_swift(uint32_t iat_va, recomp_aot_func_t swift_fn, recomp_func_t raw_c_fn);
 
 #if defined(SKYRECOM_SWIFTCALL_ABI)
 /* Shared swiftcall->C void(void) bridge adapter (universal ARMv8.0-A, zero RWX) */

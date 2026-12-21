@@ -70,6 +70,11 @@ WEAKEN = [
     "sub_00ABDEC0",  # BSFlattenedBoneTree::UpdateBoneArray (NPC skeleton bone loop, 0.78% + 0.85% sub_004EC9C0)
     # RaceMenu Large Hair/Asset Pack Precache Killer (matches PC chargen.dll bDisableHeadPartPrecache=1)
     "sub_008868C0",  # PrecacheCharGen / RaceSexMenu eager headpart precache
+    # Wave 16 PGO-driven top hotspots (241.7M real gameplay executions)
+    "sub_00401710",  # BSSpinLock::Lock (27.1M + ~100M spin IAT trampoline eliminator)
+    "sub_00F52483",  # MSVC CRT _stricmp_ascii (87.4M)
+    "sub_00A4A570",  # BSCRC32_u32 (64.5M)
+    "sub_00F5D180",  # MSVC CRT strcmp (62.7M -> Bionic NEON)
 ]
 
 # Symbols to redefine to *_orig (so neon_overrides.o / skse_bridge.o provide sub_XXXX and call sub_XXXX_orig)
@@ -237,6 +242,11 @@ KNOWN_FILES = {
     "sub_00E08F50": "recomp_5241.o",
     "sub_00C95600": "recomp_4589.o",
     "sub_004951F0": "recomp_0139.o",
+    # Wave 16 PGO-driven leaf overrides
+    "sub_00401710": "recomp_0001.o",
+    "sub_00A4A570": "recomp_0552.o",
+    "sub_00F52483": "recomp_0767.o",
+    "sub_00F5D180": "recomp_0783.o",
 }
 
 GEN_DIR = _os.path.join(_SKYRECOM_WS, 'project', 'recomp', 'generated')

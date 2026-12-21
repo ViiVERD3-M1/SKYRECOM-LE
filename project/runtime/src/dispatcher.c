@@ -589,6 +589,58 @@ int skyrecom_dispatcher_register_import(uint32_t iat_va, recomp_func_t func) {
     return rc;
 }
 
+int skyrecom_dispatcher_register_import_swift(uint32_t iat_va, recomp_aot_func_t swift_fn, recomp_func_t raw_c_fn) {
+#if defined(SKYRECOM_SWIFTCALL_ABI)
+    if (!swift_fn || !raw_c_fn) return -1;
+    recomp_func_t direct_fn = (recomp_func_t)swift_fn;
+    disp_lock();
+    if (iat_va >= SKYRECOM_IAT_BASE && iat_va < SKYRECOM_IAT_LIMIT && ((iat_va & 3u) == 0u)) {
+        uint32_t slot = (iat_va - SKYRECOM_IAT_BASE) >> 2;
+        if (s_iat_direct[slot] == NULL) s_registered_import_count++;
+        s_iat_direct[slot] = direct_fn;
+        s_iat_raw[slot]    = raw_c_fn;
+        disp_unlock();
+        return 0;
+    }
+    if (iat_va >= SKYRECOM_D3D9_THUNK_BASE && iat_va < SKYRECOM_D3D9_THUNK_LIMIT && ((iat_va & 3u) == 0u)) {
+        uint32_t slot = (iat_va - SKYRECOM_D3D9_THUNK_BASE) >> 2;
+        if (s_d3d9_direct[slot] == NULL) s_registered_import_count++;
+        s_d3d9_direct[slot] = direct_fn;
+        s_d3d9_raw[slot]    = raw_c_fn;
+        disp_unlock();
+        return 0;
+    }
+    if (iat_va >= SKYRECOM_SKSE_THUNK_BASE && iat_va < SKYRECOM_SKSE_THUNK_LIMIT && ((iat_va & 3u) == 0u)) {
+        uint32_t slot = (iat_va - SKYRECOM_SKSE_THUNK_BASE) >> 2;
+        if (s_skse_direct[slot] == NULL) s_registered_import_count++;
+        s_skse_direct[slot] = direct_fn;
+        s_skse_raw[slot]    = raw_c_fn;
+        disp_unlock();
+        return 0;
+    }
+    if (iat_va >= SKYRECOM_WIN32_THUNK_BASE && iat_va < SKYRECOM_WIN32_THUNK_LIMIT && ((iat_va & 3u) == 0u)) {
+        uint32_t slot = (iat_va - SKYRECOM_WIN32_THUNK_BASE) >> 2;
+        if (s_win32_direct[slot] == NULL) s_registered_import_count++;
+        s_win32_direct[slot] = direct_fn;
+        s_win32_raw[slot]    = raw_c_fn;
+        disp_unlock();
+        return 0;
+    }
+    uint32_t prev = s_extra_import_count;
+    int rc = sorted_insert(s_extra_imports, &s_extra_import_count, MAX_EXTRA_IMPORTS, iat_va, direct_fn);
+    if (rc == 0) {
+        sorted_insert(s_extra_imports_raw, &s_extra_import_raw_count, MAX_EXTRA_IMPORTS, iat_va, raw_c_fn);
+        if (iat_va < s_extra_import_min_va) s_extra_import_min_va = iat_va;
+        if (s_extra_import_count > prev) s_registered_import_count++;
+    }
+    disp_unlock();
+    return rc;
+#else
+    (void)swift_fn;
+    return skyrecom_dispatcher_register_import(iat_va, raw_c_fn);
+#endif
+}
+
 void skyrecom_dispatcher_set_vm_resolver(skyrecom_vm_resolver_t resolver) {
     __atomic_store_n(&s_vm_resolver, resolver, __ATOMIC_RELEASE);
 }

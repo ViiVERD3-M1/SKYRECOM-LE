@@ -3207,11 +3207,7 @@ static void dev_GetClipPlane(void) {
     d3d9_ret_stdcall((uint32_t)hr, 3);
 }
 
-static void dev_SetRenderState(void) {
-    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
-    const uint32_t* a = d3d9_args_fast(ctx);
-    if (__builtin_expect(!a, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 3); return; }
-    uint32_t dev_va = a[0], state = a[1], val = a[2];
+static inline HRESULT d3d9_core_SetRenderState(uint32_t dev_va, uint32_t state, uint32_t val) {
     uint64_t t0 = __builtin_expect(s_aut.active, 0) ? d3d9_monotonic_ns() : 0ULL;
     /* Wave 1: Direct dev_va L1 hit path (80.2% of SetRenderState calls) */
     if (__builtin_expect(s_sc.dev != NULL && !s_sc.in_state_block && s_sc.dev_va == dev_va && state < D3D9_CACHE_MAX_RS, 1)) {
@@ -3220,8 +3216,7 @@ static void dev_SetRenderState(void) {
             s_sc.hits_total++;
             s_sc.hits_rs++;
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETRS, 1, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 3);
-            return;
+            return (HRESULT)D3D_OK;
         }
         HRESULT hr = s_m9_native
             ? (HRESULT)s_m9_native->set_render_state(s_sc.dev, state, val)
@@ -3231,11 +3226,10 @@ static void dev_SetRenderState(void) {
             s_sc.rs_val[state] = val;
         }
         if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETRS, 0, 0, d3d9_monotonic_ns() - t0);
-        d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 3);
-        return;
+        return hr;
     }
     IDirect3DDevice9* dev = d3d9_unwrap_dev_fast(dev_va);
-    if (__builtin_expect(!dev, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 3); return; }
+    if (__builtin_expect(!dev, 0)) return (HRESULT)D3DERR_INVALIDCALL;
     if (__builtin_expect(d3d9_sc_can_use(dev) && state < D3D9_CACHE_MAX_RS, 1)) {
         s_sc.dev_va = dev_va;
         s_sc.calls_total++;
@@ -3243,8 +3237,7 @@ static void dev_SetRenderState(void) {
             s_sc.hits_total++;
             s_sc.hits_rs++;
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETRS, 1, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 3);
-            return;
+            return (HRESULT)D3D_OK;
         }
         HRESULT hr = dev->lpVtbl->SetRenderState(dev, (D3DRENDERSTATETYPE)state, val);
         if (__builtin_expect(SUCCEEDED(hr), 1)) {
@@ -3252,13 +3245,37 @@ static void dev_SetRenderState(void) {
             s_sc.rs_val[state] = val;
         }
         if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETRS, 0, 0, d3d9_monotonic_ns() - t0);
-        d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 3);
-        return;
+        return hr;
     }
     HRESULT hr = dev->lpVtbl->SetRenderState(dev, (D3DRENDERSTATETYPE)state, val);
     if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETRS, 0, 1, d3d9_monotonic_ns() - t0);
-    d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 3);
+    return hr;
 }
+
+static void dev_SetRenderState(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    const uint32_t* a = d3d9_args_fast(ctx);
+    if (__builtin_expect(!a, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 3); return; }
+    d3d9_ret_stdcall_ctx(ctx, (uint32_t)d3d9_core_SetRenderState(a[0], a[1], a[2]), 3);
+}
+
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_dev_SetRenderState(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    HRESULT hr = (HRESULT)D3DERR_INVALIDCALL;
+    if (__builtin_expect(sp_va >= SKYRECOM_MIN_VALID_VA, 1)) {
+        const uint32_t* a = (const uint32_t*)(base + (uintptr_t)sp_va);
+        hr = d3d9_core_SetRenderState(a[0], a[1], a[2]);
+    }
+    return (skyrecom_gpr8_t){ (uint32_t)hr, l_ecx, l_edx, l_ebx, l_esp + 16u, l_ebp, l_esi, l_edi };
+}
+#endif
 
 static void dev_GetRenderState(void) {
     IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
@@ -3449,11 +3466,7 @@ static void dev_GetSamplerState(void) {
     d3d9_ret_stdcall((uint32_t)hr, 4);
 }
 
-static void dev_SetSamplerState(void) {
-    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
-    const uint32_t* a = d3d9_args_fast(ctx);
-    if (__builtin_expect(!a, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
-    uint32_t dev_va = a[0], sampler = a[1], type = a[2], val = a[3];
+static inline HRESULT d3d9_core_SetSamplerState(uint32_t dev_va, uint32_t sampler, uint32_t type, uint32_t val) {
     uint64_t t0 = __builtin_expect(s_aut.active, 0) ? d3d9_monotonic_ns() : 0ULL;
     /* Wave 1: Direct dev_va L1 hit path (93.2% of 8,293 SetSamplerState calls/frame!) */
     if (__builtin_expect(s_sc.dev != NULL && !s_sc.in_state_block && s_sc.dev_va == dev_va &&
@@ -3463,8 +3476,7 @@ static void dev_SetSamplerState(void) {
             s_sc.hits_total++;
             s_sc.hits_ss++;
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETSS, 1, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-            return;
+            return (HRESULT)D3D_OK;
         }
         HRESULT hr = s_m9_native
             ? (HRESULT)s_m9_native->set_sampler_state(s_sc.dev, sampler, type, val)
@@ -3474,11 +3486,10 @@ static void dev_SetSamplerState(void) {
             s_sc.ss_val[sampler][type] = val;
         }
         if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETSS, 0, 0, d3d9_monotonic_ns() - t0);
-        d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
-        return;
+        return hr;
     }
     IDirect3DDevice9* dev = d3d9_unwrap_dev_fast(dev_va);
-    if (__builtin_expect(!dev, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
+    if (__builtin_expect(!dev, 0)) return (HRESULT)D3DERR_INVALIDCALL;
     int slot = d3d9_sc_sampler_slot(sampler);
     if (__builtin_expect(d3d9_sc_can_use(dev) && slot >= 0 && type < D3D9_CACHE_MAX_SSTATES, 1)) {
         s_sc.dev_va = dev_va;
@@ -3487,8 +3498,7 @@ static void dev_SetSamplerState(void) {
             s_sc.hits_total++;
             s_sc.hits_ss++;
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETSS, 1, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-            return;
+            return (HRESULT)D3D_OK;
         }
         HRESULT hr = dev->lpVtbl->SetSamplerState(dev, sampler, (D3DSAMPLERSTATETYPE)type, val);
         if (__builtin_expect(SUCCEEDED(hr), 1)) {
@@ -3496,13 +3506,37 @@ static void dev_SetSamplerState(void) {
             s_sc.ss_val[slot][type] = val;
         }
         if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETSS, 0, 0, d3d9_monotonic_ns() - t0);
-        d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
-        return;
+        return hr;
     }
     HRESULT hr = dev->lpVtbl->SetSamplerState(dev, sampler, (D3DSAMPLERSTATETYPE)type, val);
     if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETSS, 0, 1, d3d9_monotonic_ns() - t0);
-    d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
+    return hr;
 }
+
+static void dev_SetSamplerState(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    const uint32_t* a = d3d9_args_fast(ctx);
+    if (__builtin_expect(!a, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
+    d3d9_ret_stdcall_ctx(ctx, (uint32_t)d3d9_core_SetSamplerState(a[0], a[1], a[2], a[3]), 4);
+}
+
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_dev_SetSamplerState(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    HRESULT hr = (HRESULT)D3DERR_INVALIDCALL;
+    if (__builtin_expect(sp_va >= SKYRECOM_MIN_VALID_VA, 1)) {
+        const uint32_t* a = (const uint32_t*)(base + (uintptr_t)sp_va);
+        hr = d3d9_core_SetSamplerState(a[0], a[1], a[2], a[3]);
+    }
+    return (skyrecom_gpr8_t){ (uint32_t)hr, l_ecx, l_edx, l_ebx, l_esp + 20u, l_ebp, l_esi, l_edi };
+}
+#endif
 
 static void dev_ValidateDevice(void) {
     IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
@@ -4027,16 +4061,10 @@ static void dev_GetVertexShader(void) {
     d3d9_ret_stdcall((uint32_t)hr, 2);
 }
 
-static void dev_SetVertexShaderConstantF(void) {
-    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
-    const uint32_t* a = d3d9_args_fast(ctx);
-    if (__builtin_expect(!a, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
-    uint32_t dev_va = a[0];
-    UINT start = a[1];
-    UINT cnt = a[3];
-    if (__builtin_expect(cnt == 0u, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4); return; }
-    const float* data = (const float*)guest_to_host(a[2]);
-    if (__builtin_expect(!data, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
+static inline HRESULT d3d9_core_SetVertexShaderConstantF(uintptr_t base, uint32_t dev_va, UINT start, uint32_t data_va, UINT cnt) {
+    if (__builtin_expect(cnt == 0u, 0)) return (HRESULT)D3D_OK;
+    if (__builtin_expect(data_va < SKYRECOM_MIN_VALID_VA, 0)) return (HRESULT)D3DERR_INVALIDCALL;
+    const float* data = (const float*)(base + (uintptr_t)data_va);
     uint64_t t0 = __builtin_expect(s_aut.active, 0) ? d3d9_monotonic_ns() : 0ULL;
 
     /* Onda 3: Direct L1 dev_va + 64-bit bitmask + ARM64 NEON 128-bit compare fast path */
@@ -4047,7 +4075,7 @@ static void dev_SetVertexShaderConstantF(void) {
         sc_ok = 1;
     } else {
         dev = d3d9_unwrap_dev_fast(dev_va);
-        if (__builtin_expect(!dev, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
+        if (__builtin_expect(!dev, 0)) return (HRESULT)D3DERR_INVALIDCALL;
         if (__builtin_expect(d3d9_sc_can_use(dev), 1)) {
             s_sc.dev_va = dev_va;
             sc_ok = 1;
@@ -4063,16 +4091,14 @@ static void dev_SetVertexShaderConstantF(void) {
                 s_sc.hits_total++;
                 s_sc.hits_vsc++;
                 if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETVSC, 1, 0, d3d9_monotonic_ns() - t0);
-                d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-                return;
+                return (HRESULT)D3D_OK;
             }
             if (__builtin_expect(s_m9_native != NULL && s_m9_native->api_version >= 2u, 1)) {
                 memcpy(s_sc.vsc_bits[start], data, 16u);
                 s_sc.vsc_valid_mask[word] |= bit;
                 d3d9_sc_stage_vsc(dev, start, start);
                 if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETVSC, 0, 0, d3d9_monotonic_ns() - t0);
-                d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-                return;
+                return (HRESULT)D3D_OK;
             }
             HRESULT hr = s_m9_native
                 ? (HRESULT)s_m9_native->set_vs_const_f(dev, start, data, 1u)
@@ -4082,8 +4108,7 @@ static void dev_SetVertexShaderConstantF(void) {
                 s_sc.vsc_valid_mask[word] |= bit;
             }
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETVSC, 0, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
-            return;
+            return hr;
         }
         /* Onda 5: Fast single-word valid mask check eliminates per-register bit tests in 99% of calls */
         UINT first_dirty = cnt, last_dirty = 0u;
@@ -4123,8 +4148,7 @@ static void dev_SetVertexShaderConstantF(void) {
             s_sc.hits_total++;
             s_sc.hits_vsc++;
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETVSC, 1, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-            return;
+            return (HRESULT)D3D_OK;
         }
         UINT dirty_cnt = last_dirty - first_dirty + 1u;
         if (__builtin_expect(s_m9_native != NULL && s_m9_native->api_version >= 2u, 1)) {
@@ -4132,8 +4156,7 @@ static void dev_SetVertexShaderConstantF(void) {
             d3d9_const_mark_valid(s_sc.vsc_valid_mask, start + first_dirty, dirty_cnt);
             d3d9_sc_stage_vsc(dev, start + first_dirty, start + last_dirty);
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETVSC, 0, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-            return;
+            return (HRESULT)D3D_OK;
         }
         HRESULT hr = s_m9_native
             ? (HRESULT)s_m9_native->set_vs_const_f(dev, start + first_dirty, data + first_dirty * 4u, dirty_cnt)
@@ -4143,13 +4166,37 @@ static void dev_SetVertexShaderConstantF(void) {
             d3d9_const_mark_valid(s_sc.vsc_valid_mask, start + first_dirty, dirty_cnt);
         }
         if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETVSC, 0, 0, d3d9_monotonic_ns() - t0);
-        d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
-        return;
+        return hr;
     }
     HRESULT hr = dev->lpVtbl->SetVertexShaderConstantF(dev, start, data, cnt);
     if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETVSC, 0, 1, d3d9_monotonic_ns() - t0);
-    d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
+    return hr;
 }
+
+static void dev_SetVertexShaderConstantF(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    const uint32_t* a = d3d9_args_fast(ctx);
+    if (__builtin_expect(!a, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
+    d3d9_ret_stdcall_ctx(ctx, (uint32_t)d3d9_core_SetVertexShaderConstantF((uintptr_t)g_mem_base, a[0], a[1], a[2], a[3]), 4);
+}
+
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_dev_SetVertexShaderConstantF(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    HRESULT hr = (HRESULT)D3DERR_INVALIDCALL;
+    if (__builtin_expect(sp_va >= SKYRECOM_MIN_VALID_VA, 1)) {
+        const uint32_t* a = (const uint32_t*)(base + (uintptr_t)sp_va);
+        hr = d3d9_core_SetVertexShaderConstantF(base, a[0], a[1], a[2], a[3]);
+    }
+    return (skyrecom_gpr8_t){ (uint32_t)hr, l_ecx, l_edx, l_ebx, l_esp + 20u, l_ebp, l_esi, l_edi };
+}
+#endif
 
 static void dev_GetVertexShaderConstantF(void) {
     IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
@@ -4494,16 +4541,10 @@ static void dev_GetPixelShader(void) {
     d3d9_ret_stdcall((uint32_t)hr, 2);
 }
 
-static void dev_SetPixelShaderConstantF(void) {
-    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
-    const uint32_t* a = d3d9_args_fast(ctx);
-    if (__builtin_expect(!a, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
-    uint32_t dev_va = a[0];
-    UINT start = a[1];
-    UINT cnt = a[3];
-    if (__builtin_expect(cnt == 0u, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4); return; }
-    const float* data = (const float*)guest_to_host(a[2]);
-    if (__builtin_expect(!data, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
+static inline HRESULT d3d9_core_SetPixelShaderConstantF(uintptr_t base, uint32_t dev_va, UINT start, uint32_t data_va, UINT cnt) {
+    if (__builtin_expect(cnt == 0u, 0)) return (HRESULT)D3D_OK;
+    if (__builtin_expect(data_va < SKYRECOM_MIN_VALID_VA, 0)) return (HRESULT)D3DERR_INVALIDCALL;
+    const float* data = (const float*)(base + (uintptr_t)data_va);
     uint64_t t0 = __builtin_expect(s_aut.active, 0) ? d3d9_monotonic_ns() : 0ULL;
 
     /* Onda 3: Direct L1 dev_va + 64-bit bitmask + ARM64 NEON 128-bit compare fast path */
@@ -4514,7 +4555,7 @@ static void dev_SetPixelShaderConstantF(void) {
         sc_ok = 1;
     } else {
         dev = d3d9_unwrap_dev_fast(dev_va);
-        if (__builtin_expect(!dev, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
+        if (__builtin_expect(!dev, 0)) return (HRESULT)D3DERR_INVALIDCALL;
         if (__builtin_expect(d3d9_sc_can_use(dev), 1)) {
             s_sc.dev_va = dev_va;
             sc_ok = 1;
@@ -4530,16 +4571,14 @@ static void dev_SetPixelShaderConstantF(void) {
                 s_sc.hits_total++;
                 s_sc.hits_psc++;
                 if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETPSC, 1, 0, d3d9_monotonic_ns() - t0);
-                d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-                return;
+                return (HRESULT)D3D_OK;
             }
             if (__builtin_expect(s_m9_native != NULL && s_m9_native->api_version >= 2u, 1)) {
                 memcpy(s_sc.psc_bits[start], data, 16u);
                 s_sc.psc_valid_mask[word] |= bit;
                 d3d9_sc_stage_psc(dev, start, start);
                 if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETPSC, 0, 0, d3d9_monotonic_ns() - t0);
-                d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-                return;
+                return (HRESULT)D3D_OK;
             }
             HRESULT hr = s_m9_native
                 ? (HRESULT)s_m9_native->set_ps_const_f(dev, start, data, 1u)
@@ -4549,8 +4588,7 @@ static void dev_SetPixelShaderConstantF(void) {
                 s_sc.psc_valid_mask[word] |= bit;
             }
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETPSC, 0, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
-            return;
+            return hr;
         }
         /* Onda 5: Fast single-word valid mask check eliminates per-register bit tests in 99% of calls */
         UINT first_dirty = cnt, last_dirty = 0u;
@@ -4590,8 +4628,7 @@ static void dev_SetPixelShaderConstantF(void) {
             s_sc.hits_total++;
             s_sc.hits_psc++;
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETPSC, 1, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-            return;
+            return (HRESULT)D3D_OK;
         }
         UINT dirty_cnt = last_dirty - first_dirty + 1u;
         if (__builtin_expect(s_m9_native != NULL && s_m9_native->api_version >= 2u, 1)) {
@@ -4599,8 +4636,7 @@ static void dev_SetPixelShaderConstantF(void) {
             d3d9_const_mark_valid(s_sc.psc_valid_mask, start + first_dirty, dirty_cnt);
             d3d9_sc_stage_psc(dev, start + first_dirty, start + last_dirty);
             if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETPSC, 0, 0, d3d9_monotonic_ns() - t0);
-            d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3D_OK, 4);
-            return;
+            return (HRESULT)D3D_OK;
         }
         HRESULT hr = s_m9_native
             ? (HRESULT)s_m9_native->set_ps_const_f(dev, start + first_dirty, data + first_dirty * 4u, dirty_cnt)
@@ -4610,13 +4646,37 @@ static void dev_SetPixelShaderConstantF(void) {
             d3d9_const_mark_valid(s_sc.psc_valid_mask, start + first_dirty, dirty_cnt);
         }
         if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETPSC, 0, 0, d3d9_monotonic_ns() - t0);
-        d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
-        return;
+        return hr;
     }
     HRESULT hr = dev->lpVtbl->SetPixelShaderConstantF(dev, start, data, cnt);
     if (__builtin_expect(s_aut.active, 0)) autopsy_record_api(AUT_API_SETPSC, 0, 1, d3d9_monotonic_ns() - t0);
-    d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 4);
+    return hr;
 }
+
+static void dev_SetPixelShaderConstantF(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    const uint32_t* a = d3d9_args_fast(ctx);
+    if (__builtin_expect(!a, 0)) { d3d9_ret_stdcall_ctx(ctx, (uint32_t)D3DERR_INVALIDCALL, 4); return; }
+    d3d9_ret_stdcall_ctx(ctx, (uint32_t)d3d9_core_SetPixelShaderConstantF((uintptr_t)g_mem_base, a[0], a[1], a[2], a[3]), 4);
+}
+
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_dev_SetPixelShaderConstantF(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    HRESULT hr = (HRESULT)D3DERR_INVALIDCALL;
+    if (__builtin_expect(sp_va >= SKYRECOM_MIN_VALID_VA, 1)) {
+        const uint32_t* a = (const uint32_t*)(base + (uintptr_t)sp_va);
+        hr = d3d9_core_SetPixelShaderConstantF(base, a[0], a[1], a[2], a[3]);
+    }
+    return (skyrecom_gpr8_t){ (uint32_t)hr, l_ecx, l_edx, l_ebx, l_esp + 20u, l_ebp, l_esi, l_edi };
+}
+#endif
 
 static void dev_GetPixelShaderConstantF(void) {
     IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
@@ -5561,7 +5621,20 @@ static int register_vtbl(skyrecom_d3d9_iface_t iface, const recomp_func_t* fns, 
         uint32_t thunk_va = SKYRECOM_D3D9_VTBL_THUNK_BASE + s_next_thunk_idx * 4u;
         if (thunk_va >= SKYRECOM_D3D9_THUNK_LIMIT) return -1;
         s_next_thunk_idx++;
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+        recomp_aot_func_t hot_swift = NULL;
+        if (fns[i] == dev_SetVertexShaderConstantF)      hot_swift = swift_dev_SetVertexShaderConstantF;
+        else if (fns[i] == dev_SetPixelShaderConstantF)  hot_swift = swift_dev_SetPixelShaderConstantF;
+        else if (fns[i] == dev_SetSamplerState)          hot_swift = swift_dev_SetSamplerState;
+        else if (fns[i] == dev_SetRenderState)           hot_swift = swift_dev_SetRenderState;
+        if (hot_swift) {
+            if (skyrecom_dispatcher_register_import_swift(thunk_va, hot_swift, fns[i]) != 0) return -1;
+        } else {
+            if (skyrecom_dispatcher_register_import(thunk_va, fns[i]) != 0) return -1;
+        }
+#else
         if (skyrecom_dispatcher_register_import(thunk_va, fns[i]) != 0) return -1;
+#endif
         dst[i] = thunk_va;
     }
     return 0;

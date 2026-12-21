@@ -29,6 +29,8 @@
 #include "skyrecom/cpu_context.h"
 #include "skyrecom/dispatcher.h"
 #include "skyrecom/memory.h"
+#include "skyrecom/tls.h"
+#include "skyrecom/sync.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -3230,6 +3232,106 @@ static inline void ov_body_sub_00A4DCF0(void) {
     OV_CALL_AOT(sub_00A4DCF0_orig);
 }
 
+/* ============================================================================
+ * Wave 16 (PGO-Driven Top Hotspots — 241.7M real gameplay executions):
+ *   64. sub_00401710 — BSSpinLock::Lock [__thiscall, ret 4] (27.1M + ~100M spin IAT calls!)
+ *   65. sub_00F52483 — MSVC CRT _stricmp_ascii [__cdecl, ret 0] (87.4M block count)
+ *   66. sub_00A4A570 — BSCRC32_u32 [__cdecl, ret 0] (64.5M block count)
+ *   67. sub_00F5D180 — MSVC CRT strcmp [__cdecl, ret 0] (62.7M block count, Bionic NEON)
+ * ============================================================================ */
+
+/* 64. sub_00401710 — BSSpinLock::Lock(const char* name) [__thiscall, ret 4]
+ * Eliminates GetCurrentThreadId + InterlockedCompareExchange trampoline traffic completely
+ * using direct TEB->ThreadId read and single ARM64 LSE CASAL instruction. */
+static inline void ov_leaf_sub_00401710(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t lock_va = SKYRECOM_REG_ECX(ctx);
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+    SKYRECOM_CPU_CONTEXT* cpu;
+    __asm__("mov %0, x27" : "=r"(cpu));
+#else
+    SKYRECOM_CPU_CONTEXT* cpu = skyrecom_cpu_ctx();
+#endif
+    uint32_t tid = __builtin_expect(cpu != NULL && cpu->teb_va >= SKYRECOM_MIN_VALID_VA, 1)
+        ? ((const WIN32_TEB32*)(base + (uintptr_t)cpu->teb_va))->ThreadId
+        : skyrecom_get_current_tid();
+    uint32_t* lock = (uint32_t*)(base + (uintptr_t)lock_va);
+    if (__builtin_expect(__atomic_load_n(&lock[0], __ATOMIC_RELAXED) == tid, 0)) {
+        lock[1] += 1u;
+        SKYRECOM_REG_ESP(ctx) += 8u;
+        return;
+    }
+    uint32_t expected = 0u;
+    if (__builtin_expect(!__atomic_compare_exchange_n(&lock[0], &expected, tid, 0,
+                                                      __ATOMIC_SEQ_CST, __ATOMIC_RELAXED), 0)) {
+        uint32_t spins = 0u;
+        do {
+            spins++;
+            if (spins <= 0x2710u) {
+#if defined(__aarch64__)
+                if ((spins & 15u) != 0u) {
+                    __asm__ __volatile__("yield");
+                } else {
+                    skyrecom_sleep(0u);
+                }
+#else
+                skyrecom_sleep(0u);
+#endif
+            } else {
+                skyrecom_sleep(1u);
+            }
+            expected = 0u;
+        } while (!__atomic_compare_exchange_n(&lock[0], &expected, tid, 0,
+                                              __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
+    }
+    lock[1] = 1u;
+    SKYRECOM_REG_ESP(ctx) += 8u;
+}
+
+/* 65. sub_00F52483 — MSVC CRT _stricmp_ascii(const char* a, const char* b) [__cdecl, ret 0] */
+static inline void ov_leaf_sub_00F52483(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint8_t* s1 = (const uint8_t*)(base + (uintptr_t)ov_rd32(base, esp0 + 4u));
+    const uint8_t* s2 = (const uint8_t*)(base + (uintptr_t)ov_rd32(base, esp0 + 8u));
+    uint32_t c1, c2;
+    do {
+        c1 = *s1++;
+        if ((c1 - 0x41u) <= 0x19u) c1 += 0x20u;
+        c2 = *s2++;
+        if ((c2 - 0x41u) <= 0x19u) c2 += 0x20u;
+    } while (c1 != 0u && c1 == c2);
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)((int32_t)c1 - (int32_t)c2);
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 66. sub_00A4A570 — BSCRC32_u32(uint32_t* out, uint32_t val) [__cdecl, ret 0] */
+static inline void ov_leaf_sub_00A4A570(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint32_t out_va = ov_rd32(base, esp0 + 4u);
+    uint32_t v = ov_rd32(base, esp0 + 8u);
+    const uint32_t* tbl = (const uint32_t*)(base + (uintptr_t)0x0110D240u);
+    uint32_t crc = tbl[v & 0xFFu];
+    v >>= 8; crc = (crc >> 8) ^ tbl[(v ^ crc) & 0xFFu];
+    v >>= 8; crc = (crc >> 8) ^ tbl[(v ^ crc) & 0xFFu];
+    v >>= 8; crc = (crc >> 8) ^ tbl[(v ^ crc) & 0xFFu];
+    ov_wr32(base, out_va, crc);
+    SKYRECOM_REG_EAX(ctx) = out_va;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 67. sub_00F5D180 — MSVC CRT strcmp(const char* a, const char* b) [__cdecl, ret 0] */
+static inline void ov_leaf_sub_00F5D180(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const char* s1 = (const char*)(base + (uintptr_t)ov_rd32(base, esp0 + 4u));
+    const char* s2 = (const char*)(base + (uintptr_t)ov_rd32(base, esp0 + 8u));
+    int r = strcmp(s1, s2);
+    SKYRECOM_REG_EAX(ctx) = (r < 0) ? 0xFFFFFFFFu : ((r > 0) ? 1u : 0u);
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
 /* Wave 15 + RaceMenu/SKSE Memory Patch: Export all 63 overrides with uniform SKYRECOM_SWIFTCALL_ABI */
 OV_DEFINE_LEAF_EXPORT(sub_00472580)
 OV_DEFINE_LEAF_EXPORT(sub_00B1B6C0)
@@ -3294,3 +3396,8 @@ OV_DEFINE_LEAF_EXPORT(sub_00AB5370)
 OV_DEFINE_LEAF_EXPORT(sub_00ABDEC0)
 OV_DEFINE_LEAF_EXPORT(sub_008868C0)
 OV_DEFINE_EXPORT(sub_00A4DCF0)
+/* Wave 16: PGO-driven leaf overrides */
+OV_DEFINE_LEAF_EXPORT(sub_00401710)
+OV_DEFINE_LEAF_EXPORT(sub_00F52483)
+OV_DEFINE_LEAF_EXPORT(sub_00A4A570)
+OV_DEFINE_LEAF_EXPORT(sub_00F5D180)

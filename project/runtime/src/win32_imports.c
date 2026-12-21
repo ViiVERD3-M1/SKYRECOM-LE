@@ -526,6 +526,183 @@ static void bridge_InterlockedExchangeAdd(void) {
     SKYRECOM_REG_ESP(ctx) += 12u;
 }
 
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+/* ============================================================================
+ * Wave 16: Zero-Spill Direct-Swiftcall Win32 Hot Bridges (ARM64 pinned x27/x28)
+ * Eliminates c_thunk_tramp + skyrecom_invoke_c_thunk_swift (8-reg spill/reload)
+ * + skyrecom_cpu_ctx() TLS lookup across >250M calls/session (Interlocked*, Tls*, CS, TID).
+ * Raw C bridges remain bound in s_iat_raw[] for PE32-VM SKSE DLL compatibility.
+ * ============================================================================ */
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_TlsGetValue(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    SKYRECOM_CPU_CONTEXT* ctx;
+    uintptr_t base;
+    __asm__("mov %0, x27" : "=r"(ctx));
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    uint32_t idx = (sp_va >= SKYRECOM_MIN_VALID_VA) ? *(const uint32_t*)(base + (uintptr_t)sp_va) : 0u;
+    uint32_t res;
+    if (__builtin_expect(ctx->teb_va >= SKYRECOM_MIN_VALID_VA && idx < WIN32_TLS_MINIMUM_AVAILABLE, 1)) {
+        WIN32_TEB32* teb = (WIN32_TEB32*)(base + (uintptr_t)ctx->teb_va);
+        teb->LastErrorValue = 0u;
+        res = teb->TlsSlots[idx];
+    } else {
+        res = skyrecom_tls_get_value32(idx);
+    }
+    return (skyrecom_gpr8_t){ res, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_TlsSetValue(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    SKYRECOM_CPU_CONTEXT* ctx;
+    uintptr_t base;
+    __asm__("mov %0, x27" : "=r"(ctx));
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    const uint32_t* sp = (sp_va >= SKYRECOM_MIN_VALID_VA) ? (const uint32_t*)(base + (uintptr_t)sp_va) : NULL;
+    DWORD idx = sp ? sp[0] : 0u;
+    uint32_t val = sp ? sp[1] : 0u;
+    uint32_t res;
+    if (__builtin_expect(ctx->teb_va >= SKYRECOM_MIN_VALID_VA && idx < WIN32_TLS_MINIMUM_AVAILABLE, 1)) {
+        WIN32_TEB32* teb = (WIN32_TEB32*)(base + (uintptr_t)ctx->teb_va);
+        teb->TlsSlots[idx] = val;
+        res = 1u;
+    } else {
+        res = skyrecom_tls_set_value32(idx, val) ? 1u : 0u;
+    }
+    return (skyrecom_gpr8_t){ res, l_ecx, l_edx, l_ebx, l_esp + 12u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_GetCurrentThreadId(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    SKYRECOM_CPU_CONTEXT* ctx;
+    uintptr_t base;
+    __asm__("mov %0, x27" : "=r"(ctx));
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t tid = __builtin_expect(ctx->teb_va >= SKYRECOM_MIN_VALID_VA, 1)
+        ? ((const WIN32_TEB32*)(base + (uintptr_t)ctx->teb_va))->ThreadId
+        : skyrecom_get_current_tid();
+    return (skyrecom_gpr8_t){ tid, l_ecx, l_edx, l_ebx, l_esp + 4u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_InterlockedIncrement(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    uint32_t addr_va = (sp_va >= SKYRECOM_MIN_VALID_VA) ? *(const uint32_t*)(base + (uintptr_t)sp_va) : 0u;
+    uint32_t res = (addr_va >= SKYRECOM_MIN_VALID_VA)
+        ? (uint32_t)__atomic_add_fetch((int32_t*)(base + (uintptr_t)addr_va), 1, __ATOMIC_SEQ_CST) : 0u;
+    return (skyrecom_gpr8_t){ res, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_InterlockedDecrement(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    uint32_t addr_va = (sp_va >= SKYRECOM_MIN_VALID_VA) ? *(const uint32_t*)(base + (uintptr_t)sp_va) : 0u;
+    uint32_t res = (addr_va >= SKYRECOM_MIN_VALID_VA)
+        ? (uint32_t)__atomic_sub_fetch((int32_t*)(base + (uintptr_t)addr_va), 1, __ATOMIC_SEQ_CST) : 0u;
+    return (skyrecom_gpr8_t){ res, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_InterlockedExchange(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    const uint32_t* sp = (const uint32_t*)(base + (uintptr_t)(l_esp + 4u));
+    uint32_t addr_va = sp[0];
+    int32_t val = (int32_t)sp[1];
+    uint32_t res = (addr_va >= SKYRECOM_MIN_VALID_VA)
+        ? (uint32_t)__atomic_exchange_n((int32_t*)(base + (uintptr_t)addr_va), val, __ATOMIC_SEQ_CST) : 0u;
+    return (skyrecom_gpr8_t){ res, l_ecx, l_edx, l_ebx, l_esp + 12u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_InterlockedCompareExchange(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    const uint32_t* sp = (const uint32_t*)(base + (uintptr_t)(l_esp + 4u));
+    uint32_t addr_va = sp[0];
+    int32_t exch = (int32_t)sp[1];
+    int32_t comp = (int32_t)sp[2];
+    uint32_t res = 0u;
+    if (__builtin_expect(addr_va >= SKYRECOM_MIN_VALID_VA, 1)) {
+        __atomic_compare_exchange_n((int32_t*)(base + (uintptr_t)addr_va), &comp, exch, 0,
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        res = (uint32_t)comp;
+    }
+    return (skyrecom_gpr8_t){ res, l_ecx, l_edx, l_ebx, l_esp + 16u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_InterlockedExchangeAdd(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    const uint32_t* sp = (const uint32_t*)(base + (uintptr_t)(l_esp + 4u));
+    uint32_t addr_va = sp[0];
+    int32_t val = (int32_t)sp[1];
+    uint32_t res = (addr_va >= SKYRECOM_MIN_VALID_VA)
+        ? (uint32_t)__atomic_fetch_add((int32_t*)(base + (uintptr_t)addr_va), val, __ATOMIC_SEQ_CST) : 0u;
+    return (skyrecom_gpr8_t){ res, l_ecx, l_edx, l_ebx, l_esp + 12u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_EnterCriticalSection(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    uint32_t cs_va = (sp_va >= SKYRECOM_MIN_VALID_VA) ? *(const uint32_t*)(base + (uintptr_t)sp_va) : 0u;
+    if (__builtin_expect(cs_va >= SKYRECOM_MIN_VALID_VA, 1)) {
+        skyrecom_enter_critical_section((WIN32_CRITICAL_SECTION*)(base + (uintptr_t)cs_va));
+    }
+    return (skyrecom_gpr8_t){ 0u, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+}
+
+static __attribute__((swiftcall)) skyrecom_gpr8_t swift_LeaveCriticalSection(
+    uint32_t l_eax, uint32_t l_ecx, uint32_t l_edx, uint32_t l_ebx,
+    uint32_t l_esp, uint32_t l_ebp, uint32_t l_esi, uint32_t l_edi)
+{
+    (void)l_eax;
+    uintptr_t base;
+    __asm__("mov %0, x28" : "=r"(base));
+    uint32_t sp_va = l_esp + 4u;
+    uint32_t cs_va = (sp_va >= SKYRECOM_MIN_VALID_VA) ? *(const uint32_t*)(base + (uintptr_t)sp_va) : 0u;
+    if (__builtin_expect(cs_va >= SKYRECOM_MIN_VALID_VA, 1)) {
+        skyrecom_leave_critical_section((WIN32_CRITICAL_SECTION*)(base + (uintptr_t)cs_va));
+    }
+    return (skyrecom_gpr8_t){ 0u, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+}
+#endif
+
 /* REAL guest CreateThread (NO fake handles!) */
 static void bridge_CreateThread(void) {
     /* HANDLE CreateThread(lpSA, dwStackSize, lpStartAddress, lpParameter, dwCreationFlags, lpThreadId) */
@@ -3240,6 +3417,19 @@ int skyrecom_win32_imports_init(void) {
             ok++;
         }
     }
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+    /* Wave 16: Upgrade top 10 hot Win32 IAT slots to zero-spill direct-swiftcall (keeping raw C bridges for VM) */
+    skyrecom_dispatcher_register_import_swift(0x0106B130u, swift_TlsGetValue,                bridge_TlsGetValue);
+    skyrecom_dispatcher_register_import_swift(0x0106B110u, swift_TlsSetValue,                bridge_TlsSetValue);
+    skyrecom_dispatcher_register_import_swift(0x0106B20Cu, swift_GetCurrentThreadId,         bridge_GetCurrentThreadId);
+    skyrecom_dispatcher_register_import_swift(0x0106B150u, swift_InterlockedIncrement,       bridge_InterlockedIncrement);
+    skyrecom_dispatcher_register_import_swift(0x0106B154u, swift_InterlockedDecrement,       bridge_InterlockedDecrement);
+    skyrecom_dispatcher_register_import_swift(0x0106B0A8u, swift_InterlockedExchange,        bridge_InterlockedExchange);
+    skyrecom_dispatcher_register_import_swift(0x0106B14Cu, swift_InterlockedCompareExchange, bridge_InterlockedCompareExchange);
+    skyrecom_dispatcher_register_import_swift(0x0106B0ACu, swift_InterlockedExchangeAdd,     bridge_InterlockedExchangeAdd);
+    skyrecom_dispatcher_register_import_swift(0x0106B070u, swift_EnterCriticalSection,       bridge_EnterCriticalSection);
+    skyrecom_dispatcher_register_import_swift(0x0106B074u, swift_LeaveCriticalSection,       bridge_LeaveCriticalSection);
+#endif
     for (uint32_t i = 0; i < dyn_count; ++i) {
         skyrecom_dispatcher_register_import(s_dynamic_proc_bridges[i].iat_va, s_dynamic_proc_bridges[i].bridge);
     }
