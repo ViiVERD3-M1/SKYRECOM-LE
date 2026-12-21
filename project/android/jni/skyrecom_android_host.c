@@ -62,7 +62,32 @@ static pthread_mutex_t              s_window_lifecycle_mtx = PTHREAD_MUTEX_INITI
 static volatile int                 s_app_surface_paused = 0;
 static volatile int                 s_surface_lifecycle_bound = 0;
 
+static char s_pgo_dump_path[640] = {0};
+static int  s_pgo_dump_count     = 0;
+
+static void maybe_dump_pgo_profile(const char* reason) {
+    typedef int (*pfn_pgo_active_t)(void);
+    typedef int (*pfn_pgo_dump_t)(const char*);
+    static int s_resolved = 0;
+    static pfn_pgo_active_t s_pfn_active = NULL;
+    static pfn_pgo_dump_t   s_pfn_dump   = NULL;
+    if (!s_resolved) {
+        s_pfn_active = (pfn_pgo_active_t)dlsym(RTLD_DEFAULT, "skyrecom_pgo_is_active");
+        s_pfn_dump   = (pfn_pgo_dump_t)dlsym(RTLD_DEFAULT, "skyrecom_pgo_dump_file");
+        s_resolved   = 1;
+    }
+    if (!s_pfn_active || !s_pfn_dump || !s_pfn_active() || !s_pgo_dump_path[0]) return;
+    int rc = s_pfn_dump(s_pgo_dump_path);
+    struct stat st;
+    unsigned long long sz = (stat(s_pgo_dump_path, &st) == 0) ? (unsigned long long)st.st_size : 0ULL;
+    s_pgo_dump_count++;
+    __android_log_print(ANDROID_LOG_INFO, "SKYRECOM_M08",
+                        "SKYRECOM_PGO: dump #%d (%s) -> '%s' rc=%d size=%llu bytes",
+                        s_pgo_dump_count, reason ? reason : "periodic", s_pgo_dump_path, rc, sz);
+}
+
 static void host_detach_android_window_sync(void) {
+    maybe_dump_pgo_profile("pause");
     pthread_mutex_lock(&s_window_lifecycle_mtx);
     __atomic_store_n(&s_app_surface_paused, 1, __ATOMIC_RELEASE);
     skyrecom_input_release_all_on_focus_lost();
@@ -1975,6 +2000,9 @@ int SkyrecomSDLMain(int argc, char** argv) {
     skyrecom_sdl_worker_args_t wargs;
     memset(&wargs, 0, sizeof(wargs));
     snprintf(wargs.root, sizeof(wargs.root), "%s", root);
+    if (root && root[0]) {
+        snprintf(s_pgo_dump_path, sizeof(s_pgo_dump_path), "%s/SKYRECOM/pgo_skyrim.profraw", root);
+    }
     snprintf(wargs.mode, sizeof(wargs.mode), "%s", mode);
     snprintf(wargs.load_save, sizeof(wargs.load_save), "%s", load_save);
     wargs.load_save_force = load_save_force;
@@ -2114,6 +2142,12 @@ int SkyrecomSDLMain(int argc, char** argv) {
             nanosleep(&sdl_ts, NULL);
         }
         uint64_t now_ms = SDL_GetTicks();
+        static uint64_t s_next_pgo_ms = 0u;
+        if (s_next_pgo_ms == 0u) s_next_pgo_ms = now_ms + 15000u;
+        if (now_ms >= s_next_pgo_ms) {
+            s_next_pgo_ms = now_ms + 15000u;
+            maybe_dump_pgo_profile("periodic_15s");
+        }
         static uint64_t s_next_prof_poll_ms = 0u;
         if (now_ms >= s_next_prof_poll_ms) {
             s_next_prof_poll_ms = now_ms + 1000u;

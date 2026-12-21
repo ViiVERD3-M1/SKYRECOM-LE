@@ -137,6 +137,10 @@ void skyrecom_fatal_unresolved_target(uint32_t target_va, uint32_t caller_va, in
 uint32_t skyrecom_get_last_fatal_va(void);
 void     skyrecom_reset_fatal_state(void);
 
+/* Optional LLVM PGO profile dump hook (no-op / returns -1 on non-PGO production builds) */
+int      skyrecom_pgo_is_active(void);
+int      skyrecom_pgo_dump_file(const char* path);
+
 #ifdef __cplusplus
 }
 #endif

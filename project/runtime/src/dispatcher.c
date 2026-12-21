@@ -993,3 +993,31 @@ void skyrecom_fatal_unresolved_target(uint32_t target_va, uint32_t caller_va, in
         __asm__ __volatile__("" ::: "memory");
     }
 }
+
+#if !defined(_WIN32)
+__attribute__((weak)) extern void __llvm_profile_set_filename(const char* name);
+__attribute__((weak)) extern int  __llvm_profile_write_file(void);
+
+__attribute__((visibility("default")))
+int skyrecom_pgo_is_active(void) {
+    return (__llvm_profile_set_filename != NULL && __llvm_profile_write_file != NULL) ? 1 : 0;
+}
+
+__attribute__((visibility("default")))
+int skyrecom_pgo_dump_file(const char* path) {
+    if (!__llvm_profile_set_filename || !__llvm_profile_write_file || !path || !path[0]) {
+        return -1;
+    }
+    char tmp[768];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    __llvm_profile_set_filename(tmp);
+    int rc = __llvm_profile_write_file();
+    if (rc == 0) {
+        rename(tmp, path);
+    }
+    return rc;
+}
+#else
+int skyrecom_pgo_is_active(void) { return 0; }
+int skyrecom_pgo_dump_file(const char* path) { (void)path; return -1; }
+#endif
