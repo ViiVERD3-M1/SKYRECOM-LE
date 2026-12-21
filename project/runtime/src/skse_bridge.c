@@ -1454,34 +1454,126 @@ SKSE_WRAP_CUSTOM_BODY(sub_009261B0)
  * zero deadzone, zero speed cap, zero stick smoothing/inertia, framerate-independent on BOTH X and Y),
  * keeps all virtual/physical gamepad buttons 100% active side-by-side, NEVER opens CursorMenu
  * (zero mouse arrow on screen), and zeroes lookInputVec immediately on finger stop (zero drift). */
-static int s_touch_cam_injected_prev = 0;
+static int   s_touch_cam_injected_prev = 0;
+/* Frame-paced conservative touch-camera reservoir (AAA mobile FPS technique):
+ * Eliminates touch-polling vs game-FPS beat-frequency stutter (0x -> 2x -> 0x)
+ * while conserving 100.000% of total displacement, zero overshoot, and instant stop. */
+static float s_touch_res_yaw   = 0.0f;
+static float s_touch_res_pitch = 0.0f;
+static float s_touch_res_mdx   = 0.0f;
+static float s_touch_res_mdy   = 0.0f;
 
 static void skse_body_sub_00771D50(void) {
-    float ndyaw = 0.0f, ndpitch = 0.0f;
-    skyrecom_input_consume_native_touch_camera_rad(&ndyaw, &ndpitch);
-    int32_t tdx = 0, tdy = 0;
-    skyrecom_input_consume_touch_camera_delta(&tdx, &tdy);
+    float in_yaw = 0.0f, in_pitch = 0.0f;
+    skyrecom_input_consume_native_touch_camera_rad(&in_yaw, &in_pitch);
+    int32_t in_tdx = 0, in_tdy = 0;
+    skyrecom_input_consume_touch_camera_delta(&in_tdx, &in_tdy);
 
-    int has_native = (ndyaw != 0.0f || ndpitch != 0.0f);
-    int has_mouse  = (tdx != 0 || tdy != 0);
+    s_touch_res_yaw   += in_yaw;
+    s_touch_res_pitch += in_pitch;
+    s_touch_res_mdx   += (float)in_tdx;
+    s_touch_res_mdy   += (float)in_tdy;
+
+    int has_native_res = (fabsf(s_touch_res_yaw) > 1.0e-6f || fabsf(s_touch_res_pitch) > 1.0e-6f);
+    int has_mouse_res  = (fabsf(s_touch_res_mdx) > 1.0e-3f || fabsf(s_touch_res_mdy) > 1.0e-3f);
 
     SKYRECOM_CPU_CONTEXT* cpu = skyrecom_cpu_ctx();
     uint32_t pc_va = cpu ? SKYRECOM_REG_ECX(cpu) : 0u;
     uint32_t* gp_slot_ptr = NULL;
     uint32_t  saved_gp_va = 0u;
 
-    int menu_open = (has_native || has_mouse) ? skyrecom_input_is_cursor_menu_open() : 0;
+    int menu_open = (has_native_res || has_mouse_res) ? skyrecom_input_is_cursor_menu_open() : 0;
+    if (menu_open || ((has_native_res || has_mouse_res) && skyrecom_input_has_right_stick_deflection())) {
+        s_touch_res_yaw = s_touch_res_pitch = 0.0f;
+        s_touch_res_mdx = s_touch_res_mdy   = 0.0f;
+        has_native_res = 0;
+        has_mouse_res  = 0;
+    }
 
-    if (!menu_open && (has_native || has_mouse) &&
+    if (!menu_open && (has_native_res || has_mouse_res) &&
         pc_va >= 0x00400000u && pc_va < 0xF0000000u &&
         skyrecom_memory_is_writable(pc_va + 0x1Cu, 0x18u)) {
-        /* Read frame delta time (0x01B4ADE4) and native axis scales so BOTH X and Y
-         * are 100% framerate-independent and balanced across 30/45/60/90/120 FPS. */
-        float dt = 1.0f / 60.0f;
+        /* Read exact frame delta time (0x01B4ADE4) without artificial clamping for Y-axis
+         * cancellation so outY * raw_dt equals exact -ndpitch at every framerate (15..240 FPS). */
+        float raw_dt = 1.0f / 60.0f;
         const float* p_dt = (const float*)guest_to_host_checked(0x01B4ADE4u, 4u, 0);
-        if (p_dt && *p_dt > 0.001f && *p_dt < 0.25f) dt = *p_dt;
-        if (dt < 0.004f) dt = 0.004f;
-        if (dt > 0.100f) dt = 0.100f;
+        if (p_dt && *p_dt > 1.0e-5f && *p_dt < 0.5f) raw_dt = *p_dt;
+        float dt_filt = raw_dt;
+        if (dt_filt < 0.002f) dt_filt = 0.002f;
+        if (dt_filt > 0.050f) dt_filt = 0.050f;
+
+        int   finger_down = skyrecom_input_is_touch_camera_finger_down();
+        float pkt_dt      = skyrecom_input_get_touch_camera_pkt_dt_sec();
+        float idle_sec    = skyrecom_input_get_touch_camera_idle_sec();
+
+        /* Adaptive conservative drain constant (tau):
+         * - Tracks actual hardware touch cadence (60Hz -> ~14ms, 120Hz -> ~8ms, 240Hz -> ~5ms)
+         *   to completely bridge beat-frequency 0x/2x frames with imperceptible latency.
+         * - Tightens to 4ms on fast flicks or finger lift/pause for crisp, zero-drift stops. */
+        float base_tau = pkt_dt * 0.90f;
+        if (base_tau < 0.005f) base_tau = 0.005f;
+        if (base_tau > 0.015f) base_tau = 0.015f;
+
+        float ndyaw = 0.0f, ndpitch = 0.0f;
+        float mdx_f = 0.0f, mdy_f   = 0.0f;
+        int has_native = 0;
+
+        if (has_native_res) {
+            float mag = hypotf(s_touch_res_yaw, s_touch_res_pitch);
+            float tau = base_tau;
+            if (!finger_down || idle_sec > 0.032f) {
+                tau = 0.004f;
+            } else if (mag > 0.08f) {
+                /* Fast flick: ramp tau down toward 4ms for instant 1:1 turn response */
+                float k = (mag - 0.08f) / 0.14f;
+                if (k > 1.0f) k = 1.0f;
+                tau = base_tau + (0.004f - base_tau) * k;
+            }
+            float alpha = 1.0f - expf(-dt_filt / tau);
+            if ((!finger_down || idle_sec > 0.035f) && mag < 0.0025f) {
+                alpha = 1.0f; /* Snap final micro-tail cleanly to zero on finger stop */
+            }
+            if (alpha < 0.30f) alpha = 0.30f;
+            if (alpha > 1.00f) alpha = 1.00f;
+
+            ndyaw   = s_touch_res_yaw   * alpha;
+            ndpitch = s_touch_res_pitch * alpha;
+            s_touch_res_yaw   -= ndyaw;
+            s_touch_res_pitch -= ndpitch;
+            if (fabsf(s_touch_res_yaw) < 1.0e-5f) {
+                ndyaw += s_touch_res_yaw;
+                s_touch_res_yaw = 0.0f;
+            }
+            if (fabsf(s_touch_res_pitch) < 1.0e-5f) {
+                ndpitch += s_touch_res_pitch;
+                s_touch_res_pitch = 0.0f;
+            }
+            has_native = (ndyaw != 0.0f || ndpitch != 0.0f);
+            /* Discard any stale mouse reservoir while native mode is active */
+            s_touch_res_mdx = s_touch_res_mdy = 0.0f;
+        } else {
+            float mag_m = hypotf(s_touch_res_mdx, s_touch_res_mdy);
+            float tau = (!finger_down || idle_sec > 0.032f) ? 0.004f : base_tau;
+            float alpha = 1.0f - expf(-dt_filt / tau);
+            if ((!finger_down || idle_sec > 0.035f) && mag_m < 8.0f) {
+                alpha = 1.0f;
+            }
+            if (alpha < 0.30f) alpha = 0.30f;
+            if (alpha > 1.00f) alpha = 1.00f;
+
+            mdx_f = s_touch_res_mdx * alpha;
+            mdy_f = s_touch_res_mdy * alpha;
+            s_touch_res_mdx -= mdx_f;
+            s_touch_res_mdy -= mdy_f;
+            if (fabsf(s_touch_res_mdx) < 0.25f) {
+                mdx_f += s_touch_res_mdx;
+                s_touch_res_mdx = 0.0f;
+            }
+            if (fabsf(s_touch_res_mdy) < 0.25f) {
+                mdy_f += s_touch_res_mdy;
+                s_touch_res_mdy = 0.0f;
+            }
+        }
 
         float x_scale = 0.02f;
         float y_scale = 0.85f;
@@ -1494,25 +1586,25 @@ static void skse_body_sub_00771D50(void) {
         float look_y = 0.0f;
         if (has_native) {
             /* Native Mobile Touch Camera (direct radians):
-             * Divide out fMouseHeadingSensitivity (0x0127B964), x_scale, y_scale and dt
-             * so sub_00771BB0 outputs exact (ndyaw/dt, -ndpitch/dt) -> camera rotates by
+             * Divide out fMouseHeadingSensitivity (0x0127B964), x_scale, y_scale and exact raw_dt
+             * so sub_00771BB0 outputs exact (ndyaw/raw_dt, -ndpitch/raw_dt) -> camera rotates by
              * EXACTLY (ndyaw, -ndpitch) radians regardless of Skyrim INI sensitivity or FPS,
              * while preserving bow zoom, slow-time, horse, werewolf, dragon, killmoves & InvertY! */
             float m_sens = 0.0125f;
             const float* p_ms = (const float*)guest_to_host_checked(0x0127B964u, 4u, 0);
             if (p_ms && *p_ms > 0.0001f && *p_ms < 10.0f) m_sens = *p_ms;
             float denom_x = x_scale * m_sens;
-            float denom_y = y_scale * m_sens * dt;
-            if (denom_x > 1.0e-6f && denom_y > 1.0e-6f) {
+            float denom_y = y_scale * m_sens * raw_dt;
+            if (denom_x > 1.0e-6f && denom_y > 1.0e-7f) {
                 look_x = ndyaw / denom_x;
                 look_y = -ndpitch / denom_y;
             }
         } else {
-            /* Legacy Mouse Touch Camera path (unchanged):
-             *   outX = (x_scale * sens / dt) * lookX  -> angleX = x_scale * sens * lookX
-             *   outY = (y_scale * sens)      * lookY  -> angleY = y_scale * sens * lookY * dt */
-            look_x = (float)tdx;
-            look_y = -(float)tdy * (x_scale / (y_scale * dt)) * 0.80f;
+            /* Legacy Mouse Touch Camera path (conservative frame-paced reservoir):
+             *   outX = (x_scale * sens / raw_dt) * lookX  -> angleX = x_scale * sens * lookX
+             *   outY = (y_scale * sens)          * lookY  -> angleY = y_scale * sens * lookY * raw_dt */
+            look_x = mdx_f;
+            look_y = -mdy_f * (x_scale / (y_scale * raw_dt)) * 0.80f;
         }
 
         *(float*)guest_to_host(pc_va + 0x1Cu) = look_x;

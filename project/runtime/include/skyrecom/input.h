@@ -212,6 +212,10 @@ void     skyrecom_input_consume_touch_camera_delta(int32_t* out_dx, int32_t* out
 /* Lock-free native mobile touch camera angle feed in exact radians (zero mouse/analog emulation) */
 void     skyrecom_input_native_touch_camera_rad(float dyaw_rad, float dpitch_rad);
 void     skyrecom_input_consume_native_touch_camera_rad(float* out_dyaw, float* out_dpitch);
+void     skyrecom_input_set_touch_camera_finger_down(int down);
+int      skyrecom_input_is_touch_camera_finger_down(void);
+float    skyrecom_input_get_touch_camera_pkt_dt_sec(void);
+float    skyrecom_input_get_touch_camera_idle_sec(void);
 int      skyrecom_input_has_right_stick_deflection(void);
 int      skyrecom_input_is_mouse_look_active(void);
 

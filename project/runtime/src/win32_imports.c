@@ -215,6 +215,10 @@ static void bridge_VirtualProtect(void) {
         return;
     }
     BOOL res = skyrecom_virtual_protect(lpAddr, dwSize, flNew, lpOld);
+    if (res && lpAddr >= 0x20000000u && (flNew & 0xF0u) != 0u) {
+        /* Dynamic executable code pages (e.g. LuaJIT/DynASM in JContainers.dll) */
+        skyrecom_x86_vm_invalidate_cache();
+    }
     if (!res) skyrecom_set_last_error(WIN32_ERR_INVALID_PARAMETER);
     stdcall_return(res ? 1u : 0u, 16);
 }
@@ -767,8 +771,42 @@ static void bridge_RaiseException(void) {
          * seh_rc == 2: ExceptionContinueExecution (CONTEXT restored with popped ESP). */
         return;
     }
-    fprintf(stderr, "[SKYRECOM:FATAL] RaiseException(code=0x%08X, flags=0x%X, argc=%u) from VA 0x%08X (unhandled)\n",
-            code, flags, argc, g_cur_func);
+    const uint32_t* p_ret = (const uint32_t*)guest_to_host_checked(g_esp, 4u, 0);
+    uint32_t caller_ret = p_ret ? *p_ret : 0u;
+    if (code == 0xE06D7363u && argc >= 3u && argv_va >= SKYRECOM_MIN_VALID_VA) {
+        const uint32_t* av = (const uint32_t*)guest_to_host_checked(argv_va, 12u, 0);
+        const char* rtti_name = "?";
+        const char* what_str  = "";
+        if (av) {
+            uint32_t obj_va = av[1];
+            uint32_t ti_va  = av[2];
+            if (obj_va >= SKYRECOM_MIN_VALID_VA) {
+                const uint32_t* obj = (const uint32_t*)guest_to_host_checked(obj_va, 16u, 0);
+                if (obj && obj[1] >= SKYRECOM_MIN_VALID_VA) {
+                    const char* ws = (const char*)guest_to_host_checked(obj[1], 1u, 0);
+                    if (ws && ws[0] >= 0x20 && ws[0] < 0x7F) what_str = ws;
+                }
+            }
+            if (ti_va >= SKYRECOM_MIN_VALID_VA) {
+                const uint32_t* ti = (const uint32_t*)guest_to_host_checked(ti_va, 16u, 0);
+                if (ti && ti[3] >= SKYRECOM_MIN_VALID_VA) {
+                    const uint32_t* cta = (const uint32_t*)guest_to_host_checked(ti[3], 8u, 0);
+                    if (cta && cta[0] >= 1u && cta[1] >= SKYRECOM_MIN_VALID_VA) {
+                        const uint32_t* ct = (const uint32_t*)guest_to_host_checked(cta[1], 8u, 0);
+                        if (ct && ct[1] >= SKYRECOM_MIN_VALID_VA) {
+                            const char* td = (const char*)guest_to_host_checked(ct[1] + 8u, 1u, 0);
+                            if (td && td[0] >= 0x20 && td[0] < 0x7F) rtti_name = td;
+                        }
+                    }
+                }
+            }
+        }
+        fprintf(stderr, "[SKYRECOM:FATAL] RaiseException(code=0x%08X, flags=0x%X, argc=%u) from VA 0x%08X caller=0x%08X rtti='%s' what='%.120s' (unhandled)\n",
+                code, flags, argc, g_cur_func, caller_ret, rtti_name, what_str);
+    } else {
+        fprintf(stderr, "[SKYRECOM:FATAL] RaiseException(code=0x%08X, flags=0x%X, argc=%u) from VA 0x%08X caller=0x%08X (unhandled)\n",
+                code, flags, argc, g_cur_func, caller_ret);
+    }
     fflush(stderr);
     if (s_exit_hook) {
         s_exit_hook(code, "RaiseException");

@@ -1189,6 +1189,9 @@ public final class InGameSettingsDrawer {
                 curFps[0] = targetFps;
                 refreshFpsBtns.run();
                 try { SkyrimSDLActivity.nativeSetLiveFpsLimit(gameRoot, targetFps); } catch (Throwable ignored) {}
+                if (activity instanceof SkyrimSDLActivity) {
+                    ((SkyrimSDLActivity) activity).applyDisplayRefreshRateLive(targetFps);
+                }
             });
             fpsBtns[i] = fb;
             LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, dp(32), 1f);

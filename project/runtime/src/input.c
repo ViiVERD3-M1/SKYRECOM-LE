@@ -26,6 +26,7 @@ static inline void in_lock(void) {
 static inline void in_unlock(void) { LeaveCriticalSection(&s_in_cs); }
 #else
 #include <pthread.h>
+#include <time.h>
 static pthread_mutex_t s_in_mutex = PTHREAD_MUTEX_INITIALIZER;
 static inline void in_lock(void)   { pthread_mutex_lock(&s_in_mutex); }
 static inline void in_unlock(void) { pthread_mutex_unlock(&s_in_mutex); }
@@ -456,7 +457,34 @@ static volatile int32_t s_touch_cam_dx = 0;
 static volatile int32_t s_touch_cam_dy = 0;
 static volatile int32_t s_native_cam_dyaw_urad   = 0;
 static volatile int32_t s_native_cam_dpitch_urad = 0;
+static volatile int     s_touch_cam_finger_down  = 0;
+static volatile uint64_t s_touch_cam_last_pkt_ns = 0ULL;
+static volatile uint32_t s_touch_cam_pkt_dt_us   = 8333u; /* adaptive touch poll cadence EMA (~120Hz initial) */
 static volatile int     s_mouse_look_active = 0;
+
+static inline uint64_t input_monotonic_ns(void) {
+#if defined(_WIN32)
+    return (uint64_t)GetTickCount64() * 1000000ULL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+static inline void touch_cam_record_packet_timing(void) {
+    uint64_t now = input_monotonic_ns();
+    uint64_t prev = __atomic_exchange_n(&s_touch_cam_last_pkt_ns, now, __ATOMIC_ACQ_REL);
+    if (prev > 0ULL && now > prev) {
+        uint64_t dt_us = (now - prev) / 1000ULL;
+        /* Ignore pauses (> 45ms) and same-burst sub-1ms duplicates when estimating hardware poll rate */
+        if (dt_us >= 1500ULL && dt_us <= 45000ULL) {
+            uint32_t cur = __atomic_load_n(&s_touch_cam_pkt_dt_us, __ATOMIC_RELAXED);
+            uint32_t next = (cur * 7u + (uint32_t)dt_us) / 8u;
+            __atomic_store_n(&s_touch_cam_pkt_dt_us, next, __ATOMIC_RELAXED);
+        }
+    }
+}
 
 static void ensure_phys_map_locked(void) {
     if (!s_phys_btn_map_init) {
@@ -885,6 +913,8 @@ void skyrecom_input_virtual_clear(void) {
     __atomic_store_n(&s_touch_cam_dy, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_native_cam_dyaw_urad, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_native_cam_dpitch_urad, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_touch_cam_finger_down, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_touch_cam_last_pkt_ns, 0ULL, __ATOMIC_RELEASE);
     in_lock();
     ensure_init_locked();
     s_virt.buttons = 0u; s_virt.lt = 0u; s_virt.rt = 0u;
@@ -898,6 +928,8 @@ void skyrecom_input_release_all_on_focus_lost(void) {
     __atomic_store_n(&s_touch_cam_dy, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_native_cam_dyaw_urad, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_native_cam_dpitch_urad, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_touch_cam_finger_down, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_touch_cam_last_pkt_ns, 0ULL, __ATOMIC_RELEASE);
     in_lock();
     ensure_init_locked();
     for (int i = 0; i < SKYRECOM_MAX_GAMEPADS; ++i) {
@@ -1307,6 +1339,8 @@ static void di8_reset_state_locked(void) {
     __atomic_store_n(&s_touch_cam_dy, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_native_cam_dyaw_urad, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_native_cam_dpitch_urad, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_touch_cam_finger_down, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_touch_cam_last_pkt_ns, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&s_mouse_look_active, 0, __ATOMIC_RELEASE);
 }
 
@@ -1669,6 +1703,7 @@ void skyrecom_input_touch_camera_delta(int32_t dx, int32_t dy) {
     if (dx != 0) __atomic_fetch_add(&s_touch_cam_dx, dx, __ATOMIC_RELAXED);
     if (dy != 0) __atomic_fetch_add(&s_touch_cam_dy, dy, __ATOMIC_RELAXED);
     if (dx != 0 || dy != 0) {
+        touch_cam_record_packet_timing();
         __atomic_store_n(&s_mouse_look_active, 1, __ATOMIC_RELEASE);
     }
 }
@@ -1690,6 +1725,7 @@ void skyrecom_input_native_touch_camera_rad(float dyaw_rad, float dpitch_rad) {
     if (uy != 0) __atomic_fetch_add(&s_native_cam_dyaw_urad, uy, __ATOMIC_RELAXED);
     if (up != 0) __atomic_fetch_add(&s_native_cam_dpitch_urad, up, __ATOMIC_RELAXED);
     if (uy != 0 || up != 0) {
+        touch_cam_record_packet_timing();
         __atomic_store_n(&s_mouse_look_active, 1, __ATOMIC_RELEASE);
     }
 }
@@ -1699,6 +1735,34 @@ void skyrecom_input_consume_native_touch_camera_rad(float* out_dyaw, float* out_
     int32_t up = __atomic_exchange_n(&s_native_cam_dpitch_urad, 0, __ATOMIC_ACQ_REL);
     if (out_dyaw)   *out_dyaw   = (float)uy * 1.0e-6f;
     if (out_dpitch) *out_dpitch = (float)up * 1.0e-6f;
+}
+
+void skyrecom_input_set_touch_camera_finger_down(int down) {
+    __atomic_store_n(&s_touch_cam_finger_down, down ? 1 : 0, __ATOMIC_RELEASE);
+    if (down) {
+        __atomic_store_n(&s_touch_cam_last_pkt_ns, input_monotonic_ns(), __ATOMIC_RELEASE);
+    }
+}
+
+int skyrecom_input_is_touch_camera_finger_down(void) {
+    return __atomic_load_n(&s_touch_cam_finger_down, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
+float skyrecom_input_get_touch_camera_pkt_dt_sec(void) {
+    uint32_t us = __atomic_load_n(&s_touch_cam_pkt_dt_us, __ATOMIC_RELAXED);
+    if (us < 2000u) us = 2000u;
+    if (us > 25000u) us = 25000u;
+    return (float)us * 1.0e-6f;
+}
+
+float skyrecom_input_get_touch_camera_idle_sec(void) {
+    uint64_t last = __atomic_load_n(&s_touch_cam_last_pkt_ns, __ATOMIC_ACQUIRE);
+    if (last == 0ULL) return 1.0f;
+    uint64_t now = input_monotonic_ns();
+    if (now <= last) return 0.0f;
+    uint64_t diff_ns = now - last;
+    if (diff_ns > 1000000000ULL) return 1.0f;
+    return (float)diff_ns * 1.0e-9f;
 }
 
 int skyrecom_input_has_right_stick_deflection(void) {

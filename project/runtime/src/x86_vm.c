@@ -234,6 +234,9 @@ static inline uint32_t icache_hash(uint32_t eip) {
 static __attribute__((noinline)) int vm_decode_fill_slot(
     x86_vm_state_t* s, x86_icache_slot_t* slot, uint32_t eip, uint32_t epoch)
 {
+    if (__builtin_expect(eip < SKYRECOM_MIN_VALID_VA || eip >= 0xDE000000u, 0)) {
+        return -1;
+    }
     const uint8_t* code = (const uint8_t*)vm_ptr(s, eip);
     if (!code) return -1;
 
@@ -303,10 +306,36 @@ static uint32_t alu_logic(x86_vm_state_t* s, uint32_t r, uint32_t bits) {
 }
 
 /* Per-thread Win32 x86-32 SEH state (zero ABI change to SKYRECOM_CPU_CONTEXT, zero locks) */
+#define RECOMP_SEH_RET_BASE 0xF00D0000u
+#define RECOMP_SEH_RET_MASK 0xFFFFF000u
 static _Thread_local uint32_t t_seh_unwound      = 0u;
 static _Thread_local uint32_t t_seh_redirect_eip = 0u;
+static _Thread_local uint32_t t_seh_hit_stop_ret = 0u;
 static _Thread_local uint32_t t_seh_depth        = 0u;
 static uint32_t               s_seh_log_count    = 0u;
+
+static inline int vm_is_seh_stop_ret(uint32_t va) {
+    return (va & RECOMP_SEH_RET_MASK) == RECOMP_SEH_RET_BASE;
+}
+
+static inline int vm_match_stop_ret(uint32_t va, uint32_t stop_ret, int* out_hit_vm_ret) {
+    if (__builtin_expect(va == RECOMP_VM_RETADDR, 0)) {
+        if (out_hit_vm_ret) *out_hit_vm_ret = 1;
+        return 1;
+    }
+    if (__builtin_expect(stop_ret != 0u && va == stop_ret, 0)) {
+        if (out_hit_vm_ret) *out_hit_vm_ret = 0;
+        return 1;
+    }
+    if (__builtin_expect(vm_is_seh_stop_ret(va), 0)) {
+        /* Outer SEH stop sentinel reached inside a nested vm_run_core: unwind to that frame */
+        t_seh_hit_stop_ret = va;
+        t_seh_unwound = 1u;
+        if (out_hit_vm_ret) *out_hit_vm_ret = 0;
+        return 1;
+    }
+    return 0;
+}
 
 /* ============================================================================
  * Bidirectional Transfer Helper (VM -> Win32 Bridge / AOT / Nested VM)
@@ -318,7 +347,11 @@ static int vm_transfer_target(x86_vm_state_t* s, uint32_t target, uint32_t next_
     if (out_kind) *out_kind = VM_DIRECT_NONE;
     if (out_fn)   *out_fn   = NULL;
 
-    if (target == RECOMP_VM_RETADDR || (stop_ret != 0u && target == stop_ret)) {
+    if (target == RECOMP_VM_RETADDR || (stop_ret != 0u && target == stop_ret) || vm_is_seh_stop_ret(target)) {
+        if (vm_is_seh_stop_ret(target) && target != stop_ret) {
+            t_seh_hit_stop_ret = target;
+            t_seh_unwound = 1u;
+        }
         s->eip = target;
         return 1; /* Clean return to caller */
     }
@@ -386,7 +419,11 @@ static int vm_transfer_target(x86_vm_state_t* s, uint32_t target, uint32_t next_
                 s->eip = redir;
                 return (redir == RECOMP_VM_RETADDR || (stop_ret != 0u && redir == stop_ret)) ? 1 : 0;
             }
-            if (ret_va == RECOMP_VM_RETADDR || (stop_ret != 0u && ret_va == stop_ret)) {
+            if (ret_va == RECOMP_VM_RETADDR || (stop_ret != 0u && ret_va == stop_ret) || vm_is_seh_stop_ret(ret_va)) {
+                if (vm_is_seh_stop_ret(ret_va) && ret_va != stop_ret) {
+                    t_seh_hit_stop_ret = ret_va;
+                    t_seh_unwound = 1u;
+                }
                 s->eip = ret_va;
                 return 1;
             }
@@ -477,8 +514,7 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
         void* fast_jfn = skyrecom_jit_lookup_fast(entry_eip);
         if (__builtin_expect(fast_jfn != NULL, 1)) {
             uint32_t next_va = skyrecom_jit_run_block(fast_jfn, ctx, st.mem_base, &st.eflags);
-            if (__builtin_expect(next_va == RECOMP_VM_RETADDR || (stop_ret != 0u && next_va == stop_ret), 1)) {
-                if (out_hit_vm_ret) *out_hit_vm_ret = (next_va == RECOMP_VM_RETADDR) ? 1 : 0;
+            if (__builtin_expect(vm_match_stop_ret(next_va, stop_ret, out_hit_vm_ret), 1)) {
                 ctx->flag_cf = (st.eflags & X86_CF) ? 1u : 0u;
                 return 0;
             }
@@ -502,8 +538,7 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
 
     for (;;) {
         const uint32_t cur_eip = st.eip;
-        if (__builtin_expect(cur_eip == RECOMP_VM_RETADDR || (stop_ret != 0u && cur_eip == stop_ret), 0)) {
-            if (out_hit_vm_ret) *out_hit_vm_ret = (cur_eip == RECOMP_VM_RETADDR) ? 1 : 0;
+        if (__builtin_expect(vm_match_stop_ret(cur_eip, stop_ret, out_hit_vm_ret), 0)) {
             break;
         }
 
@@ -1707,8 +1742,7 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
                 if (insn->operand_count_visible >= 1u && ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
                     SKYRECOM_REG_ESP(ctx) += (uint32_t)ops[0].imm.value.u;
                 }
-                if (ret_va == RECOMP_VM_RETADDR || (stop_ret != 0u && ret_va == stop_ret)) {
-                    if (out_hit_vm_ret) *out_hit_vm_ret = (ret_va == RECOMP_VM_RETADDR) ? 1 : 0;
+                if (vm_match_stop_ret(ret_va, stop_ret, out_hit_vm_ret)) {
                     goto done_ok;
                 }
                 if (__builtin_expect(ret_va < SKYRECOM_MIN_VALID_VA, 0)) {
@@ -1799,8 +1833,22 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
 
 done_ok:
     if (__builtin_expect(t_seh_unwound != 0u, 0)) {
-        if (out_hit_vm_ret) *out_hit_vm_ret = 1;
-        if (stop_ret == 0u) t_seh_unwound = 0u;
+        if (t_seh_hit_stop_ret != 0u) {
+            if (stop_ret != 0u && t_seh_hit_stop_ret == stop_ret) {
+                t_seh_hit_stop_ret = 0u;
+                t_seh_unwound = 0u;
+                if (out_hit_vm_ret) *out_hit_vm_ret = 0;
+            } else {
+                if (out_hit_vm_ret) *out_hit_vm_ret = 0;
+                if (stop_ret == 0u) {
+                    t_seh_hit_stop_ret = 0u;
+                    t_seh_unwound = 0u;
+                }
+            }
+        } else {
+            if (out_hit_vm_ret) *out_hit_vm_ret = 1;
+            if (stop_ret == 0u) t_seh_unwound = 0u;
+        }
     }
     ctx->flag_cf = (st.eflags & X86_CF) ? 1u : 0u;
 #if defined(_WIN32) || defined(SKYRECOM_VM_PROF_ENABLED)
@@ -1927,6 +1975,17 @@ int skyrecom_x86_vm_seh_raise(uint32_t code, uint32_t flags, uint32_t argc, uint
 
         int hit_vm_ret = 0;
         int rc = vm_run_core(handler_va, stop_ret, &hit_vm_ret);
+        if (rc == 0 && t_seh_hit_stop_ret != 0u) {
+            if (t_seh_hit_stop_ret == stop_ret) {
+                t_seh_hit_stop_ret = 0u;
+                t_seh_unwound = 0u;
+                hit_vm_ret = 0;
+            } else {
+                t_seh_unwound = 1u;
+                handled = 1;
+                break;
+            }
+        }
         if (rc == 0 && hit_vm_ret) {
             /* Handler (e.g. MSVC __CxxFrameHandler3) caught exception, ran RtlUnwind + catch() +
              * continuation, and returned all the way to the outer RECOMP_VM_RETADDR! */

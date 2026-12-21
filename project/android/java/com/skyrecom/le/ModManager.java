@@ -128,6 +128,34 @@ public final class ModManager {
         backupRoot.mkdirs();
         previewsRoot.mkdirs();
         appDataSkyrimDir.mkdirs();
+        ensureNoMediaMarker(dataDir);
+        ensureNoMediaMarker(modsRoot);
+        ensureNoMediaMarker(stagingRoot);
+        ensureNoMediaMarker(previewsRoot);
+    }
+
+    /** Prevents Android Gallery / MediaStore from indexing mod screenshots/textures inside Data/ or SKYRECOM/Mods/. */
+    private static void ensureNoMediaMarker(File dir) {
+        if (dir == null || !dir.isDirectory()) return;
+        File nm = new File(dir, ".nomedia");
+        if (!nm.exists()) {
+            try { nm.createNewFile(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Returns true ONLY for non-gameplay mod docs/screenshots that users or Gallery cleaners may delete externally. */
+    private static boolean isOptionalDocOrMediaFile(String relLow) {
+        if (relLow == null || relLow.isEmpty()) return false;
+        boolean inDocDir = relLow.startsWith("docs/") || relLow.startsWith("doc/")
+            || relLow.startsWith("readme/") || relLow.startsWith("screenshots/")
+            || relLow.contains("/screenshots/") || relLow.contains("/docs/");
+        boolean isDocExt = relLow.endsWith(".jpg") || relLow.endsWith(".jpeg")
+            || relLow.endsWith(".png") || relLow.endsWith(".bmp") || relLow.endsWith(".gif")
+            || relLow.endsWith(".pdf") || relLow.endsWith(".md") || relLow.endsWith(".rtf")
+            || relLow.endsWith(".html") || relLow.endsWith(".htm") || relLow.endsWith(".url");
+        if (inDocDir && (isDocExt || relLow.endsWith(".txt"))) return true;
+        if (!relLow.contains("/") && (isDocExt || (relLow.endsWith(".txt") && relLow.contains("readme")))) return true;
+        return false;
     }
 
     public File getPreviewFile(ModEntry mod) {
@@ -786,6 +814,9 @@ public final class ModManager {
                 if (dst != null && dst.isFile()) {
                     /* File is already physically present at Data/ destination (e.g. recovered index) */
                     nextDeployed.put(relLow, wantVal);
+                } else if (isOptionalDocOrMediaFile(relLow)) {
+                    /* Non-gameplay doc/screenshot removed externally (e.g. Android Gallery): skip cleanly without blocking installs */
+                    android.util.Log.w("SKYRECOM_MODS", "Skipping externally removed doc/media file: Data/" + relExact);
                 } else {
                     failedDeploy.add("Data/" + relExact + " (origem ausente)");
                     if (prevVal != null) nextDeployed.put(relLow, prevVal);

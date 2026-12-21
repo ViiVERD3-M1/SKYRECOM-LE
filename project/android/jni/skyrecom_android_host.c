@@ -1910,6 +1910,10 @@ int SkyrecomSDLMain(int argc, char** argv) {
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint("SDL_ANDROID_TRAP_BACK_BUTTON", "1");
+    /* Touch input is handled exclusively by VirtualGamepadView with unbuffered dispatch;
+     * prevent SDL3 from synthesizing duplicate mouse/finger events from stray screen touches. */
+    SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+    SDL_SetHint("SDL_MOUSE_TOUCH_EVENTS", "0");
     /* Disable SDL3 HIDAPI/Joystick subsystems completely: Android InputManager in SkyrimSDLActivity
      * handles all USB & Bluetooth physical controllers instantaneously with zero USB permission popups
      * and zero reconnect delays. */
@@ -2310,6 +2314,13 @@ Java_com_skyrecom_le_VirtualGamepadView_nativeInjectNativeTouchCameraRadians(
         JNIEnv* env, jclass cls, jfloat dyawRad, jfloat dpitchRad) {
     (void)env; (void)cls;
     skyrecom_input_native_touch_camera_rad((float)dyawRad, (float)dpitchRad);
+}
+
+JNIEXPORT void JNICALL
+Java_com_skyrecom_le_VirtualGamepadView_nativeSetTouchCameraFingerDown(
+        JNIEnv* env, jclass cls, jboolean down) {
+    (void)env; (void)cls;
+    skyrecom_input_set_touch_camera_finger_down(down == JNI_TRUE ? 1 : 0);
 }
 
 JNIEXPORT jboolean JNICALL

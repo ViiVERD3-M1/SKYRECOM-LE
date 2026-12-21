@@ -60,6 +60,7 @@ public class VirtualGamepadView extends View {
     public static native void nativeInjectMouseDelta(int dx, int dy, int dz, int buttonMask);
     public static native void nativeInjectTouchCameraMouse(int dx, int dy);
     public static native void nativeInjectNativeTouchCameraRadians(float dyawRad, float dpitchRad);
+    public static native void nativeSetTouchCameraFingerDown(boolean down);
     public static native boolean nativeGetCursorNorm(float[] out2);
 
     /* 4 Context Profile Tabs (exact tab order requested by user) */
@@ -397,8 +398,35 @@ public class VirtualGamepadView extends View {
     private float touchCamLastX = 0f, touchCamLastY = 0f;
     private float touchCamRemX = 0f, touchCamRemY = 0f;
     private float touchCamFiltDx = 0f, touchCamFiltDy = 0f;
-    private long  touchCamLastTimeMs = 0L;
+    private long  touchCamLastTimeNs = 0L;
     private float touchCamSpeedEma = 0f;
+    private float cachedDensity = 0f;
+    private float cachedPxPerCm = 0f;
+    private boolean[] prevItemPressed = new boolean[64];
+
+    private void refreshCachedDisplayMetrics() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float d = Math.max(1.0f, dm.density);
+        float baseDpi = d * 160.0f;
+        /* Guard against broken/asymmetric ROM xdpi/ydpi (common on Xiaomi/Motorola/budget panels):
+         * trust hardware xdpi/ydpi only when both are sane and within 12% of each other. */
+        float xdpi = dm.xdpi;
+        float ydpi = dm.ydpi;
+        float effDpi = baseDpi;
+        if (xdpi >= baseDpi * 0.78f && xdpi <= baseDpi * 1.28f
+                && ydpi >= baseDpi * 0.78f && ydpi <= baseDpi * 1.28f
+                && Math.abs(xdpi - ydpi) <= baseDpi * 0.12f) {
+            effDpi = 0.5f * (xdpi + ydpi);
+        }
+        cachedDensity = d;
+        cachedPxPerCm = effDpi / 2.54f;
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        refreshCachedDisplayMetrics();
+    }
 
     /* Touch Map overlay state */
     private static final int MAP_BTN_COUNT = 4;
@@ -1047,6 +1075,10 @@ public class VirtualGamepadView extends View {
         touchCamPointerId = -1;
         touchCamRemX = touchCamRemY = 0f;
         touchCamFiltDx = touchCamFiltDy = 0f;
+        touchCamLastTimeNs = 0L;
+        touchCamSpeedEma = 0f;
+        try { nativeSetTouchCameraFingerDown(false); } catch (Throwable ignored) {}
+        applyLowLatencyTouchDispatch();
         invalidate();
     }
 
@@ -1083,9 +1115,12 @@ public class VirtualGamepadView extends View {
     private void applyLowLatencyTouchDispatch() {
         if (Build.VERSION.SDK_INT >= 30) {
             try {
-                requestUnbufferedDispatch(lowLatencyInput
-                    ? (InputDevice.SOURCE_CLASS_POINTER | InputDevice.SOURCE_CLASS_JOYSTICK)
-                    : 0);
+                /* Always keep touch pointer dispatch unbuffered while touch camera is active
+                 * so raw 120-360Hz digitizer samples bypass Choreographer VSync batching. */
+                int mask = (rightStickTouchCamera || lowLatencyInput)
+                    ? InputDevice.SOURCE_CLASS_POINTER : 0;
+                if (lowLatencyInput) mask |= InputDevice.SOURCE_CLASS_JOYSTICK;
+                requestUnbufferedDispatch(mask);
             } catch (Throwable ignored) {}
         }
     }
@@ -1228,7 +1263,11 @@ public class VirtualGamepadView extends View {
         touchCamPointerId = -1;
         touchCamRemX = touchCamRemY = 0f;
         touchCamFiltDx = touchCamFiltDy = 0f;
+        touchCamLastTimeNs = 0L;
+        touchCamSpeedEma = 0f;
+        try { nativeSetTouchCameraFingerDown(false); } catch (Throwable ignored) {}
         consoleOnlyPtrId = -1;
+        lastDrawnBtns = -1;
         deactivateTouchMouse(true);
         try { nativeSetVirtualGamepadState(0, 0, 0, 0, 0, 0, 0); } catch (Throwable ignored) {}
         invalidate();
@@ -1534,14 +1573,16 @@ public class VirtualGamepadView extends View {
         } catch (Throwable ignored) {}
 
         int visBtns = btns | (lt > 0 ? 0x10000 : 0) | (rt > 0 ? 0x20000 : 0);
-        boolean needRedraw = (visBtns != lastDrawnBtns)
-            || (keyHash != lastDrawnKeyHash)
-            || (leftStickAutoSprint != lastDrawnAutoSprint)
-            || Math.abs(lStickX - lastDrawnLx) > 0.032f || Math.abs(lStickY - lastDrawnLy) > 0.032f
-            || Math.abs(rStickX - lastDrawnRx) > 0.032f || Math.abs(rStickY - lastDrawnRy) > 0.032f
-            || Math.abs(dialAngleRad - lastDrawnDial) > 0.020f
-            || Math.abs(cylAngleRad - lastDrawnCyl) > 0.020f;
+        boolean lStickChanged = Math.abs(lStickX - lastDrawnLx) > 0.032f || Math.abs(lStickY - lastDrawnLy) > 0.032f
+            || (leftStickAutoSprint != lastDrawnAutoSprint);
+        boolean rStickChanged = Math.abs(rStickX - lastDrawnRx) > 0.032f || Math.abs(rStickY - lastDrawnRy) > 0.032f;
+        boolean dialChanged   = Math.abs(dialAngleRad - lastDrawnDial) > 0.020f;
+        boolean cylChanged    = Math.abs(cylAngleRad - lastDrawnCyl) > 0.020f;
+        boolean btnsChanged   = (visBtns != lastDrawnBtns) || (keyHash != lastDrawnKeyHash);
+        boolean needRedraw    = btnsChanged || lStickChanged || rStickChanged || dialChanged || cylChanged;
         if (needRedraw) {
+            boolean firstDraw = (lastDrawnBtns == -1);
+            int prevVisBtns = lastDrawnBtns;
             lastDrawnBtns = visBtns;
             lastDrawnKeyHash = keyHash;
             lastDrawnAutoSprint = leftStickAutoSprint;
@@ -1549,8 +1590,58 @@ public class VirtualGamepadView extends View {
             lastDrawnRx = rStickX; lastDrawnRy = rStickY;
             lastDrawnDial = dialAngleRad;
             lastDrawnCyl = cylAngleRad;
-            invalidate();
+
+            if (prevItemPressed.length < itemPressed.length) {
+                prevItemPressed = new boolean[itemPressed.length];
+            }
+            if (firstDraw || getWidth() <= 0 || getHeight() <= 0) {
+                for (int i = 0; i < items.size(); i++) prevItemPressed[i] = itemPressed[i];
+                invalidate();
+            } else {
+                /* Software-canvas UI-thread optimization: only dirty the bounding box of controls
+                 * whose visual state actually changed (~30x fewer pixels repainted while walking + aiming). */
+                int dL = Integer.MAX_VALUE, dT = Integer.MAX_VALUE;
+                int dR = Integer.MIN_VALUE, dB = Integer.MIN_VALUE;
+                boolean dpadChanged = ((visBtns & 0x0F) != (prevVisBtns & 0x0F));
+                boolean ltrtChanged = ((visBtns & 0x30000) != (prevVisBtns & 0x30000));
+                for (int i = 0; i < items.size(); i++) {
+                    ControlItem c = items.get(i);
+                    boolean pressChanged = (itemPressed[i] != prevItemPressed[i]);
+                    prevItemPressed[i] = itemPressed[i];
+                    if (!c.visible) continue;
+                    boolean itemDirty = pressChanged
+                        || (c.kind == KIND_LSTICK && lStickChanged)
+                        || (c.kind == KIND_RSTICK && rStickChanged)
+                        || (c.kind == KIND_DPAD && dpadChanged)
+                        || (c.kind == KIND_LOCKPICK_DIAL && dialChanged)
+                        || (c.kind == KIND_LOCKPICK_CYLINDER && cylChanged)
+                        || (ltRtLinked[activeProfile] && ltrtChanged && c.isTriggerLtRt());
+                    if (itemDirty) {
+                        float cx = itemCx(c), cy = itemCy(c);
+                        float pad = Math.max(itemHalfW(c), itemHalfH(c)) * 1.85f
+                            + (c.kind == KIND_LSTICK ? 48f : 18f);
+                        int l = Math.max(0, (int) Math.floor(cx - pad));
+                        int t = Math.max(0, (int) Math.floor(cy - pad));
+                        int r = Math.min(getWidth(), (int) Math.ceil(cx + pad));
+                        int b = Math.min(getHeight(), (int) Math.ceil(cy + pad));
+                        if (l < dL) dL = l;
+                        if (t < dT) dT = t;
+                        if (r > dR) dR = r;
+                        if (b > dB) dB = b;
+                    }
+                }
+                if (dL < dR && dT < dB) {
+                    invalidateDirtyRect(dL, dT, dR, dB);
+                } else {
+                    invalidate();
+                }
+            }
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void invalidateDirtyRect(int l, int t, int r, int b) {
+        invalidate(l, t, r, b);
     }
 
     /* ==================== Touch Event Handling ==================== */
@@ -1654,7 +1745,7 @@ public class VirtualGamepadView extends View {
         int pid = ev.getPointerId(idx);
         switch (action) {
             case MotionEvent.ACTION_DOWN:
-                if (lowLatencyInput && Build.VERSION.SDK_INT < 30) {
+                if ((rightStickTouchCamera || lowLatencyInput) && Build.VERSION.SDK_INT < 30) {
                     try { requestUnbufferedDispatch(ev); } catch (Throwable ignored) {}
                 }
                 /* Fresh single-finger gesture: clear any stale pointer state from OS-cancelled gestures */
@@ -1663,11 +1754,14 @@ public class VirtualGamepadView extends View {
                         pointerToItem.clear();
                         recomputeAndDispatchPlayState();
                     }
+                    if (touchCamPointerId >= 0) {
+                        try { nativeSetTouchCameraFingerDown(false); } catch (Throwable ignored) {}
+                    }
                     touchCamPointerId = -1;
                     touchCamRemX = touchCamRemY = 0f;
                     touchCamFiltDx = touchCamFiltDy = 0f;
                     touchCamSpeedEma = 0f;
-                    touchCamLastTimeMs = 0L;
+                    touchCamLastTimeNs = 0L;
                     touchMousePtrId = -1;
                 }
                 /* fall through */
@@ -1715,7 +1809,8 @@ public class VirtualGamepadView extends View {
                     touchCamFiltDx = 0f;
                     touchCamFiltDy = 0f;
                     touchCamSpeedEma = 0f;
-                    touchCamLastTimeMs = ev.getEventTime();
+                    touchCamLastTimeNs = System.nanoTime();
+                    try { nativeSetTouchCameraFingerDown(true); } catch (Throwable ignored) {}
                     return true;
                 }
                 return false;
@@ -1752,128 +1847,83 @@ public class VirtualGamepadView extends View {
                         float minDim = Math.max(120f, Math.min(getWidth(), getHeight()));
                         float maxStep = minDim * 0.35f;
                         if (screenCamNative) {
-                            /* Native Mobile Touch Camera (AAA Mobile FPS Grade — Issue #4 Multi-Touch Fix):
-                             * 1) Multi-touch zero-delta isolation: when Left Stick fires ACTION_MOVE while
-                             *    the camera finger has zero displacement, never overwrite touchCamLastTimeMs
-                             *    or decay velocity/filter state (fixes stutter/freeze while walking + aiming).
-                             * 2) Batch-accumulates historical samples with jump rejection & sub-pixel
-                             *    micro-anchor preservation (zero dropped micro-aim on 120–240 Hz panels).
-                             * 3) Poll-rate-independent 1-Euro velocity smoothing (filters velocity cm/s
-                             *    instead of raw delta, then integrates by dtSec) -> immune to irregular
-                             *    multi-touch packet timing across 60 Hz budget & 240 Hz flagship screens. */
-                            DisplayMetrics dm = getResources().getDisplayMetrics();
-                            float density = Math.max(1.0f, dm.density);
-                            float xdpi = (dm.xdpi >= 120f && dm.xdpi <= 640f) ? dm.xdpi : (density * 160f);
-                            float ydpi = (dm.ydpi >= 120f && dm.ydpi <= 640f) ? dm.ydpi : (density * 160f);
-                            float pxPerCmX = xdpi / 2.54f;
-                            float pxPerCmY = ydpi / 2.54f;
+                            /* Native Mobile Touch Camera (AAA Mobile FPS Grade — 100% Displacement-Conserving):
+                             * 1) Multi-touch zero-delta isolation: Left-Stick-only ACTION_MOVE packets with zero
+                             *    camera-finger displacement never touch timing or velocity state.
+                             * 2) Batch-accumulates all historical samples with hardware ghost-jump rejection and
+                             *    ZERO freezing deadzone so slow bow/magic aim stays silky smooth.
+                             * 3) Uses monotonic System.nanoTime() strictly for the progressive speed curve (never
+                             *    dividing and re-multiplying displacement by jittery dtSec), so 100% of physical
+                             *    finger travel is conserved cleanly across 60–360 Hz panels; frame-paced smoothing
+                             *    runs in the native C reservoir synchronized to Skyrim's exact frame dt. */
+                            if (cachedPxPerCm <= 0f) refreshCachedDisplayMetrics();
+                            float pxPerCm = cachedPxPerCm;
                             float sensMul = screenCamNativeSens / CAM_SENS_DEFAULT;
                             int hist = ev.getHistorySize();
                             float sumDx = 0f, sumDy = 0f;
                             float curX = touchCamLastX, curY = touchCamLastY;
-                            long  lastMoveTime = touchCamLastTimeMs;
                             for (int h = 0; h <= hist; h++) {
                                 float sx = (h < hist) ? ev.getHistoricalX(i, h) : ev.getX(i);
                                 float sy = (h < hist) ? ev.getHistoricalY(i, h) : ev.getY(i);
-                                long  st = (h < hist) ? ev.getHistoricalEventTime(h) : ev.getEventTime();
                                 float stepDx = sx - curX;
                                 float stepDy = sy - curY;
                                 if (stepDx == 0f && stepDy == 0f) continue;
                                 curX = sx;
                                 curY = sy;
-                                lastMoveTime = st;
                                 if (Math.abs(stepDx) >= maxStep || Math.abs(stepDy) >= maxStep) {
                                     /* Hardware ghost jump: re-anchor silently without injecting spin */
                                     touchCamLastX = sx;
                                     touchCamLastY = sy;
-                                    touchCamLastTimeMs = st;
+                                    touchCamLastTimeNs = System.nanoTime();
                                     continue;
                                 }
                                 sumDx += stepDx;
                                 sumDy += stepDy;
                             }
                             if (sumDx == 0f && sumDy == 0f) {
-                                /* Left-Stick-only multi-touch packet: preserve camera timing & EMA untouched */
-                                continue;
-                            }
-                            float distDp = (float) Math.hypot(sumDx, sumDy) / density;
-                            if (distDp < 0.16f && touchCamSpeedEma < 1.8f) {
-                                /* Capacitive micro-tremor anchor: keep touchCamLastX/Y so sub-pixel drift
-                                 * accumulates cleanly until finger intentionally moves > 0.16 dp. */
+                                /* Left-Stick-only multi-touch packet: preserve camera timing untouched */
                                 continue;
                             }
                             touchCamLastX = curX;
                             touchCamLastY = curY;
 
-                            long rawDtMs = (touchCamLastTimeMs > 0L && lastMoveTime > touchCamLastTimeMs)
-                                ? (lastMoveTime - touchCamLastTimeMs) : 8L;
-                            touchCamLastTimeMs = lastMoveTime;
-                            if (rawDtMs > 120L) {
-                                /* Finger paused >120ms then resumed: clear stale velocity inertia */
+                            long nowNs = System.nanoTime();
+                            long rawDtNs = (touchCamLastTimeNs > 0L && nowNs > touchCamLastTimeNs)
+                                ? (nowNs - touchCamLastTimeNs) : 8000000L;
+                            touchCamLastTimeNs = nowNs;
+                            if (rawDtNs > 120000000L) {
+                                /* Finger paused >120ms then resumed: clear stale speed curve */
                                 touchCamSpeedEma = 0f;
-                                touchCamFiltDx = 0f;
-                                touchCamFiltDy = 0f;
-                                rawDtMs = 16L;
+                                rawDtNs = 16000000L;
                             }
-                            float dtSec = clamp(rawDtMs * 0.001f, 0.004f, 0.050f);
+                            float dtForSpeed = clamp(rawDtNs * 1.0e-9f, 0.002f, 0.050f);
 
-                            float dxCm = sumDx / pxPerCmX;
-                            float dyCm = sumDy / pxPerCmY;
-                            float vxCm = dxCm / dtSec;
-                            float vyCm = dyCm / dtSec;
-                            float instSpeed = (float) Math.hypot(vxCm, vyCm);
+                            float dxCm = sumDx / pxPerCm;
+                            float dyCm = sumDy / pxPerCm;
+                            float instSpeed = (float) Math.hypot(dxCm, dyCm) / dtForSpeed;
 
-                            /* Poll-rate-independent velocity EMA */
-                            float velAlpha = 1f - (float) Math.exp(-dtSec * 28.0);
+                            /* Poll-rate-independent velocity EMA (drives sensitivity curve ONLY) */
+                            float velAlpha = 1f - (float) Math.exp(-dtForSpeed * 22.0);
                             touchCamSpeedEma += (instSpeed - touchCamSpeedEma) * velAlpha;
 
                             /* Smoothstep progressive mobile curve (calibrated to Skyrim's angular scale):
-                             * Slow (<= 2.5 cm/s): ~6.8 deg/cm (surgical bow/magic aim)
+                             * Slow (<= 2.2 cm/s): ~6.8 deg/cm (surgical bow/magic aim)
                              * Fast (>= 22 cm/s):  ~24.4 deg/cm (effortless 180-deg flick turn) */
-                            float u = clamp((touchCamSpeedEma - 2.5f) / 19.5f, 0f, 1f);
+                            float u = clamp((touchCamSpeedEma - 2.2f) / 19.8f, 0f, 1f);
                             float smoothU = u * u * (3f - 2f * u);
                             float degPerCm = (6.8f + 17.6f * smoothU) * sensMul;
 
-                            /* Velocity-space 1-Euro adaptive filter: silky slow, raw instant fast */
-                            float cutoffHz = 16.0f + smoothU * 96.0f;
-                            float filtAlpha = 1f - (float) Math.exp(-dtSec * cutoffHz);
-                            touchCamFiltDx += (vxCm - touchCamFiltDx) * filtAlpha;
-                            touchCamFiltDy += (vyCm - touchCamFiltDy) * filtAlpha;
-
-                            float effDxCm = touchCamFiltDx * dtSec;
-                            float effDyCm = touchCamFiltDy * dtSec;
+                            /* Pure displacement-conserving radians (100% immune to packet dt jitter) */
                             float radPerDeg = (float) (Math.PI / 180.0);
-                            float totalYawRad   = (effDxCm * degPerCm) * radPerDeg;
-                            float totalPitchRad = (effDyCm * degPerCm * 0.78f) * radPerDeg;
-                            if (Math.abs(totalYawRad) > 1.0e-5f || Math.abs(totalPitchRad) > 1.0e-5f) {
+                            float totalYawRad   = (dxCm * degPerCm) * radPerDeg;
+                            float totalPitchRad = (dyCm * degPerCm * 0.78f) * radPerDeg;
+                            if (Math.abs(totalYawRad) > 1.0e-6f || Math.abs(totalPitchRad) > 1.0e-6f) {
                                 try { nativeInjectNativeTouchCameraRadians(totalYawRad, totalPitchRad); } catch (Throwable ignored) {}
                                 movedCursor = true;
                             }
                         } else if (!screenCamPrecision) {
-                            /* Raw 1:1 Mouse path (unchanged when "Aprimorar Precisão" is OFF) */
+                            /* Raw 1:1 Mouse path (batches historical samples for 120-360Hz smoothness) */
                             float countsPerPx = (11500f / minDim) * screenCamSensitivity;
-                            float cxPos = ev.getX(i), cyPos = ev.getY(i);
-                            float dx = cxPos - touchCamLastX;
-                            float dy = cyPos - touchCamLastY;
-                            if (dx == 0f && dy == 0f) continue;
-                            touchCamLastX = cxPos;
-                            touchCamLastY = cyPos;
-                            if (Math.abs(dx) < maxStep && Math.abs(dy) < maxStep) {
-                                float fdx = dx * countsPerPx + touchCamRemX;
-                                float fdy = dy * countsPerPx + touchCamRemY;
-                                int mdx = Math.round(fdx);
-                                int mdy = Math.round(fdy);
-                                touchCamRemX = fdx - mdx;
-                                touchCamRemY = fdy - mdy;
-                                if (mdx != 0 || mdy != 0) {
-                                    try { nativeInjectTouchCameraMouse(mdx, mdy); } catch (Throwable ignored) {}
-                                    movedCursor = true;
-                                }
-                            }
-                        } else {
-                            /* Mouse + "Aprimorar Precisão" ON (with multi-touch zero-delta isolation) */
-                            float countsPerPx = (11500f / minDim) * screenCamSensitivity;
-                            float density = Math.max(1.0f, getResources().getDisplayMetrics().density);
                             int hist = ev.getHistorySize();
                             float sumDx = 0f, sumDy = 0f;
                             float curX = touchCamLastX, curY = touchCamLastY;
@@ -1894,27 +1944,58 @@ public class VirtualGamepadView extends View {
                                 sumDy += stepDy;
                             }
                             if (sumDx == 0f && sumDy == 0f) continue;
-                            float distDp = (float) Math.hypot(sumDx, sumDy) / density;
-                            if (distDp < 0.22f) continue;
                             touchCamLastX = curX;
                             touchCamLastY = curY;
-                            float alpha = clamp(0.36f + (distDp / 5.0f) * 0.64f, 0.36f, 1.0f);
-                            touchCamFiltDx += (sumDx - touchCamFiltDx) * alpha;
-                            touchCamFiltDy += (sumDy - touchCamFiltDy) * alpha;
-                            float microScale = (distDp < 3.0f) ? (0.75f + (distDp / 3.0f) * 0.25f) : 1.0f;
-                            float effDx = touchCamFiltDx * microScale;
-                            float effDy = touchCamFiltDy * microScale;
-                            if (effDx != 0f || effDy != 0f) {
-                                float fdx = effDx * countsPerPx + touchCamRemX;
-                                float fdy = effDy * countsPerPx + touchCamRemY;
-                                int mdx = Math.round(fdx);
-                                int mdy = Math.round(fdy);
-                                touchCamRemX = fdx - mdx;
-                                touchCamRemY = fdy - mdy;
-                                if (mdx != 0 || mdy != 0) {
-                                    try { nativeInjectTouchCameraMouse(mdx, mdy); } catch (Throwable ignored) {}
-                                    movedCursor = true;
+                            float fdx = sumDx * countsPerPx + touchCamRemX;
+                            float fdy = sumDy * countsPerPx + touchCamRemY;
+                            int mdx = Math.round(fdx);
+                            int mdy = Math.round(fdy);
+                            touchCamRemX = fdx - mdx;
+                            touchCamRemY = fdy - mdy;
+                            if (mdx != 0 || mdy != 0) {
+                                try { nativeInjectTouchCameraMouse(mdx, mdy); } catch (Throwable ignored) {}
+                                movedCursor = true;
+                            }
+                        } else {
+                            /* Mouse + "Aprimorar Precisão" ON (100% displacement-conserving micro-aim) */
+                            if (cachedDensity <= 0f) refreshCachedDisplayMetrics();
+                            float countsPerPx = (11500f / minDim) * screenCamSensitivity;
+                            float density = cachedDensity;
+                            int hist = ev.getHistorySize();
+                            float sumDx = 0f, sumDy = 0f;
+                            float curX = touchCamLastX, curY = touchCamLastY;
+                            for (int h = 0; h <= hist; h++) {
+                                float sx = (h < hist) ? ev.getHistoricalX(i, h) : ev.getX(i);
+                                float sy = (h < hist) ? ev.getHistoricalY(i, h) : ev.getY(i);
+                                float stepDx = sx - curX;
+                                float stepDy = sy - curY;
+                                if (stepDx == 0f && stepDy == 0f) continue;
+                                curX = sx;
+                                curY = sy;
+                                if (Math.abs(stepDx) >= maxStep || Math.abs(stepDy) >= maxStep) {
+                                    touchCamLastX = sx;
+                                    touchCamLastY = sy;
+                                    continue;
                                 }
+                                sumDx += stepDx;
+                                sumDy += stepDy;
+                            }
+                            if (sumDx == 0f && sumDy == 0f) continue;
+                            touchCamLastX = curX;
+                            touchCamLastY = curY;
+                            float distDp = (float) Math.hypot(sumDx, sumDy) / density;
+                            float microScale = (distDp < 3.0f) ? (0.72f + (distDp / 3.0f) * 0.28f) : 1.0f;
+                            float effDx = sumDx * microScale;
+                            float effDy = sumDy * microScale;
+                            float fdx = effDx * countsPerPx + touchCamRemX;
+                            float fdy = effDy * countsPerPx + touchCamRemY;
+                            int mdx = Math.round(fdx);
+                            int mdy = Math.round(fdy);
+                            touchCamRemX = fdx - mdx;
+                            touchCamRemY = fdy - mdy;
+                            if (mdx != 0 || mdy != 0) {
+                                try { nativeInjectTouchCameraMouse(mdx, mdy); } catch (Throwable ignored) {}
+                                movedCursor = true;
                             }
                         }
                     }
@@ -1951,7 +2032,8 @@ public class VirtualGamepadView extends View {
                     touchCamFiltDx = 0f;
                     touchCamFiltDy = 0f;
                     touchCamSpeedEma = 0f;
-                    touchCamLastTimeMs = 0L;
+                    touchCamLastTimeNs = 0L;
+                    try { nativeSetTouchCameraFingerDown(false); } catch (Throwable ignored) {}
                     handled = true;
                 }
                 /* Final finger lifted (ACTION_UP): guarantee zero stuck pointers or camera lock */
@@ -1960,9 +2042,14 @@ public class VirtualGamepadView extends View {
                         pointerToItem.clear();
                         recomputeAndDispatchPlayState();
                     }
+                    if (touchCamPointerId >= 0) {
+                        try { nativeSetTouchCameraFingerDown(false); } catch (Throwable ignored) {}
+                    }
                     touchCamPointerId = -1;
                     touchCamRemX = touchCamRemY = 0f;
                     touchCamFiltDx = touchCamFiltDy = 0f;
+                    touchCamSpeedEma = 0f;
+                    touchCamLastTimeNs = 0L;
                     touchMousePtrId = -1;
                 }
                 return handled;

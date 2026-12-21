@@ -19,12 +19,14 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.text.InputType;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.PointerIcon;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -499,6 +501,12 @@ public class SkyrimSDLActivity extends SDLActivity {
 
     private final Runnable imePollTask = new Runnable() {
         @Override public void run() {
+            try {
+                int engFps = nativeGetLiveFpsLimit();
+                if ((engFps == 30 || engFps == 45 || engFps == 60) && engFps != activeTargetFps) {
+                    applyDisplayRefreshRateHint(engFps);
+                }
+            } catch (Throwable ignored) {}
             boolean active = false;
             try { active = nativeIsTextInputActive(); } catch (Throwable ignored) {}
             if (active != lastTextInputActive) {
@@ -701,6 +709,71 @@ public class SkyrimSDLActivity extends SDLActivity {
     }
 
     private boolean lowLatencyInputEnabled = false;
+    private int activeTargetFps = 60;
+
+    public void applyDisplayRefreshRateLive(int targetFps) {
+        activeTargetFps = (targetFps == 30 || targetFps == 45) ? targetFps : 60;
+        runOnUiThread(() -> applyDisplayRefreshRateHint(activeTargetFps));
+    }
+
+    private void applyDisplayRefreshRateHint(int targetFps) {
+        int normFps = (targetFps == 30 || targetFps == 45) ? targetFps : 60;
+        activeTargetFps = normFps;
+        float fps = (float) normFps;
+        /* 1. Android 11+ (API 30+) Surface.setFrameRate: hints SurfaceFlinger / LTPO displays
+         *    to lock onto a clean integer multiple (e.g. 120/60Hz for 60 FPS, 90Hz for 45 FPS,
+         *    120/60Hz for 30 FPS), preventing dynamic 60<->120Hz oscillation & presentation judder. */
+        if (Build.VERSION.SDK_INT >= 30 && mSurface != null && mSurface.getHolder() != null) {
+            Surface surf = mSurface.getHolder().getSurface();
+            if (surf != null && surf.isValid()) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        surf.setFrameRate(fps,
+                            Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                            Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+                    } else {
+                        surf.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        /* 2. Window preferredRefreshRate: pick the highest clean integer multiple <= 145Hz
+         *    (keeps high touch-sampling rate active on 90/120Hz gaming panels with zero judder). */
+        if (getWindow() != null) {
+            try {
+                @SuppressWarnings("deprecation")
+                Display disp = (Build.VERSION.SDK_INT >= 30) ? getDisplay()
+                    : getWindowManager().getDefaultDisplay();
+                if (disp != null) {
+                    Display.Mode[] modes = disp.getSupportedModes();
+                    Display.Mode cur = disp.getMode();
+                    float bestHz = 0f;
+                    if (modes != null && cur != null) {
+                        for (Display.Mode m : modes) {
+                            if (m.getPhysicalWidth() != cur.getPhysicalWidth()
+                                    || m.getPhysicalHeight() != cur.getPhysicalHeight()) continue;
+                            float hz = m.getRefreshRate();
+                            if (hz < 59.0f || hz > 145.0f) continue;
+                            float ratio = hz / fps;
+                            float nearest = Math.round(ratio);
+                            if (nearest >= 1.0f && Math.abs(ratio - nearest) <= 0.03f) {
+                                if (hz > bestHz) {
+                                    bestHz = hz;
+                                }
+                            }
+                        }
+                    }
+                    if (bestHz > 0f) {
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        if (Math.abs(lp.preferredRefreshRate - bestHz) > 0.5f) {
+                            lp.preferredRefreshRate = bestHz;
+                            getWindow().setAttributes(lp);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
 
     public void applyLowLatencyInputLive(boolean enabled) {
         lowLatencyInputEnabled = enabled;
@@ -712,9 +785,12 @@ public class SkyrimSDLActivity extends SDLActivity {
             View decor = getWindow().getDecorView();
             if (decor != null) {
                 try {
-                    decor.requestUnbufferedDispatch(enabled
-                        ? (InputDevice.SOURCE_CLASS_POINTER | InputDevice.SOURCE_CLASS_JOYSTICK)
-                        : 0);
+                    /* Always keep SOURCE_CLASS_POINTER unbuffered when touch camera is enabled
+                     * so touchscreen samples bypass Choreographer VSync batching (zero 0x/2x stutter). */
+                    int mask = (enabled || VirtualGamepadView.isScreenCamEnabledPref(this))
+                        ? InputDevice.SOURCE_CLASS_POINTER : 0;
+                    if (enabled) mask |= InputDevice.SOURCE_CLASS_JOYSTICK;
+                    decor.requestUnbufferedDispatch(mask);
                 } catch (Throwable ignored) {}
             }
         }
@@ -747,11 +823,14 @@ public class SkyrimSDLActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         homeBtnOpensDrawer = InGameSettingsDrawer.isHomeBtnDrawerEnabled(this);
         lowLatencyInputEnabled = VirtualGamepadView.isLowLatencyInputPref(this);
-        if (lowLatencyInputEnabled && Build.VERSION.SDK_INT >= 30 && getWindow() != null) {
+        if (Build.VERSION.SDK_INT >= 30 && getWindow() != null) {
             View decor = getWindow().getDecorView();
             if (decor != null) {
                 try {
-                    decor.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER | InputDevice.SOURCE_CLASS_JOYSTICK);
+                    int mask = (lowLatencyInputEnabled || VirtualGamepadView.isScreenCamEnabledPref(this))
+                        ? InputDevice.SOURCE_CLASS_POINTER : 0;
+                    if (lowLatencyInputEnabled) mask |= InputDevice.SOURCE_CLASS_JOYSTICK;
+                    if (mask != 0) decor.requestUnbufferedDispatch(mask);
                 } catch (Throwable ignored) {}
             }
         }
@@ -770,12 +849,24 @@ public class SkyrimSDLActivity extends SDLActivity {
                     android.view.Surface s = holder != null ? holder.getSurface() : null;
                     if (s != null && s.isValid()) {
                         try { nativeOnSurfaceReady(s); } catch (Throwable ignored) {}
+                        int liveFps = activeTargetFps;
+                        try {
+                            int eng = nativeGetLiveFpsLimit();
+                            if (eng == 30 || eng == 45 || eng == 60) liveFps = eng;
+                        } catch (Throwable ignored) {}
+                        applyDisplayRefreshRateHint(liveFps);
                     }
                 }
                 @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {
                     android.view.Surface s = holder != null ? holder.getSurface() : null;
                     if (s != null && s.isValid() && width > 0 && height > 0) {
                         try { nativeOnSurfaceReady(s); } catch (Throwable ignored) {}
+                        int liveFps = activeTargetFps;
+                        try {
+                            int eng = nativeGetLiveFpsLimit();
+                            if (eng == 30 || eng == 45 || eng == 60) liveFps = eng;
+                        } catch (Throwable ignored) {}
+                        applyDisplayRefreshRateHint(liveFps);
                     }
                 }
                 @Override public void surfaceDestroyed(android.view.SurfaceHolder holder) {
@@ -915,6 +1006,12 @@ public class SkyrimSDLActivity extends SDLActivity {
             android.view.Surface s = mSurface.getHolder().getSurface();
             if (s != null && s.isValid()) {
                 try { nativeOnSurfaceReady(s); } catch (Throwable ignored) {}
+                int liveFps = activeTargetFps;
+                try {
+                    int eng = nativeGetLiveFpsLimit();
+                    if (eng == 30 || eng == 45 || eng == 60) liveFps = eng;
+                } catch (Throwable ignored) {}
+                applyDisplayRefreshRateHint(liveFps);
             }
         }
         PhysicalControllerManager.getInstance().syncNow(this);

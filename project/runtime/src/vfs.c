@@ -1202,6 +1202,13 @@ static int skyrecom_vfs_resolve_path_ex(const char* win_path, char* out_native_p
     canonicalize_rel_segments(raw_p, canon, sizeof(canon));
     const char* p = canon;
 
+    /* 2b. Strip virtual install-dir alias "Skyrim/" (e.g. C:\Skyrim\Data\... -> Data\...) */
+    if (ascii_strncasecmp(p, "Skyrim/", 7) == 0) {
+        p += 7;
+    } else if (ascii_strcasecmp_local(p, "Skyrim") == 0) {
+        p = "";
+    }
+
     /* 3. Redirect canonical SKYRECOM / SkyrimUserData / Documents / AppData paths into s_user_root */
     int is_user = 0;
     if (ascii_strncasecmp(p, "SkyrimUserData/", 15) == 0 || ascii_strcasecmp_local(p, "SkyrimUserData") == 0) {
