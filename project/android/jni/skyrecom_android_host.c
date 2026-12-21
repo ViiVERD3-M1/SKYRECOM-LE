@@ -222,6 +222,7 @@ static void skyrecom_session_crash_handler(int sig, siginfo_t* info, void* uctx_
          gctx ? gctx->cur_func : 0u);
 
     if (s_session_log_path[0]) {
+        fflush(stderr);
         int fd = open(s_session_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) {
             uint32_t fb = 0u, fs = 0u, fp = 0u, ab = 0u, as = 0u, ap = 0u;
@@ -2368,6 +2369,71 @@ Java_com_skyrecom_le_VirtualGamepadView_nativeGetCursorNorm(JNIEnv* env, jclass 
     return JNI_TRUE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_skyrecom_le_VirtualGamepadView_nativeIsOverlayUiActive(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    return skyrecom_win_is_overlay_ui_active() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_skyrecom_le_VirtualGamepadView_nativeGetBackbufferInfo(JNIEnv* env, jclass cls, jintArray j_out3) {
+    (void)cls;
+    if (!j_out3 || (*env)->GetArrayLength(env, j_out3) < 3) return JNI_FALSE;
+    uint32_t bw = 0u, bh = 0u;
+    int stretch = 0;
+    skyrecom_graphics_get_backbuffer_info(&bw, &bh, &stretch);
+    if (bw == 0u || bh == 0u) return JNI_FALSE;
+    jint buf[3] = { (jint)bw, (jint)bh, (jint)stretch };
+    (*env)->SetIntArrayRegion(env, j_out3, 0, 3, buf);
+    return JNI_TRUE;
+}
+
+/* Direct 1:1 touch injection for Win32 / Dear ImGui overlays (KHA-OS, SKSE Menu Framework, etc.)
+ * action: 0 = DOWN, 1 = MOVE, 2 = UP, 3 = CANCEL_DOWN (move offscreen + release without clicking)
+ * button: 0 = Left Mouse Button, 1 = Right Mouse Button */
+JNIEXPORT void JNICALL
+Java_com_skyrecom_le_VirtualGamepadView_nativeOverlayTouch(JNIEnv* env, jclass cls, jint action, jint gx, jint gy, jint button) {
+    (void)env; (void)cls;
+    int btn = (button == 1) ? 1 : 0;
+    uint32_t wm_down = (btn == 0) ? 0x0201u /* WM_LBUTTONDOWN */ : 0x0204u /* WM_RBUTTONDOWN */;
+    uint32_t wm_up   = (btn == 0) ? 0x0202u /* WM_LBUTTONUP */   : 0x0205u /* WM_RBUTTONUP */;
+    uint32_t mk_btn  = (btn == 0) ? 0x0001u /* MK_LBUTTON */     : 0x0002u /* MK_RBUTTON */;
+
+    if (action == 3) {
+        /* Cancel accidental button press when transitioning into 2-finger scroll */
+        uint32_t off_lp = (((uint32_t)(int16_t)-100 & 0xFFFFu) << 16) | ((uint32_t)(int16_t)-100 & 0xFFFFu);
+        skyrecom_input_set_mouse_button(btn, 0);
+        skyrecom_win_post_guest_msg(0u, 0x0200u /* WM_MOUSEMOVE */, 0u, off_lp);
+        skyrecom_win_post_guest_msg(0u, wm_up, 0u, off_lp);
+        return;
+    }
+
+    skyrecom_win_set_cursor_pos((int)gx, (int)gy);
+    uint32_t lp = (((uint32_t)(int16_t)gy & 0xFFFFu) << 16) | ((uint32_t)(int16_t)gx & 0xFFFFu);
+
+    if (action == 0) {
+        skyrecom_input_set_mouse_button(btn, 1);
+        skyrecom_win_post_guest_msg(0u, 0x0200u /* WM_MOUSEMOVE */, 0u, lp);
+        skyrecom_win_post_guest_msg(0u, wm_down, mk_btn, lp);
+    } else if (action == 1) {
+        skyrecom_win_post_guest_msg(0u, 0x0200u /* WM_MOUSEMOVE */, mk_btn, lp);
+    } else if (action == 2) {
+        skyrecom_input_set_mouse_button(btn, 0);
+        skyrecom_win_post_guest_msg(0u, 0x0200u /* WM_MOUSEMOVE */, 0u, lp);
+        skyrecom_win_post_guest_msg(0u, wm_up, 0u, lp);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_skyrecom_le_VirtualGamepadView_nativeOverlayScroll(JNIEnv* env, jclass cls, jint gx, jint gy, jint wheelDelta) {
+    (void)env; (void)cls;
+    skyrecom_win_set_cursor_pos((int)gx, (int)gy);
+    uint32_t wp = ((uint32_t)(int16_t)wheelDelta & 0xFFFFu) << 16;
+    uint32_t lp = (((uint32_t)(int16_t)gy & 0xFFFFu) << 16) | ((uint32_t)(int16_t)gx & 0xFFFFu);
+    skyrecom_win_post_guest_msg(0u, 0x0200u /* WM_MOUSEMOVE */, 0u, lp);
+    skyrecom_win_post_guest_msg(0u, 0x020Au /* WM_MOUSEWHEEL */, wp, lp);
+}
+
 static void apply_phys_map_jarray(JNIEnv* env, jintArray j_map) {
     if (!j_map) { skyrecom_input_reset_phys_button_map(); return; }
     jsize len = (*env)->GetArrayLength(env, j_map);
@@ -2640,7 +2706,11 @@ JNIEXPORT void JNICALL
 Java_com_skyrecom_le_SkyrimSDLActivity_nativeInjectUnicodeChar(JNIEnv* env, jclass cls, jint codepoint) {
     (void)env; (void)cls;
     if (codepoint > 0 && codepoint <= 0xFFFF) {
-        skyrecom_input_unicode_char((uint16_t)codepoint);
+        if (skyrecom_win_is_overlay_ui_active()) {
+            skyrecom_win_post_guest_msg(0u, 0x0102u /* WM_CHAR */, (uint32_t)codepoint, 1u);
+        } else {
+            skyrecom_input_unicode_char((uint16_t)codepoint);
+        }
     }
 }
 
@@ -2648,6 +2718,27 @@ JNIEXPORT void JNICALL
 Java_com_skyrecom_le_SkyrimSDLActivity_nativeInjectKeyTap(JNIEnv* env, jclass cls, jint dik_scancode) {
     (void)env; (void)cls;
     if (dik_scancode > 0 && dik_scancode <= 0xFF) {
+        if (skyrecom_win_is_overlay_ui_active()) {
+            uint32_t vk = 0u;
+            switch ((uint8_t)dik_scancode) {
+                case 0x0Eu: vk = 0x08u; break; /* VK_BACK */
+                case 0xD3u: vk = 0x2Eu; break; /* VK_DELETE */
+                case 0x1Cu: vk = 0x0Du; break; /* VK_RETURN */
+                case 0x01u: vk = 0x1Bu; break; /* VK_ESCAPE */
+                case 0x0Fu: vk = 0x09u; break; /* VK_TAB */
+                case 0xC8u: vk = 0x26u; break; /* VK_UP */
+                case 0xD0u: vk = 0x28u; break; /* VK_DOWN */
+                case 0xCBu: vk = 0x25u; break; /* VK_LEFT */
+                case 0xCDu: vk = 0x27u; break; /* VK_RIGHT */
+                default: break;
+            }
+            if (vk != 0u) {
+                uint32_t sc = ((uint32_t)(dik_scancode & 0x7F)) << 16;
+                skyrecom_win_post_guest_msg(0u, 0x0100u /* WM_KEYDOWN */, vk, sc | 1u);
+                skyrecom_win_post_guest_msg(0u, 0x0101u /* WM_KEYUP */,   vk, sc | 0xC0000001u);
+                return;
+            }
+        }
         skyrecom_input_key_tap((uint8_t)dik_scancode);
     }
 }

@@ -36,6 +36,7 @@ typedef struct {
     uint32_t style;
     uint32_t ex_style;
     uint32_t lpfnWndProc;
+    uint32_t orig_wndproc;
     uint32_t hInstance;
     uint32_t parent_hwnd;
     int      x, y, width, height;
@@ -49,14 +50,40 @@ typedef struct {
 #endif
 } guest_window_t;
 
+typedef struct {
+    uint32_t hwnd;
+    uint32_t msg;
+    uint32_t wp;
+    uint32_t lp;
+    uint32_t time;
+    int32_t  pt_x;
+    int32_t  pt_y;
+} guest_queued_msg_t;
+
+#define GUEST_MSG_Q_CAP 256u
+
 static guest_wndclass_t s_classes[MAX_WIN_CLASSES];
 static guest_window_t   s_windows[MAX_WINDOWS];
 static uint32_t         s_active_hwnd = 0u;
+static volatile uint32_t s_overlay_hwnd = 0u;
 static int              s_cursor_count = 0;
 static int              s_cursor_x = 640;
 static int              s_cursor_y = 360;
 static int              s_real_host_mode = 1; /* Real host window enabled on _WIN32 Desktop Lab */
 static skyrecom_window_snapshot_t s_last_snap = {0};
+
+static guest_queued_msg_t s_msg_q[GUEST_MSG_Q_CAP];
+static uint32_t           s_msg_q_head = 0u;
+static uint32_t           s_msg_q_tail = 0u;
+static uint32_t           s_msg_q_seq  = 1u;
+static volatile int       s_msg_q_lock = 0;
+
+static inline void msg_q_acquire(void) {
+    while (__atomic_exchange_n(&s_msg_q_lock, 1, __ATOMIC_ACQUIRE) != 0) {}
+}
+static inline void msg_q_release(void) {
+    __atomic_store_n(&s_msg_q_lock, 0, __ATOMIC_RELEASE);
+}
 
 static int ascii_strcasecmp_w(const char* a, const char* b) {
     if (!a || !b) return (a == b) ? 0 : 1;
@@ -104,12 +131,18 @@ void skyrecom_window_cleanup(void) {
     memset(s_windows, 0, sizeof(s_windows));
     memset(&s_last_snap, 0, sizeof(s_last_snap));
     s_active_hwnd = 0u;
+    __atomic_store_n(&s_overlay_hwnd, 0u, __ATOMIC_RELEASE);
+    msg_q_acquire();
+    s_msg_q_head = 0u;
+    s_msg_q_tail = 0u;
+    msg_q_release();
 }
 
 static uint32_t invoke_guest_wndproc(uint32_t wndproc_va, uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
     if (wndproc_va == 0u) return 0u;
     recomp_func_t fn = recomp_lookup_manual(wndproc_va);
     if (!fn) fn = recomp_lookup(wndproc_va);
+    if (!fn) fn = skyrecom_resolve_fast(wndproc_va);
     if (!fn) return 0u;
 
     SKYRECOM_CPU_CONTEXT* cpu = skyrecom_cpu_ctx();
@@ -243,6 +276,7 @@ uint32_t skyrecom_win_create_window_ex_a(uint32_t ex_style, const char* class_na
     gw->style       = style;
     gw->ex_style    = ex_style;
     gw->lpfnWndProc = s_classes[cls_idx].lpfnWndProc;
+    gw->orig_wndproc = gw->lpfnWndProc;
     gw->hInstance   = hinst;
     gw->parent_hwnd = parent_hwnd;
     gw->x           = x;
@@ -387,7 +421,73 @@ uint32_t skyrecom_win_def_window_proc_a(uint32_t hwnd, uint32_t msg, uint32_t wp
     return 0u;
 }
 
+void skyrecom_win_post_guest_msg(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
+    uint32_t target = hwnd;
+    if (target == 0u) {
+        target = __atomic_load_n(&s_overlay_hwnd, __ATOMIC_ACQUIRE);
+        if (target == 0u) target = s_active_hwnd;
+    }
+    if (target == 0u) return;
+    int32_t cx = __atomic_load_n(&s_cursor_x, __ATOMIC_ACQUIRE);
+    int32_t cy = __atomic_load_n(&s_cursor_y, __ATOMIC_ACQUIRE);
+    msg_q_acquire();
+    uint32_t next_tail = (s_msg_q_tail + 1u) % GUEST_MSG_Q_CAP;
+    if (next_tail == s_msg_q_head) {
+        /* Drop oldest message on overflow so fresh input never stalls */
+        s_msg_q_head = (s_msg_q_head + 1u) % GUEST_MSG_Q_CAP;
+    }
+    guest_queued_msg_t* qm = &s_msg_q[s_msg_q_tail];
+    qm->hwnd = target;
+    qm->msg  = msg;
+    qm->wp   = wp;
+    qm->lp   = lp;
+    qm->time = (s_msg_q_seq++) * 16u;
+    qm->pt_x = cx;
+    qm->pt_y = cy;
+    s_msg_q_tail = next_tail;
+    msg_q_release();
+}
+
 BOOL skyrecom_win_peek_message_a(uint32_t msg_va, uint32_t hwnd, uint32_t fmin, uint32_t fmax, uint32_t remove_msg) {
+    /* 1. Drain our thread-safe guest Win32 message queue (Android touch/keyboard -> WndProc overlays) */
+    {
+        guest_queued_msg_t found;
+        int got = 0;
+        msg_q_acquire();
+        uint32_t count = (s_msg_q_tail + GUEST_MSG_Q_CAP - s_msg_q_head) % GUEST_MSG_Q_CAP;
+        for (uint32_t i = 0u; i < count; ++i) {
+            uint32_t idx = (s_msg_q_head + i) % GUEST_MSG_Q_CAP;
+            const guest_queued_msg_t* c = &s_msg_q[idx];
+            if (hwnd != 0u && c->hwnd != hwnd) continue;
+            if ((fmin != 0u || fmax != 0u) && (c->msg < fmin || c->msg > fmax)) continue;
+            found = *c;
+            got = 1;
+            if ((remove_msg & 1u /* PM_REMOVE */) != 0u) {
+                /* Shift preceding elements forward by 1 to preserve FIFO order */
+                for (uint32_t j = i; j > 0u; --j) {
+                    uint32_t dst_i = (s_msg_q_head + j) % GUEST_MSG_Q_CAP;
+                    uint32_t src_i = (s_msg_q_head + j - 1u) % GUEST_MSG_Q_CAP;
+                    s_msg_q[dst_i] = s_msg_q[src_i];
+                }
+                s_msg_q_head = (s_msg_q_head + 1u) % GUEST_MSG_Q_CAP;
+            }
+            break;
+        }
+        msg_q_release();
+        if (got) {
+            uint32_t* gm = (uint32_t*)guest_to_host_checked(msg_va, 28u, 1);
+            if (gm) {
+                gm[0] = found.hwnd;
+                gm[1] = found.msg;
+                gm[2] = found.wp;
+                gm[3] = found.lp;
+                gm[4] = found.time;
+                gm[5] = (uint32_t)found.pt_x;
+                gm[6] = (uint32_t)found.pt_y;
+            }
+            return TRUE;
+        }
+    }
 #if defined(_WIN32)
     MSG m;
     guest_window_t* gw = hwnd ? lookup_window(hwnd) : NULL;
@@ -462,6 +562,59 @@ uint32_t skyrecom_win_get_window_long_a(uint32_t hwnd, int nIndex) {
         case -21: return gw->user_data;     /* GWL_USERDATA */
         default:  return 0u;
     }
+}
+
+uint32_t skyrecom_win_set_window_long_a(uint32_t hwnd, int nIndex, uint32_t new_val) {
+    guest_window_t* gw = lookup_window(hwnd);
+    if (!gw) return 0u;
+    uint32_t prev = 0u;
+    switch (nIndex) {
+        case -4:
+            prev = gw->lpfnWndProc;
+            gw->lpfnWndProc = new_val;
+            s_last_snap.guest_wndproc = new_val;
+            if (new_val != 0u && new_val != gw->orig_wndproc) {
+                __atomic_store_n(&s_overlay_hwnd, hwnd, __ATOMIC_RELEASE);
+            } else if (__atomic_load_n(&s_overlay_hwnd, __ATOMIC_ACQUIRE) == hwnd) {
+                uint32_t other = 0u;
+                for (int i = 0; i < MAX_WINDOWS; ++i) {
+                    if (s_windows[i].in_use && s_windows[i].lpfnWndProc != 0u &&
+                        s_windows[i].lpfnWndProc != s_windows[i].orig_wndproc) {
+                        other = s_windows[i].guest_hwnd;
+                        break;
+                    }
+                }
+                __atomic_store_n(&s_overlay_hwnd, other, __ATOMIC_RELEASE);
+            }
+            break;
+        case -6:  prev = gw->hInstance;   gw->hInstance   = new_val; break;
+        case -16: prev = gw->style;       gw->style       = new_val; s_last_snap.style = new_val; break;
+        case -20: prev = gw->ex_style;    gw->ex_style    = new_val; s_last_snap.ex_style = new_val; break;
+        case -21: prev = gw->user_data;   gw->user_data   = new_val; break;
+        default:  return 0u;
+    }
+    return prev;
+}
+
+uint32_t skyrecom_win_call_window_proc_a(uint32_t prev_proc, uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
+    if (prev_proc == 0u) {
+        return skyrecom_win_def_window_proc_a(hwnd, msg, wp, lp);
+    }
+    return invoke_guest_wndproc(prev_proc, hwnd, msg, wp, lp);
+}
+
+uint32_t skyrecom_win_get_ancestor(uint32_t hwnd, uint32_t flags) {
+    guest_window_t* gw = lookup_window(hwnd);
+    if (!gw) return 0u;
+    if (flags == 1u /* GA_PARENT */) return gw->parent_hwnd;
+    /* GA_ROOT (2) / GA_ROOTOWNER (3): walk up parent chain */
+    int guard = 0;
+    while (gw->parent_hwnd != 0u && guard++ < MAX_WINDOWS) {
+        guest_window_t* p = lookup_window(gw->parent_hwnd);
+        if (!p) break;
+        gw = p;
+    }
+    return gw->guest_hwnd;
 }
 
 uint32_t skyrecom_win_get_class_long_a(uint32_t hwnd, int nIndex) {
@@ -555,12 +708,36 @@ int skyrecom_win_show_cursor(BOOL bShow) {
     return bShow ? (++s_cursor_count) : (--s_cursor_count);
 }
 
+int skyrecom_win_get_cursor_count(void) {
+    return __atomic_load_n(&s_cursor_count, __ATOMIC_ACQUIRE);
+}
+
+uint32_t skyrecom_win_get_overlay_hwnd(void) {
+    return __atomic_load_n(&s_overlay_hwnd, __ATOMIC_ACQUIRE);
+}
+
+int skyrecom_win_is_overlay_ui_active(void) {
+    if (__atomic_load_n(&s_overlay_hwnd, __ATOMIC_ACQUIRE) == 0u) return 0;
+    /* Active if a plugin subclassed WndProc AND is actively rendering an FFP overlay (or showing Win32 cursor).
+     * Handles both dynamic-hook overlays (KHA-OS) and permanent-hook ImGui plugins cleanly! */
+    if (skyrecom_graphics_is_ffp_overlay_recent()) return 1;
+    return (__atomic_load_n(&s_cursor_count, __ATOMIC_ACQUIRE) >= 0) ? 1 : 0;
+}
+
 void skyrecom_win_set_cursor_pos(int x, int y) {
     int max_w = 1280, max_h = 720;
-    guest_window_t* gw = lookup_window(s_active_hwnd);
-    if (gw && gw->client_w > 0 && gw->client_h > 0) {
-        max_w = gw->client_w;
-        max_h = gw->client_h;
+    uint32_t bw = 0u, bh = 0u;
+    skyrecom_graphics_get_backbuffer_info(&bw, &bh, NULL);
+    if (bw > 0u && bh > 0u) {
+        max_w = (int)bw;
+        max_h = (int)bh;
+    } else {
+        uint32_t ov = __atomic_load_n(&s_overlay_hwnd, __ATOMIC_ACQUIRE);
+        guest_window_t* gw = lookup_window(ov ? ov : s_active_hwnd);
+        if (gw && gw->client_w > 0 && gw->client_h > 0) {
+            max_w = gw->client_w;
+            max_h = gw->client_h;
+        }
     }
     if (x < 0) x = 0;
     if (y < 0) y = 0;

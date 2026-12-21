@@ -1417,6 +1417,104 @@ int skyrecom_input_is_dx_key_pressed(uint32_t dx_key) {
     return 0;
 }
 
+static uint8_t vk_to_dik(int vk) {
+    switch (vk) {
+        case 0x1B: return 0x01u; /* VK_ESCAPE */
+        case '1':  return 0x02u; case '2': return 0x03u; case '3': return 0x04u;
+        case '4':  return 0x05u; case '5': return 0x06u; case '6': return 0x07u;
+        case '7':  return 0x08u; case '8': return 0x09u; case '9': return 0x0Au;
+        case '0':  return 0x0Bu;
+        case 0xBD: return 0x0Cu; /* VK_OEM_MINUS */
+        case 0xBB: return 0x0Du; /* VK_OEM_PLUS */
+        case 0x08: return 0x0Eu; /* VK_BACK */
+        case 0x09: return 0x0Fu; /* VK_TAB */
+        case 'Q':  return 0x10u; case 'W': return 0x11u; case 'E': return 0x12u;
+        case 'R':  return 0x13u; case 'T': return 0x14u; case 'Y': return 0x15u;
+        case 'U':  return 0x16u; case 'I': return 0x17u; case 'O': return 0x18u;
+        case 'P':  return 0x19u;
+        case 0xDB: return 0x1Au; /* VK_OEM_4 '[' */
+        case 0xDD: return 0x1Bu; /* VK_OEM_6 ']' */
+        case 0x0D: return 0x1Cu; /* VK_RETURN */
+        case 0xA2: return 0x1Du; /* VK_LCONTROL */
+        case 'A':  return 0x1Eu; case 'S': return 0x1Fu; case 'D': return 0x20u;
+        case 'F':  return 0x21u; case 'G': return 0x22u; case 'H': return 0x23u;
+        case 'J':  return 0x24u; case 'K': return 0x25u; case 'L': return 0x26u;
+        case 0xBA: return 0x27u; /* VK_OEM_1 ';' */
+        case 0xDE: return 0x28u; /* VK_OEM_7 '\'' */
+        case 0xC0: return 0x29u; /* VK_OEM_3 '`' */
+        case 0xA0: return 0x2Au; /* VK_LSHIFT */
+        case 0xDC: return 0x2Bu; /* VK_OEM_5 '\\' */
+        case 'Z':  return 0x2Cu; case 'X': return 0x2Du; case 'C': return 0x2Eu;
+        case 'V':  return 0x2Fu; case 'B': return 0x30u; case 'N': return 0x31u;
+        case 'M':  return 0x32u;
+        case 0xBC: return 0x33u; /* VK_OEM_COMMA */
+        case 0xBE: return 0x34u; /* VK_OEM_PERIOD */
+        case 0xBF: return 0x35u; /* VK_OEM_2 '/' */
+        case 0xA1: return 0x36u; /* VK_RSHIFT */
+        case 0x6A: return 0x37u; /* VK_MULTIPLY */
+        case 0xA4: return 0x38u; /* VK_LMENU */
+        case 0x20: return 0x39u; /* VK_SPACE */
+        case 0x14: return 0x3Au; /* VK_CAPITAL */
+        case 0x70: return 0x3Bu; case 0x71: return 0x3Cu; case 0x72: return 0x3Du;
+        case 0x73: return 0x3Eu; case 0x74: return 0x3Fu; case 0x75: return 0x40u;
+        case 0x76: return 0x41u; case 0x77: return 0x42u; case 0x78: return 0x43u;
+        case 0x79: return 0x44u; case 0x7A: return 0x57u; case 0x7B: return 0x58u;
+        case 0x90: return 0x45u; /* VK_NUMLOCK */
+        case 0x91: return 0x46u; /* VK_SCROLL */
+        case 0x67: return 0x47u; case 0x68: return 0x48u; case 0x69: return 0x49u;
+        case 0x6D: return 0x4Au; case 0x64: return 0x4Bu; case 0x65: return 0x4Cu;
+        case 0x66: return 0x4Du; case 0x6B: return 0x4Eu; case 0x61: return 0x4Fu;
+        case 0x62: return 0x50u; case 0x63: return 0x51u; case 0x60: return 0x52u;
+        case 0x6E: return 0x53u;
+        case 0xA3: return 0x9Du; /* VK_RCONTROL */
+        case 0x6F: return 0xB5u; /* VK_DIVIDE */
+        case 0xA5: return 0xB8u; /* VK_RMENU */
+        case 0x24: return 0xC7u; /* VK_HOME */
+        case 0x26: return 0xC8u; /* VK_UP */
+        case 0x21: return 0xC9u; /* VK_PRIOR */
+        case 0x25: return 0xCBu; /* VK_LEFT */
+        case 0x27: return 0xCDu; /* VK_RIGHT */
+        case 0x23: return 0xCFu; /* VK_END */
+        case 0x28: return 0xD0u; /* VK_DOWN */
+        case 0x22: return 0xD1u; /* VK_NEXT */
+        case 0x2D: return 0xD2u; /* VK_INSERT */
+        case 0x2E: return 0xD3u; /* VK_DELETE */
+        default:   return 0u;
+    }
+}
+
+static int vk_is_down_locked(int vk) {
+    if (vk == 0x01) return (s_mouse_buttons[0] & 0x80u) != 0u; /* VK_LBUTTON */
+    if (vk == 0x02) return (s_mouse_buttons[1] & 0x80u) != 0u; /* VK_RBUTTON */
+    if (vk == 0x04) return (s_mouse_buttons[2] & 0x80u) != 0u; /* VK_MBUTTON */
+    if (vk == 0x05) return (s_mouse_buttons[3] & 0x80u) != 0u; /* VK_XBUTTON1 */
+    if (vk == 0x06) return (s_mouse_buttons[4] & 0x80u) != 0u; /* VK_XBUTTON2 */
+    if (vk == 0x10) return ((s_kb_state[0x2Au] | s_kb_state[0x36u]) & 0x80u) != 0u; /* VK_SHIFT */
+    if (vk == 0x11) return ((s_kb_state[0x1Du] | s_kb_state[0x9Du]) & 0x80u) != 0u; /* VK_CONTROL */
+    if (vk == 0x12) return ((s_kb_state[0x38u] | s_kb_state[0xB8u]) & 0x80u) != 0u; /* VK_MENU */
+    uint8_t dik = vk_to_dik(vk);
+    if (dik == 0u) return 0;
+    return (s_kb_state[dik] & 0x80u) != 0u;
+}
+
+uint16_t skyrecom_input_get_vk_state(int vk) {
+    if (vk <= 0 || vk >= 256) return 0u;
+    in_lock();
+    int down = vk_is_down_locked(vk);
+    in_unlock();
+    return down ? 0x8000u : 0u;
+}
+
+void skyrecom_input_get_keyboard_state(uint8_t out_256[256]) {
+    if (!out_256) return;
+    memset(out_256, 0, 256);
+    in_lock();
+    for (int vk = 1; vk < 256; ++vk) {
+        if (vk_is_down_locked(vk)) out_256[vk] = 0x80u;
+    }
+    in_unlock();
+}
+
 void skyrecom_input_unicode_char(uint16_t codepoint) {
     if (codepoint == 0u) return;
     in_lock();
@@ -1696,6 +1794,14 @@ void skyrecom_input_mouse_delta(int32_t dx, int32_t dy, int32_t dz, uint8_t butt
     for (int i = 0; i < 8; ++i) {
         s_mouse_buttons[i] = (button_mask & (1u << i)) ? 0x80u : 0x00u;
     }
+    in_unlock();
+}
+
+void skyrecom_input_set_mouse_button(int btn_idx, int pressed) {
+    if (btn_idx < 0 || btn_idx >= 8) return;
+    in_lock();
+    ensure_init_locked();
+    s_mouse_buttons[btn_idx] = pressed ? 0x80u : 0x00u;
     in_unlock();
 }
 

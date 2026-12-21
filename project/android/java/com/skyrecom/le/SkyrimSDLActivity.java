@@ -915,6 +915,11 @@ public class SkyrimSDLActivity extends SDLActivity {
             vpadView.touchMapEnabled = touchMapOn;
             vpadView.bindGameRoot(root != null ? root : "");
             vpadView.setOnScreenshotListener(this::captureCleanScreenshot);
+            vpadView.setOnOverlayKeyboardListener(this::showDynamicKeyboard);
+            vpadView.setOnOverlayDismissKeyboardListener(() -> {
+                hideDynamicKeyboard();
+                applyImmersiveFullscreen();
+            });
             try {
                 String cfgText = MainActivity.nativeLoadGamepadConfig(root != null ? root : "");
                 vpadView.loadFromSerialized(cfgText);

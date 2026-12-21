@@ -827,6 +827,8 @@ static void bridge_CloseHandle(void) {
         res = skyrecom_close_handle((HANDLE)(uintptr_t)raw);
     } else if (tag == SKYRECOM_HANDLE_TAG_SYNC || tag == SKYRECOM_HANDLE_TAG_THREAD) {
         res = skyrecom_sync_close_handle((HANDLE)(uintptr_t)raw);
+    } else if (skyrecom_win32_pe_close_handle(raw)) {
+        res = TRUE;
     }
     if (!res) skyrecom_set_last_error(WIN32_ERR_INVALID_HANDLE);
     stdcall_return(res ? 1u : 0u, 4);
@@ -3103,8 +3105,8 @@ static void bridge_ToUnicode(void) {
     if (ch) { buf[0] = ch; if (cch > 1) buf[1] = 0u; stdcall_return(1u, 24); return; }
     stdcall_return(0u, 24);
 }
-static void bridge_GetAsyncKeyState(void) { stdcall_return(0u, 4); }
-static void bridge_GetKeyState(void)      { stdcall_return(0u, 4); }
+static void bridge_GetAsyncKeyState(void) { stdcall_return((uint32_t)skyrecom_input_get_vk_state((int)get_arg32(0)), 4); }
+static void bridge_GetKeyState(void)      { stdcall_return((uint32_t)skyrecom_input_get_vk_state((int)get_arg32(0)), 4); }
 static void bridge_SetWindowsHookExA(void) { skyrecom_set_last_error(WIN32_ERR_NOT_SUPPORTED); stdcall_return(0u, 16); }
 static void bridge_CallNextHookEx(void)   { stdcall_return(0u, 16); }
 static void bridge_UnhookWindowsHookEx(void) { stdcall_return(0u, 4); }

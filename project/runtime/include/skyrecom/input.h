@@ -186,6 +186,8 @@ int skyrecom_input_consume_rumble(uint32_t slot, uint16_t* out_left, uint16_t* o
 void     skyrecom_input_key_event(uint8_t dik_scancode, int pressed);
 void     skyrecom_input_key_tap(uint8_t dik_scancode);
 int      skyrecom_input_is_dx_key_pressed(uint32_t dx_key);
+uint16_t skyrecom_input_get_vk_state(int vk);
+void     skyrecom_input_get_keyboard_state(uint8_t out_256[256]);
 void     skyrecom_input_set_key_disabled(uint32_t dx_key, int disabled);
 int      skyrecom_input_is_key_disabled(uint32_t dx_key);
 /* SKSE MCM Input.StartRemapMode capture (physical gamepad, virtual overlay, keyboard, mouse -> DX ScanCode) */
@@ -206,6 +208,7 @@ int      skyrecom_input_get_menu_cursor_norm(float* out_nx, float* out_ny);
 void     skyrecom_input_set_map_menu_open(int is_open);
 int      skyrecom_input_is_map_menu_open(void);
 void     skyrecom_input_mouse_delta(int32_t dx, int32_t dy, int32_t dz, uint8_t button_mask);
+void     skyrecom_input_set_mouse_button(int btn_idx, int pressed);
 /* Lock-free touchscreen mouse-look camera feed (works side-by-side with gamepad without cursor) */
 void     skyrecom_input_touch_camera_delta(int32_t dx, int32_t dy);
 void     skyrecom_input_consume_touch_camera_delta(int32_t* out_dx, int32_t* out_dy);

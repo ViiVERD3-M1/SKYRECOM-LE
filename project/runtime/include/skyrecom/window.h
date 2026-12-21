@@ -49,6 +49,9 @@ uint32_t skyrecom_win_get_active_window(void);
 uint32_t skyrecom_win_get_foreground_window(void);
 BOOL     skyrecom_win_set_foreground_window(uint32_t hwnd);
 uint32_t skyrecom_win_get_window_long_a(uint32_t hwnd, int nIndex);
+uint32_t skyrecom_win_set_window_long_a(uint32_t hwnd, int nIndex, uint32_t new_val);
+uint32_t skyrecom_win_call_window_proc_a(uint32_t prev_proc, uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp);
+uint32_t skyrecom_win_get_ancestor(uint32_t hwnd, uint32_t flags);
 uint32_t skyrecom_win_get_class_long_a(uint32_t hwnd, int nIndex);
 BOOL     skyrecom_win_set_window_pos(uint32_t hwnd, uint32_t after, int x, int y, int cx, int cy, uint32_t flags);
 BOOL     skyrecom_win_get_client_rect(uint32_t hwnd, uint32_t rect_va);
@@ -57,8 +60,14 @@ BOOL     skyrecom_win_set_window_text_a(uint32_t hwnd, const char* text);
 int      skyrecom_win_get_window_text_a(uint32_t hwnd, char* buf, int max_count);
 int      skyrecom_win_get_class_name_a(uint32_t hwnd, char* buf, int max_count);
 int      skyrecom_win_show_cursor(BOOL bShow);
+int      skyrecom_win_get_cursor_count(void);
 BOOL     skyrecom_win_get_cursor_pos(uint32_t pt_va);
 void     skyrecom_win_set_cursor_pos(int x, int y);
+
+/* Universal Win32 / Dear ImGui overlay touch & message queue helpers */
+uint32_t skyrecom_win_get_overlay_hwnd(void);
+void     skyrecom_win_post_guest_msg(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp);
+int      skyrecom_win_is_overlay_ui_active(void);
 
 #ifdef __cplusplus
 }

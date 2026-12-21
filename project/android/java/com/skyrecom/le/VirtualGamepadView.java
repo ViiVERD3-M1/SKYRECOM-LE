@@ -62,6 +62,10 @@ public class VirtualGamepadView extends View {
     public static native void nativeInjectNativeTouchCameraRadians(float dyawRad, float dpitchRad);
     public static native void nativeSetTouchCameraFingerDown(boolean down);
     public static native boolean nativeGetCursorNorm(float[] out2);
+    public static native boolean nativeIsOverlayUiActive();
+    public static native boolean nativeGetBackbufferInfo(int[] out3);
+    public static native void nativeOverlayTouch(int action, int gx, int gy, int button);
+    public static native void nativeOverlayScroll(int gx, int gy, int wheelDelta);
 
     /* 4 Context Profile Tabs (exact tab order requested by user) */
     public static final int PROFILE_GAMEPLAY  = 0;
@@ -394,6 +398,10 @@ public class VirtualGamepadView extends View {
     /* Touch-Screen Camera state (completely decoupled from Right Stick!) */
     private Runnable onScreenshotListener = null;
     public void setOnScreenshotListener(Runnable listener) { this.onScreenshotListener = listener; }
+    private Runnable onOverlayKeyboardListener = null;
+    public void setOnOverlayKeyboardListener(Runnable listener) { this.onOverlayKeyboardListener = listener; }
+    private Runnable onOverlayDismissKeyboardListener = null;
+    public void setOnOverlayDismissKeyboardListener(Runnable listener) { this.onOverlayDismissKeyboardListener = listener; }
     private int touchCamPointerId = -1;
     private float touchCamLastX = 0f, touchCamLastY = 0f;
     private float touchCamRemX = 0f, touchCamRemY = 0f;
@@ -449,6 +457,24 @@ public class VirtualGamepadView extends View {
 
     /* Touch Mouse input state for cursor menus */
     private boolean cursorMenuOpen = false;
+    private boolean overlayUiActive = false;
+    private int lastModKeyDik = 0x01; /* Default ESC; updated whenever user presses any custom mod hotkey (e.g. K, F10) */
+    private String lastModKeyLabel = "ESC";
+    private boolean overlayRightClickArmed = false;
+    private int overlayPtr1 = -1;
+    private int overlayPtr2 = -1;
+    private int overlayActiveBtn = 0;
+    private boolean overlayScrolling = false;
+    private float overlayScrollLastY = 0f;
+    private float overlayScrollAccum = 0f;
+    private final int[] overlayBbInfo = new int[3];
+    private final int[] overlayGuestPt = new int[2];
+    private final RectF overlayBarRect = new RectF();
+    private final RectF overlayKbBtnRect = new RectF();
+    private final RectF overlayRmbBtnRect = new RectF();
+    private final RectF overlayCloseBtnRect = new RectF();
+    private int overlayPillPtrId = -1;
+    private int overlayPillHit = 0; /* 1=KB, 2=RMB, 3=Close/Hotkey */
     private boolean touchMouseActive = false;
     private int touchMousePtrId = -1;
     private float touchMouseLastX = 0f, touchMouseLastY = 0f;
@@ -474,6 +500,7 @@ public class VirtualGamepadView extends View {
                 boolean mapOpen = false;
                 boolean menuOpen = false;
                 boolean nativeMouse = false;
+                boolean ovActive = false;
                 int nativeProf = 0;
                 try { phys = nativeHasPhysicalGamepad(); } catch (Throwable ignored) {}
                 if (touchMapEnabled) {
@@ -481,6 +508,7 @@ public class VirtualGamepadView extends View {
                 }
                 try { menuOpen = nativeIsCursorMenuOpen(); } catch (Throwable ignored) {}
                 try { nativeMouse = nativeIsTouchMouseMode(); } catch (Throwable ignored) {}
+                try { ovActive = nativeIsOverlayUiActive(); } catch (Throwable ignored) {}
                 try { nativeProf = nativeGetControlProfile(); } catch (Throwable ignored) {}
 
                 /* Map native priority profile (0=Gameplay, 1=Inventory, 2=Craft, 3=Lockpick) to UI profile index */
@@ -518,11 +546,24 @@ public class VirtualGamepadView extends View {
                     deactivateTouchMouse(false);
                     changed = true;
                 }
+                if (ovActive != overlayUiActive) {
+                    overlayUiActive = ovActive;
+                    overlayPtr1 = -1;
+                    overlayPtr2 = -1;
+                    overlayScrolling = false;
+                    overlayRightClickArmed = false;
+                    overlayPillPtrId = -1;
+                    overlayPillHit = 0;
+                    if (!ovActive && onOverlayDismissKeyboardListener != null) {
+                        onOverlayDismissKeyboardListener.run();
+                    }
+                    changed = true;
+                }
                 if (changed) {
                     clearInput();
                     invalidate();
                 }
-                handler.postDelayed(this, 150);
+                handler.postDelayed(this, overlayUiActive ? 100 : 150);
             }
         }
     };
@@ -1531,6 +1572,11 @@ public class VirtualGamepadView extends View {
             } else if (c.kind == KIND_KEY_BTN) {
                 if (c.code > 0 && c.code < 256) {
                     nextDik[c.code] = true;
+                    /* Remember last pressed custom mod hotkey (excludes Console ~, Print, and quickslots 1..8) */
+                    if (c.code != 0x29 && c.code != 0xB7 && !(c.code >= 0x02 && c.code <= 0x09)) {
+                        lastModKeyDik = c.code;
+                        lastModKeyLabel = (c.label != null && !c.label.isEmpty()) ? c.label : "ESC";
+                    }
                 }
             }
         }
@@ -1644,10 +1690,249 @@ public class VirtualGamepadView extends View {
         invalidate(l, t, r, b);
     }
 
+    /* ==================== Universal Win32 / ImGui Overlay Direct 1:1 Touch ==================== */
+
+    private void layoutOverlayTopBar() {
+        int vw = getWidth(), vh = getHeight();
+        if (vw <= 0 || vh <= 0) return;
+        float btnH = LauncherTheme.dp(getContext(), 28f);
+        float gap  = LauncherTheme.dp(getContext(), 6f);
+        float padX = LauncherTheme.dp(getContext(), 8f);
+        float padY = LauncherTheme.dp(getContext(), 4f);
+        float wKb    = LauncherTheme.dp(getContext(), 44f);
+        float wRmb   = LauncherTheme.dp(getContext(), 48f);
+        float wClose = LauncherTheme.dp(getContext(), 54f);
+        float totalW = padX * 2f + wKb + gap + wRmb + gap + wClose;
+        float totalH = btnH + padY * 2f;
+        float topY   = LauncherTheme.dp(getContext(), 6f);
+        float leftX  = (vw - totalW) * 0.5f;
+        overlayBarRect.set(leftX, topY, leftX + totalW, topY + totalH);
+        float x = leftX + padX;
+        float by = topY + padY;
+        overlayKbBtnRect.set(x, by, x + wKb, by + btnH);
+        x += wKb + gap;
+        overlayRmbBtnRect.set(x, by, x + wRmb, by + btnH);
+        x += wRmb + gap;
+        overlayCloseBtnRect.set(x, by, x + wClose, by + btnH);
+    }
+
+    private void mapScreenToOverlayGuest(float sx, float sy, int[] out2) {
+        int vw = Math.max(1, getWidth());
+        int vh = Math.max(1, getHeight());
+        int bw = 1280, bh = 720, stretch = 0;
+        try {
+            if (nativeGetBackbufferInfo(overlayBbInfo) && overlayBbInfo[0] > 0 && overlayBbInfo[1] > 0) {
+                bw = overlayBbInfo[0];
+                bh = overlayBbInfo[1];
+                stretch = overlayBbInfo[2];
+            }
+        } catch (Throwable ignored) {}
+        float gxF, gyF;
+        if (stretch != 0) {
+            gxF = (sx * (float) bw) / (float) vw;
+            gyF = (sy * (float) bh) / (float) vh;
+        } else {
+            float viewAspect = (float) vw / (float) vh;
+            float gameAspect = (float) bw / (float) bh;
+            if (viewAspect > gameAspect) {
+                float rectH = (float) vh;
+                float rectW = rectH * gameAspect;
+                float left  = ((float) vw - rectW) * 0.5f;
+                gxF = ((sx - left) * (float) bw) / Math.max(1f, rectW);
+                gyF = (sy * (float) bh) / Math.max(1f, rectH);
+            } else {
+                float rectW = (float) vw;
+                float rectH = rectW / Math.max(0.01f, gameAspect);
+                float top   = ((float) vh - rectH) * 0.5f;
+                gxF = (sx * (float) bw) / Math.max(1f, rectW);
+                gyF = ((sy - top) * (float) bh) / Math.max(1f, rectH);
+            }
+        }
+        out2[0] = clampInt(Math.round(gxF), 0, Math.max(0, bw - 1));
+        out2[1] = clampInt(Math.round(gyF), 0, Math.max(0, bh - 1));
+    }
+
+    private boolean handleOverlayTouch(MotionEvent ev) {
+        int action = ev.getActionMasked();
+        int idx = ev.getActionIndex();
+        int pid = ev.getPointerId(idx);
+        layoutOverlayTopBar();
+
+        /* 1. Compact Top Floating Bar (Keyboard / 1-shot Right-Click / Close Hotkey) */
+        if (action == MotionEvent.ACTION_DOWN) {
+            float tx = ev.getX(idx), ty = ev.getY(idx);
+            if (overlayBarRect.contains(tx, ty)) {
+                overlayPillPtrId = pid;
+                if (overlayKbBtnRect.contains(tx, ty)) overlayPillHit = 1;
+                else if (overlayRmbBtnRect.contains(tx, ty)) overlayPillHit = 2;
+                else if (overlayCloseBtnRect.contains(tx, ty)) overlayPillHit = 3;
+                else overlayPillHit = 0;
+                invalidate();
+                return true;
+            }
+        }
+        if (overlayPillPtrId >= 0) {
+            if (action == MotionEvent.ACTION_MOVE) return true;
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (pid == overlayPillPtrId || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    int hit = (action == MotionEvent.ACTION_CANCEL) ? 0 : overlayPillHit;
+                    overlayPillPtrId = -1;
+                    overlayPillHit = 0;
+                    if (hit == 1) {
+                        if (onOverlayKeyboardListener != null) onOverlayKeyboardListener.run();
+                    } else if (hit == 2) {
+                        overlayRightClickArmed = !overlayRightClickArmed;
+                    } else if (hit == 3) {
+                        final int dik = (lastModKeyDik > 0 && lastModKeyDik < 256) ? lastModKeyDik : 0x01;
+                        try { nativeSendVirtualKey(dik, true); } catch (Throwable ignored) {}
+                        handler.postDelayed(() -> {
+                            try { nativeSendVirtualKey(dik, false); } catch (Throwable ignored) {}
+                        }, 90);
+                    }
+                    invalidate();
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        /* 2. Direct 1:1 Touch (1 finger = click/drag, 2 fingers = vertical mouse wheel scroll) */
+        switch (action) {
+            case MotionEvent.ACTION_DOWN: {
+                overlayPtr1 = pid;
+                overlayPtr2 = -1;
+                overlayScrolling = false;
+                overlayActiveBtn = overlayRightClickArmed ? 1 : 0;
+                if (overlayRightClickArmed) {
+                    overlayRightClickArmed = false;
+                    invalidate();
+                }
+                mapScreenToOverlayGuest(ev.getX(idx), ev.getY(idx), overlayGuestPt);
+                try { nativeOverlayTouch(0, overlayGuestPt[0], overlayGuestPt[1], overlayActiveBtn); } catch (Throwable ignored) {}
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                if (overlayPtr1 >= 0 && overlayPtr2 == -1 && ev.getPointerCount() >= 2) {
+                    /* Transition cleanly into 2-finger scroll without accidentally clicking widget under finger 1 */
+                    try { nativeOverlayTouch(3, 0, 0, overlayActiveBtn); } catch (Throwable ignored) {}
+                    overlayPtr2 = pid;
+                    overlayScrolling = true;
+                    int i1 = ev.findPointerIndex(overlayPtr1);
+                    int i2 = ev.findPointerIndex(overlayPtr2);
+                    if (i1 >= 0 && i2 >= 0) {
+                        overlayScrollLastY = (ev.getY(i1) + ev.getY(i2)) * 0.5f;
+                    } else {
+                        overlayScrollLastY = ev.getY(idx);
+                    }
+                    overlayScrollAccum = 0f;
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (overlayScrolling) {
+                    int i1 = ev.findPointerIndex(overlayPtr1);
+                    int i2 = ev.findPointerIndex(overlayPtr2);
+                    if (i1 >= 0 && i2 >= 0) {
+                        float mx = (ev.getX(i1) + ev.getX(i2)) * 0.5f;
+                        float my = (ev.getY(i1) + ev.getY(i2)) * 0.5f;
+                        float dy = my - overlayScrollLastY;
+                        overlayScrollLastY = my;
+                        overlayScrollAccum += dy;
+                        float step = LauncherTheme.dp(getContext(), 12f);
+                        if (Math.abs(overlayScrollAccum) >= step) {
+                            int ticks = (int) (overlayScrollAccum / step);
+                            overlayScrollAccum -= ticks * step;
+                            mapScreenToOverlayGuest(mx, my, overlayGuestPt);
+                            try { nativeOverlayScroll(overlayGuestPt[0], overlayGuestPt[1], ticks * 120); } catch (Throwable ignored) {}
+                        }
+                    }
+                    return true;
+                }
+                if (overlayPtr1 >= 0) {
+                    int i1 = ev.findPointerIndex(overlayPtr1);
+                    if (i1 >= 0) {
+                        mapScreenToOverlayGuest(ev.getX(i1), ev.getY(i1), overlayGuestPt);
+                        try { nativeOverlayTouch(1, overlayGuestPt[0], overlayGuestPt[1], overlayActiveBtn); } catch (Throwable ignored) {}
+                    }
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                if (overlayScrolling) {
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || ev.getPointerCount() <= 1) {
+                        overlayScrolling = false;
+                        overlayPtr1 = -1;
+                        overlayPtr2 = -1;
+                    } else if (pid == overlayPtr2) {
+                        overlayPtr2 = -1;
+                    } else if (pid == overlayPtr1) {
+                        overlayPtr1 = -1;
+                    }
+                    return true;
+                }
+                if (pid == overlayPtr1 || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    if (overlayPtr1 >= 0) {
+                        mapScreenToOverlayGuest(ev.getX(idx), ev.getY(idx), overlayGuestPt);
+                        int upAct = (action == MotionEvent.ACTION_CANCEL) ? 3 : 2;
+                        try { nativeOverlayTouch(upAct, overlayGuestPt[0], overlayGuestPt[1], overlayActiveBtn); } catch (Throwable ignored) {}
+                        overlayPtr1 = -1;
+                    }
+                }
+                return true;
+            }
+            default:
+                return true;
+        }
+    }
+
+    private void drawOverlayTopBar(Canvas canvas) {
+        layoutOverlayTopBar();
+        float radBar = LauncherTheme.dp(getContext(), 16f);
+        float radBtn = LauncherTheme.dp(getContext(), 11f);
+        fillPaint.setStyle(Paint.Style.FILL);
+        fillPaint.setColor(0xCC0B111A);
+        canvas.drawRoundRect(overlayBarRect, radBar, radBar, fillPaint);
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeWidth(LauncherTheme.dp(getContext(), 1.1f));
+        strokePaint.setColor(0x9938BDF8);
+        canvas.drawRoundRect(overlayBarRect, radBar, radBar, strokePaint);
+
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setTypeface(Typeface.SANS_SERIF);
+        textPaint.setFakeBoldText(true);
+        textPaint.setTextSize(LauncherTheme.dp(getContext(), 11f));
+        Paint.FontMetrics fm = textPaint.getFontMetrics();
+        float dyText = -(fm.ascent + fm.descent) * 0.5f;
+
+        /* 1. Keyboard button */
+        fillPaint.setColor(overlayPillHit == 1 ? 0xEE0284C7 : 0xAA172030);
+        canvas.drawRoundRect(overlayKbBtnRect, radBtn, radBtn, fillPaint);
+        textPaint.setColor(0xFFE2E8F0);
+        canvas.drawText("⌨", overlayKbBtnRect.centerX(), overlayKbBtnRect.centerY() + dyText, textPaint);
+
+        /* 2. 1-shot Right-Click toggle */
+        fillPaint.setColor((overlayRightClickArmed || overlayPillHit == 2) ? 0xEE0284C7 : 0xAA172030);
+        canvas.drawRoundRect(overlayRmbBtnRect, radBtn, radBtn, fillPaint);
+        textPaint.setColor(overlayRightClickArmed ? 0xFFFFFFFF : 0xFFCBD5E1);
+        canvas.drawText("RMB", overlayRmbBtnRect.centerX(), overlayRmbBtnRect.centerY() + dyText, textPaint);
+
+        /* 3. Close / Toggle Hotkey button */
+        fillPaint.setColor(overlayPillHit == 3 ? 0xEEB91C1C : 0xAA291518);
+        canvas.drawRoundRect(overlayCloseBtnRect, radBtn, radBtn, fillPaint);
+        textPaint.setColor(0xFFFCA5A5);
+        String closeLbl = "✕ " + (lastModKeyLabel.length() > 4 ? lastModKeyLabel.substring(0, 4) : lastModKeyLabel);
+        canvas.drawText(closeLbl, overlayCloseBtnRect.centerX(), overlayCloseBtnRect.centerY() + dyText, textPaint);
+    }
+
     /* ==================== Touch Event Handling ==================== */
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        if (!editMode && overlayUiActive) {
+            return handleOverlayTouch(ev);
+        }
         boolean buttonsHidden = !editMode && (hiddenByPhysical || !virtualEnabled);
         boolean consoleOnlyMode = buttonsHidden && alwaysShowConsole;
         if (buttonsHidden && !cursorMenuOpen && !consoleOnlyMode) {
@@ -2343,6 +2628,10 @@ public class VirtualGamepadView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        if (!editMode && overlayUiActive) {
+            drawOverlayTopBar(canvas);
+            return;
+        }
         if (!editMode && (hiddenByPhysical || !virtualEnabled)) {
             if (alwaysShowConsole) {
                 ControlItem con = resolveAlwaysShowConsoleItem();

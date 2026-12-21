@@ -13,6 +13,7 @@
 #include "skyrecom/cpu_context.h"
 #include "skyrecom/sync.h"
 #include "skyrecom/vfs.h"
+#include "skyrecom/window.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +61,7 @@ typedef struct {
     uint32_t              guest_refcount;
     uint32_t              usage;
     uint32_t              buf_size;
+    uint32_t              fmt;
     uint32_t              cached_rt_fmt;
     uint8_t               rt_fmt_valid;
     uint8_t               zero_copy_backing;
@@ -512,6 +514,13 @@ static void d3d9_ptr_ht_remove_locked(void* native_ptr) {
 
 static void*                     s_hdc_maps[MAX_D3D9_HDC_MAPS];
 static void*                     s_last_device_hwnd = NULL;
+static SKYRECOM_D3D9_CREATION_PARAMS32 s_creation_params;
+static int                       s_creation_params_valid = 0;
+static int                       s_in_scene = 0;
+static volatile uint32_t         s_backbuf_w = 0u;
+static volatile uint32_t         s_backbuf_h = 0u;
+static volatile uint64_t         s_ffp_draws = 0ULL;
+static volatile uint64_t         s_ffp_last_present = 0ULL;
 
 static skyrecom_graphics_diag_t  s_diag;
 
@@ -1425,6 +1434,18 @@ static void d3d9_CreateDevice(void) {
         s_diag.created_device_count++;
         d3d9_sc_reset(native_dev);
         uint32_t orig_win = gpp->hDeviceWindow ? gpp->hDeviceWindow : guest_focus;
+        uint32_t focus_hwnd = guest_focus ? guest_focus
+            : (gpp->hDeviceWindow ? gpp->hDeviceWindow : skyrecom_win_get_active_window());
+        s_creation_params.AdapterOrdinal = adapter;
+        s_creation_params.DeviceType     = (uint32_t)dev_type;
+        s_creation_params.hFocusWindow   = focus_hwnd;
+        s_creation_params.BehaviorFlags  = behavior;
+        s_creation_params_valid          = 1;
+        s_in_scene                       = 0;
+        if (npp.BackBufferWidth > 0u && npp.BackBufferHeight > 0u) {
+            __atomic_store_n(&s_backbuf_w, npp.BackBufferWidth, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_backbuf_h, npp.BackBufferHeight, __ATOMIC_RELEASE);
+        }
         marshal_pp_native_to_32(&npp, gpp, orig_win);
     } else {
         snprintf(s_diag.last_error_detail, sizeof(s_diag.last_error_detail),
@@ -2254,6 +2275,21 @@ static void dev_GetCreationParameters(void) {
         gp->DeviceType     = (uint32_t)np.DeviceType;
         gp->hFocusWindow   = resolve_guest_hwnd(np.hFocusWindow);
         gp->BehaviorFlags  = np.BehaviorFlags;
+        if (gp->hFocusWindow == 0u && s_creation_params_valid) {
+            gp->hFocusWindow = s_creation_params.hFocusWindow;
+        }
+    } else if (s_creation_params_valid) {
+        *gp = s_creation_params;
+        if (gp->hFocusWindow == 0u) {
+            gp->hFocusWindow = skyrecom_win_get_active_window();
+        }
+        hr = D3D_OK;
+        static int s_gcp_logged = 0;
+        if (!s_gcp_logged) {
+            s_gcp_logged = 1;
+            fprintf(stderr, "[SKYRECOM:D3D9] GetCreationParameters -> cached fallback (hwnd=0x%08X, adapter=%u, type=%u)\n",
+                    gp->hFocusWindow, gp->AdapterOrdinal, gp->DeviceType);
+        }
     }
     d3d9_ret_stdcall((uint32_t)hr, 2);
 }
@@ -2320,6 +2356,11 @@ static void dev_Reset(void) {
     if (SUCCEEDED(hr)) {
         d3d9_sc_reset(dev);
         s_sc.dev_va = dev_va;
+        s_in_scene = 0;
+        if (npp.BackBufferWidth > 0u && npp.BackBufferHeight > 0u) {
+            __atomic_store_n(&s_backbuf_w, npp.BackBufferWidth, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_backbuf_h, npp.BackBufferHeight, __ATOMIC_RELEASE);
+        }
         marshal_pp_native_to_32(&npp, gpp, gpp->hDeviceWindow);
     }
     s_diag.last_hresult = (int32_t)hr;
@@ -2888,7 +2929,7 @@ static void dev_CreateIndexBuffer(void) {
     if (SUCCEEDED(hr) && out_va) {
         const uint32_t* pg = (const uint32_t*)g_ro(out_va, 4u);
         d3d9_wrapper_t* w = pg ? unwrap_guest(*pg) : NULL;
-        if (w) { w->usage = iusage; w->buf_size = ilen; }
+        if (w) { w->usage = iusage; w->buf_size = ilen; w->fmt = d3d9_arg32(3); }
     }
     d3d9_ret_stdcall((uint32_t)hr, 7);
 }
@@ -3077,6 +3118,7 @@ static void dev_GetDepthStencilSurface(void) {
 static void dev_BeginScene(void) {
     IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
     HRESULT hr = dev ? dev->lpVtbl->BeginScene(dev) : (HRESULT)D3DERR_INVALIDCALL;
+    if (SUCCEEDED(hr)) s_in_scene = 1;
     d3d9_ret_stdcall((uint32_t)hr, 1);
 }
 
@@ -3084,6 +3126,7 @@ static void dev_EndScene(void) {
     IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
     if (dev) d3d9_sc_flush_dirty_consts(dev);
     HRESULT hr = dev ? dev->lpVtbl->EndScene(dev) : (HRESULT)D3DERR_INVALIDCALL;
+    if (SUCCEEDED(hr)) s_in_scene = 0;
     d3d9_ret_stdcall((uint32_t)hr, 1);
 }
 
@@ -3118,8 +3161,13 @@ static void dev_Clear(void) {
 
 static void dev_SetTransform(void) {
     IDirect3DDevice9* dev = (IDirect3DDevice9*)unwrap_native(d3d9_arg32(0));
+    uint32_t st = d3d9_arg32(1);
     const D3DMATRIX* m = (const D3DMATRIX*)g_ro(d3d9_arg32(2), sizeof(D3DMATRIX));
-    HRESULT hr = (dev && m) ? dev->lpVtbl->SetTransform(dev, (D3DTRANSFORMSTATETYPE)d3d9_arg32(1), m) : (HRESULT)D3DERR_INVALIDCALL;
+    HRESULT hr = (dev && m) ? dev->lpVtbl->SetTransform(dev, (D3DTRANSFORMSTATETYPE)st, m) : (HRESULT)D3DERR_INVALIDCALL;
+    if (SUCCEEDED(hr) && (st == 256u || st == 2u || st == 3u)) {
+        /* Force subsequent SetFVF to re-mark MALVYR-9 DirtyShaders so FFP World*View*Proj uploads fresh constants. */
+        s_sc.fvf_valid = 0u;
+    }
     d3d9_ret_stdcall((uint32_t)hr, 3);
 }
 
@@ -3714,6 +3762,35 @@ static void dev_DrawIndexedPrimitive(void) {
     uint64_t t0 = __builtin_expect(s_aut.active, 0) ? d3d9_monotonic_ns() : 0ULL;
     HRESULT hr = (HRESULT)D3DERR_INVALIDCALL;
     if (__builtin_expect(dev != NULL, 1)) {
+        /* Cold path for Fixed-Function Pipeline overlays (e.g. Dear ImGui DX9: VS=NULL, PS=NULL, FVF=0x0142):
+         * flush deferred MALVYR-9 packet binds, ensure active scene if called post-EndScene, and let MALVYR-9
+         * render natively on GPU via its built-in fvfXyzVs_ + fvfTexPs_ shaders. */
+        if (__builtin_expect(s_sc.dev == dev &&
+                             ((s_sc.vs_valid && s_sc.vs_val == NULL) ||
+                              (s_sc.ps_valid && s_sc.ps_val == NULL)), 0)) {
+            d3d9_sc_flush_pending_binds(dev);
+            int temp_scene = 0;
+            if (!s_in_scene) {
+                if (SUCCEEDED(dev->lpVtbl->BeginScene(dev))) temp_scene = 1;
+            }
+            hr = dev->lpVtbl->DrawIndexedPrimitive(dev, (D3DPRIMITIVETYPE)a[1],
+                                                   (INT)a[2], a[3], a[4], a[5], a[6]);
+            if (temp_scene) {
+                dev->lpVtbl->EndScene(dev);
+            }
+            if (SUCCEEDED(hr) && s_sc.vs_valid && s_sc.vs_val == NULL && s_sc.ps_valid && s_sc.ps_val == NULL) {
+                __atomic_fetch_add(&s_ffp_draws, 1ULL, __ATOMIC_RELAXED);
+                __atomic_store_n(&s_ffp_last_present, s_diag.present_calls, __ATOMIC_RELEASE);
+            }
+            static int s_ffp_logged = 0;
+            if (!s_ffp_logged) {
+                s_ffp_logged = 1;
+                fprintf(stderr, "[SKYRECOM:D3D9] Native GPU FFP DrawIndexedPrimitive #1 (fvf=0x%X prim=%u temp_scene=%d) -> hr=0x%08X\n",
+                        s_sc.fvf_val, a[6], temp_scene, (unsigned)hr);
+            }
+            d3d9_ret_stdcall_ctx(ctx, (uint32_t)hr, 7);
+            return;
+        }
         if (__builtin_expect(s_m9_native != NULL && s_m9_native->api_version >= 5u && s_m9_native->draw_indexed_packet != NULL, 1)) {
             malvyr_draw_packet_t pkt;
             pkt.dirty_mask = (s_sc.dev == dev) ? s_sc.m9_pkt_dirty : 0u;
@@ -6062,6 +6139,13 @@ void skyrecom_graphics_shutdown(void) {
     s_pfn_perf_stats = NULL;
     s_provider_explicit = 0;
     s_last_device_hwnd = NULL;
+    memset(&s_creation_params, 0, sizeof(s_creation_params));
+    s_creation_params_valid = 0;
+    s_in_scene = 0;
+    __atomic_store_n(&s_backbuf_w, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_backbuf_h, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_ffp_draws, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_ffp_last_present, 0ULL, __ATOMIC_RELEASE);
     memset(&s_diag, 0, sizeof(s_diag));
 #if !defined(_WIN32) && !defined(__ANDROID__)
     if (s_backend_dl) {
@@ -6139,6 +6223,19 @@ void skyrecom_d3d9_bridge_D3DPERF_SetOptions_stdcall(void) {
 
 void skyrecom_graphics_get_diag(skyrecom_graphics_diag_t* out_diag) {
     if (out_diag) *out_diag = s_diag;
+}
+
+void skyrecom_graphics_get_backbuffer_info(uint32_t* out_w, uint32_t* out_h, int* out_stretch) {
+    if (out_w) *out_w = __atomic_load_n(&s_backbuf_w, __ATOMIC_ACQUIRE);
+    if (out_h) *out_h = __atomic_load_n(&s_backbuf_h, __ATOMIC_ACQUIRE);
+    if (out_stretch) *out_stretch = (__atomic_load_n(&s_stretch_to_screen, __ATOMIC_RELAXED) != 0u) ? 1 : 0;
+}
+
+int skyrecom_graphics_is_ffp_overlay_recent(void) {
+    if (__atomic_load_n(&s_ffp_draws, __ATOMIC_ACQUIRE) == 0ULL) return 0;
+    uint64_t last = __atomic_load_n(&s_ffp_last_present, __ATOMIC_ACQUIRE);
+    uint64_t cur  = s_diag.present_calls;
+    return (cur >= last && (cur - last) <= 12ULL) ? 1 : 0;
 }
 
 /* ============================================================================

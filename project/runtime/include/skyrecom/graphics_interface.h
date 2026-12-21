@@ -113,6 +113,8 @@ void  skyrecom_graphics_set_max_texture_dim(uint32_t max_dim);
 uint32_t skyrecom_graphics_get_max_texture_dim(void);
 void  skyrecom_graphics_set_stretch_to_screen(uint32_t enabled);
 uint32_t skyrecom_graphics_get_stretch_to_screen(void);
+void  skyrecom_graphics_get_backbuffer_info(uint32_t* out_w, uint32_t* out_h, int* out_stretch);
+int   skyrecom_graphics_is_ffp_overlay_recent(void);
 
 /* D3DX9 PE32 plugin helpers (RaceMenu Sculpt / SKSE D3D9 mods) */
 void skyrecom_d3dx9_bridge_CreateTexture_stdcall(void);

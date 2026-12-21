@@ -10,6 +10,8 @@
 #include "skyrecom/text_patch_tracker.h"
 #include "skyrecom/x86_vm.h"
 #include "skyrecom/graphics_interface.h"
+#include "skyrecom/window.h"
+#include "skyrecom/input.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -3425,6 +3427,330 @@ static void bridge_SymGetModuleBase64(void)        { pe_stdcall_ret64(0ull, 12u)
 static void bridge_MiniDumpWriteDump(void)         { pe_stdcall_ret(0u, 28u); }
 static void bridge_UnDecorateSymbolName(void)      { pe_stdcall_ret(0u, 16u); }
 
+/* ============================================================================
+ * SKSE Plugin Compatibility Wave 4 (KHA-OS v5 / Dear ImGui DX9 / WndProc /
+ * Win32 File Mapping / IMM32 — 18 Win32 bridges, O(1) lookup, 0 overhead)
+ * ============================================================================ */
+
+/* USER32!PtInRect(const RECT* lprc, POINT pt) — POINT is passed by value (8 bytes) on x86-32 */
+static void bridge_PtInRect(void) {
+    uint32_t rect_va = pe_arg32(0);
+    int32_t  px      = (int32_t)pe_arg32(1);
+    int32_t  py      = (int32_t)pe_arg32(2);
+    if (!rect_va) { pe_stdcall_ret(0u, 12u); return; }
+    const int32_t* r = (const int32_t*)guest_to_host_checked(rect_va, 16u, 0);
+    if (!r) { pe_stdcall_ret(0u, 12u); return; }
+    uint32_t inside = (px >= r[0] && px < r[2] && py >= r[1] && py < r[3]) ? 1u : 0u;
+    pe_stdcall_ret(inside, 12u);
+}
+
+/* USER32!GetAncestor(HWND hwnd, UINT gaFlags) */
+static void bridge_GetAncestor(void) {
+    uint32_t hwnd  = pe_arg32(0);
+    uint32_t flags = pe_arg32(1);
+    pe_stdcall_ret(skyrecom_win_get_ancestor(hwnd, flags), 8u);
+}
+
+/* USER32!GetKeyboardState(PBYTE lpKeyState) */
+static void bridge_GetKeyboardState(void) {
+    uint32_t buf_va = pe_arg32(0);
+    if (!buf_va) { skyrecom_set_last_error(87u); pe_stdcall_ret(0u, 4u); return; }
+    uint8_t* dst = (uint8_t*)guest_to_host_checked(buf_va, 256u, 1);
+    if (!dst) { skyrecom_set_last_error(87u); pe_stdcall_ret(0u, 4u); return; }
+    skyrecom_input_get_keyboard_state(dst);
+    pe_stdcall_ret(1u, 4u);
+}
+
+/* USER32!SetWindowLongA / SetWindowLongW(HWND hWnd, int nIndex, LONG dwNewLong) */
+static void bridge_SetWindowLongA(void) {
+    uint32_t hwnd    = pe_arg32(0);
+    int      nIndex  = (int)(int32_t)pe_arg32(1);
+    uint32_t new_val = pe_arg32(2);
+    pe_stdcall_ret(skyrecom_win_set_window_long_a(hwnd, nIndex, new_val), 12u);
+}
+
+/* USER32!CallWindowProcA / CallWindowProcW(WNDPROC prev, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) */
+static void bridge_CallWindowProcA(void) {
+    uint32_t prev = pe_arg32(0);
+    uint32_t hwnd = pe_arg32(1);
+    uint32_t msg  = pe_arg32(2);
+    uint32_t wp   = pe_arg32(3);
+    uint32_t lp   = pe_arg32(4);
+    uint32_t ret  = skyrecom_win_call_window_proc_a(prev, hwnd, msg, wp, lp);
+    pe_stdcall_ret(ret, 20u);
+}
+
+/* USER32!ToUnicodeEx(UINT vk, UINT sc, const BYTE* kstate, LPWSTR pwszBuff, int cchBuff, UINT flags, HKL dwhkl) */
+static void bridge_ToUnicodeEx(void) {
+    uint32_t vk       = pe_arg32(0);
+    uint32_t sc       = pe_arg32(1);
+    uint32_t ks_va    = pe_arg32(2);
+    uint32_t buf_va   = pe_arg32(3);
+    int      cch_buff = (int)(int32_t)pe_arg32(4);
+    if (!buf_va || cch_buff <= 0) { pe_stdcall_ret(0u, 28u); return; }
+    uint16_t* out_w = (uint16_t*)guest_to_host_checked(buf_va, (uint32_t)cch_buff * 2u, 1);
+    if (!out_w) { pe_stdcall_ret(0u, 28u); return; }
+    if (vk == 0xE7u /* VK_PACKET */) {
+        uint16_t cp = skyrecom_input_pop_unicode_char();
+        if (cp != 0u) {
+            out_w[0] = cp;
+            if (cch_buff > 1) out_w[1] = 0u;
+            pe_stdcall_ret(1u, 28u);
+            return;
+        }
+    }
+    uint32_t n = pe_to_ascii_impl(vk, sc, ks_va, buf_va);
+    if (n > 0u && cch_buff > 1) out_w[1] = 0u;
+    pe_stdcall_ret(n, 28u);
+}
+
+/* KERNEL32 Win32 File Mapping (CreateFileMappingA/W, OpenFileMappingA/W, MapViewOfFile, UnmapViewOfFile) */
+#define SKYRECOM_FILEMAP_HANDLE_TAG  0x62000000u
+#define SKYRECOM_FILEMAP_HANDLE_MASK 0xFF000000u
+#define SKYRECOM_MAX_FILE_MAPPINGS   64u
+
+typedef struct {
+    int      active;
+    uint32_t handle;
+    uint32_t file_handle;
+    uint32_t size;
+    uint32_t protect;
+    uint32_t view_va;
+    uint32_t view_refs;
+    uint32_t handle_refs;
+    char     name[128];
+} skyrecom_file_map_t;
+
+static skyrecom_file_map_t s_file_maps[SKYRECOM_MAX_FILE_MAPPINGS];
+
+static void filemap_maybe_free_locked(skyrecom_file_map_t* m) {
+    if (!m->active) return;
+    if (m->handle_refs == 0u && m->view_refs == 0u) {
+        if (m->view_va != 0u) {
+            skyrecom_virtual_free(m->view_va, 0u, MEM_RELEASE);
+            m->view_va = 0u;
+        }
+        m->active = 0;
+        m->name[0] = '\0';
+    }
+}
+
+int skyrecom_win32_pe_close_handle(uint32_t raw_handle) {
+    if ((raw_handle & SKYRECOM_FILEMAP_HANDLE_MASK) != SKYRECOM_FILEMAP_HANDLE_TAG) {
+        return 0;
+    }
+    uint32_t idx = (raw_handle & 0x00FFFFFFu);
+    if (idx == 0u || idx > SKYRECOM_MAX_FILE_MAPPINGS) return 0;
+    br_lock();
+    skyrecom_file_map_t* m = &s_file_maps[idx - 1u];
+    int ok = 0;
+    if (m->active && m->handle == raw_handle && m->handle_refs > 0u) {
+        m->handle_refs--;
+        filemap_maybe_free_locked(m);
+        ok = 1;
+    }
+    br_unlock();
+    return ok;
+}
+
+static uint32_t pe_create_file_mapping_impl(uint32_t hFile, uint32_t flProtect,
+                                            uint32_t dwMaxHigh, uint32_t dwMaxLow,
+                                            const char* name_utf8) {
+    uint64_t req_size = ((uint64_t)dwMaxHigh << 32) | (uint64_t)dwMaxLow;
+    if (req_size == 0ULL && hFile != 0xFFFFFFFFu && hFile != 0u) {
+        int64_t fsz = 0;
+        if (skyrecom_get_file_size_ex((HANDLE)(uintptr_t)hFile, &fsz) && fsz > 0) {
+            req_size = (uint64_t)fsz;
+        }
+    }
+    if (req_size == 0ULL || req_size > 0x10000000ULL /* 256 MiB safety cap */) {
+        skyrecom_set_last_error(87u /* ERROR_INVALID_PARAMETER */);
+        return 0u;
+    }
+
+    br_lock();
+    /* Check if named mapping already exists */
+    if (name_utf8 && name_utf8[0] != '\0') {
+        for (uint32_t i = 0u; i < SKYRECOM_MAX_FILE_MAPPINGS; ++i) {
+            if (s_file_maps[i].active && s_file_maps[i].name[0] != '\0' &&
+                strcmp(s_file_maps[i].name, name_utf8) == 0) {
+                s_file_maps[i].handle_refs++;
+                uint32_t h = s_file_maps[i].handle;
+                br_unlock();
+                skyrecom_set_last_error(183u /* ERROR_ALREADY_EXISTS */);
+                return h;
+            }
+        }
+    }
+    int slot = -1;
+    for (uint32_t i = 0u; i < SKYRECOM_MAX_FILE_MAPPINGS; ++i) {
+        if (!s_file_maps[i].active) { slot = (int)i; break; }
+    }
+    if (slot < 0) {
+        br_unlock();
+        skyrecom_set_last_error(8u /* ERROR_NOT_ENOUGH_MEMORY */);
+        return 0u;
+    }
+    skyrecom_file_map_t* m = &s_file_maps[slot];
+    memset(m, 0, sizeof(*m));
+    m->active      = 1;
+    m->handle      = SKYRECOM_FILEMAP_HANDLE_TAG | (uint32_t)(slot + 1);
+    m->file_handle = hFile;
+    m->size        = (uint32_t)req_size;
+    m->protect     = flProtect;
+    m->handle_refs = 1u;
+    if (name_utf8 && name_utf8[0] != '\0') {
+        snprintf(m->name, sizeof(m->name), "%s", name_utf8);
+    }
+    uint32_t h = m->handle;
+    br_unlock();
+    skyrecom_set_last_error(0u);
+    return h;
+}
+
+static void bridge_CreateFileMappingA(void) {
+    uint32_t hFile    = pe_arg32(0);
+    uint32_t prot     = pe_arg32(2);
+    uint32_t max_hi   = pe_arg32(3);
+    uint32_t max_lo   = pe_arg32(4);
+    uint32_t name_va  = pe_arg32(5);
+    const char* name  = name_va ? (const char*)guest_to_host_checked(name_va, 1u, 0) : NULL;
+    pe_stdcall_ret(pe_create_file_mapping_impl(hFile, prot, max_hi, max_lo, name), 24u);
+}
+
+static void bridge_CreateFileMappingW(void) {
+    uint32_t hFile    = pe_arg32(0);
+    uint32_t prot     = pe_arg32(2);
+    uint32_t max_hi   = pe_arg32(3);
+    uint32_t max_lo   = pe_arg32(4);
+    uint32_t name_va  = pe_arg32(5);
+    char name_buf[128];
+    name_buf[0] = '\0';
+    if (name_va) {
+        w16_to_ascii((const uint16_t*)guest_to_host_checked(name_va, 2u, 0), name_buf, sizeof(name_buf));
+    }
+    pe_stdcall_ret(pe_create_file_mapping_impl(hFile, prot, max_hi, max_lo, name_buf[0] ? name_buf : NULL), 24u);
+}
+
+static uint32_t pe_open_file_mapping_impl(const char* name_utf8) {
+    if (!name_utf8 || !name_utf8[0]) {
+        skyrecom_set_last_error(2u /* ERROR_FILE_NOT_FOUND */);
+        return 0u;
+    }
+    br_lock();
+    for (uint32_t i = 0u; i < SKYRECOM_MAX_FILE_MAPPINGS; ++i) {
+        if (s_file_maps[i].active && s_file_maps[i].name[0] != '\0' &&
+            strcmp(s_file_maps[i].name, name_utf8) == 0) {
+            s_file_maps[i].handle_refs++;
+            uint32_t h = s_file_maps[i].handle;
+            br_unlock();
+            skyrecom_set_last_error(0u);
+            return h;
+        }
+    }
+    br_unlock();
+    skyrecom_set_last_error(2u /* ERROR_FILE_NOT_FOUND */);
+    return 0u;
+}
+
+static void bridge_OpenFileMappingA(void) {
+    uint32_t name_va = pe_arg32(2);
+    const char* name = name_va ? (const char*)guest_to_host_checked(name_va, 1u, 0) : NULL;
+    pe_stdcall_ret(pe_open_file_mapping_impl(name), 12u);
+}
+
+static void bridge_OpenFileMappingW(void) {
+    uint32_t name_va = pe_arg32(2);
+    char name_buf[128];
+    name_buf[0] = '\0';
+    if (name_va) {
+        w16_to_ascii((const uint16_t*)guest_to_host_checked(name_va, 2u, 0), name_buf, sizeof(name_buf));
+    }
+    pe_stdcall_ret(pe_open_file_mapping_impl(name_buf), 12u);
+}
+
+/* KERNEL32!MapViewOfFile(HANDLE hMap, DWORD access, DWORD offHi, DWORD offLo, SIZE_T nBytes) */
+static void bridge_MapViewOfFile(void) {
+    uint32_t hMap   = pe_arg32(0);
+    uint32_t off_hi = pe_arg32(2);
+    uint32_t off_lo = pe_arg32(3);
+    uint32_t nbytes = pe_arg32(4);
+    if ((hMap & SKYRECOM_FILEMAP_HANDLE_MASK) != SKYRECOM_FILEMAP_HANDLE_TAG) {
+        skyrecom_set_last_error(6u /* ERROR_INVALID_HANDLE */);
+        pe_stdcall_ret(0u, 20u);
+        return;
+    }
+    uint32_t idx = hMap & 0x00FFFFFFu;
+    if (idx == 0u || idx > SKYRECOM_MAX_FILE_MAPPINGS || off_hi != 0u) {
+        skyrecom_set_last_error(87u);
+        pe_stdcall_ret(0u, 20u);
+        return;
+    }
+    br_lock();
+    skyrecom_file_map_t* m = &s_file_maps[idx - 1u];
+    if (!m->active || m->handle != hMap || off_lo >= m->size) {
+        br_unlock();
+        skyrecom_set_last_error(6u);
+        pe_stdcall_ret(0u, 20u);
+        return;
+    }
+    if (m->view_va == 0u) {
+        uint32_t alloc_sz = (m->size + 0xFFFu) & ~0xFFFu;
+        uint32_t va = skyrecom_virtual_alloc(0u, alloc_sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (va == 0u) {
+            br_unlock();
+            skyrecom_set_last_error(8u);
+            pe_stdcall_ret(0u, 20u);
+            return;
+        }
+        m->view_va = va;
+        if (m->file_handle != 0xFFFFFFFFu && m->file_handle != 0u) {
+            void* dst = guest_to_host(va);
+            if (dst) {
+                LONG cur_hi = 0;
+                DWORD cur_lo = skyrecom_set_file_pointer((HANDLE)(uintptr_t)m->file_handle, 0, &cur_hi, 1 /* FILE_CURRENT */);
+                LONG zero_hi = 0;
+                skyrecom_set_file_pointer((HANDLE)(uintptr_t)m->file_handle, 0, &zero_hi, 0 /* FILE_BEGIN */);
+                DWORD rd = 0u;
+                skyrecom_read_file((HANDLE)(uintptr_t)m->file_handle, dst, m->size, &rd, NULL);
+                skyrecom_set_file_pointer((HANDLE)(uintptr_t)m->file_handle, (LONG)cur_lo, &cur_hi, 0 /* FILE_BEGIN */);
+            }
+        }
+    }
+    (void)nbytes;
+    m->view_refs++;
+    uint32_t ret_va = m->view_va + off_lo;
+    br_unlock();
+    skyrecom_set_last_error(0u);
+    pe_stdcall_ret(ret_va, 20u);
+}
+
+/* KERNEL32!UnmapViewOfFile(LPCVOID lpBaseAddress) */
+static void bridge_UnmapViewOfFile(void) {
+    uint32_t base_va = pe_arg32(0);
+    if (!base_va) { pe_stdcall_ret(0u, 4u); return; }
+    br_lock();
+    int found = 0;
+    for (uint32_t i = 0u; i < SKYRECOM_MAX_FILE_MAPPINGS; ++i) {
+        skyrecom_file_map_t* m = &s_file_maps[i];
+        if (m->active && m->view_va != 0u &&
+            base_va >= m->view_va && base_va < m->view_va + m->size) {
+            if (m->view_refs > 0u) m->view_refs--;
+            filemap_maybe_free_locked(m);
+            found = 1;
+            break;
+        }
+    }
+    br_unlock();
+    pe_stdcall_ret(found ? 1u : 0u, 4u);
+}
+
+/* IMM32.dll (IME disabled cleanly on Android touch/gamepad runtime) */
+static void bridge_ImmGetContext(void)           { pe_stdcall_ret(0u, 4u); }
+static void bridge_ImmSetCandidateWindow(void)   { pe_stdcall_ret(0u, 8u); }
+static void bridge_ImmSetCompositionWindow(void) { pe_stdcall_ret(0u, 8u); }
+static void bridge_ImmReleaseContext(void)       { pe_stdcall_ret(1u, 8u); }
+
 /* Offline WinSock 1.1 / WSOCK32.dll stubs (Havok Visual Debugger in HDT) */
 static void wsock_ret_err_4(void)  { pe_stdcall_ret(0xFFFFFFFFu, 4u); }
 static void wsock_ret_err_8(void)  { pe_stdcall_ret(0xFFFFFFFFu, 8u); }
@@ -3778,6 +4104,25 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "SymGetModuleBase64",            bridge_SymGetModuleBase64 },
     { "MiniDumpWriteDump",             bridge_MiniDumpWriteDump },
     { "UnDecorateSymbolName",          bridge_UnDecorateSymbolName },
+    /* SKSE Plugin Compatibility Wave 4 (KHA-OS v5 / Dear ImGui DX9 / WndProc / FileMapping / IMM32) */
+    { "PtInRect",                      bridge_PtInRect },
+    { "GetAncestor",                   bridge_GetAncestor },
+    { "GetKeyboardState",              bridge_GetKeyboardState },
+    { "SetWindowLongA",                bridge_SetWindowLongA },
+    { "SetWindowLongW",                bridge_SetWindowLongA },
+    { "CallWindowProcA",               bridge_CallWindowProcA },
+    { "CallWindowProcW",               bridge_CallWindowProcA },
+    { "ToUnicodeEx",                   bridge_ToUnicodeEx },
+    { "CreateFileMappingA",            bridge_CreateFileMappingA },
+    { "CreateFileMappingW",            bridge_CreateFileMappingW },
+    { "OpenFileMappingA",              bridge_OpenFileMappingA },
+    { "OpenFileMappingW",              bridge_OpenFileMappingW },
+    { "MapViewOfFile",                 bridge_MapViewOfFile },
+    { "UnmapViewOfFile",               bridge_UnmapViewOfFile },
+    { "ImmGetContext",                 bridge_ImmGetContext },
+    { "ImmSetCandidateWindow",         bridge_ImmSetCandidateWindow },
+    { "ImmSetCompositionWindow",       bridge_ImmSetCompositionWindow },
+    { "ImmReleaseContext",             bridge_ImmReleaseContext },
     /* Core __cdecl CRT / UCRT */
     { "malloc",                        crt_malloc },
     { "calloc",                        crt_calloc },

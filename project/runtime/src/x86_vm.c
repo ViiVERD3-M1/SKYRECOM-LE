@@ -432,8 +432,14 @@ static int vm_transfer_target(x86_vm_state_t* s, uint32_t target, uint32_t next_
         return 0;
     }
 
-    /* 3. Unpatched native ARM64 AOT function (libTESV.so / libskyrecom_bink_aot.so)? */
-    if (!skyrecom_pe_dll_is_exec_va(target)) {
+    /* 3. Unpatched native ARM64 AOT function (libTESV.so / libskyrecom_bink_aot.so)?
+     * CRITICAL INVARIANT: Only dispatch to AOT on CALL (is_call != 0), where [ESP] is
+     * pushed as RECOMP_VM_RETADDR by us. NEVER dispatch a JMP (is_call == 0) into AOT:
+     * PCRecomp registers mid-function basic-block continuations (e.g. sub_006EBCEE inside
+     * sub_006EBC10) in dispatch_table_gen.c where [ESP] holds a saved callee register or
+     * local slot — NOT a return address — so overwriting [ESP] with RECOMP_VM_RETADDR
+     * corrupts saved registers and hijacks the return EIP! */
+    if (is_call && !skyrecom_pe_dll_is_exec_va(target)) {
         skyrecom_fn_patched_pred_t pred = __atomic_load_n(&s_patch_pred, __ATOMIC_ACQUIRE);
         int is_patched = 0;
         if (pred != NULL) {
@@ -535,6 +541,10 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
     uint64_t local_misses = 0u;
     uint64_t local_aot    = 0u;
     uint64_t local_br     = 0u;
+    uint32_t trace_eip[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+    uint32_t trace_pos    = 0u;
+    uint32_t last_jit_eip = 0u;
+    int      came_from_jit = 0;
 
     for (;;) {
         const uint32_t cur_eip = st.eip;
@@ -548,10 +558,61 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
                                   : &fallback_slot;
 
         if (__builtin_expect(slot->tag != want_tag, 0)) {
+            /* Cold-path guard: trap jumps into pure PAGE_READWRITE data (e.g. TLS/heap, non-DLL) BEFORE walking zeros! */
+            if (__builtin_expect(cur_eip >= 0x20000000u && !skyrecom_pe_dll_is_exec_va(cur_eip), 0)) {
+                uint32_t rb = 0u, rs = 0u, rp = 0u; int rc_hit = 0;
+                int rok = skyrecom_memory_describe_va_lockfree(cur_eip, &rb, &rs, &rp, &rc_hit);
+                if (rok && (rp & 0xFFu) == PAGE_READWRITE) {
+                    uint32_t esp_v = SKYRECOM_REG_ESP(ctx);
+                    fprintf(stderr,
+                            "[SKYRECOM:VM:NONEXEC] Jumped to RW-only data EIP=0x%08X entry=0x%08X cur_func=0x%08X from_jit=%d last_jit=0x%08X tid=%u\n"
+                            "  Trace[-8..-1]: %08X %08X %08X %08X %08X %08X %08X %08X\n"
+                            "  Regs: EAX=%08X ECX=%08X EDX=%08X EBX=%08X ESP=%08X EBP=%08X ESI=%08X EDI=%08X\n"
+                            "  Region(EIP): base=0x%08X size=0x%08X prot=0x%X commit=%d\n",
+                            cur_eip, entry_eip, ctx->cur_func, came_from_jit, last_jit_eip, ctx->guest_tid,
+                            trace_eip[(trace_pos - 8u) & 7u], trace_eip[(trace_pos - 7u) & 7u],
+                            trace_eip[(trace_pos - 6u) & 7u], trace_eip[(trace_pos - 5u) & 7u],
+                            trace_eip[(trace_pos - 4u) & 7u], trace_eip[(trace_pos - 3u) & 7u],
+                            trace_eip[(trace_pos - 2u) & 7u], trace_eip[(trace_pos - 1u) & 7u],
+                            SKYRECOM_REG_EAX(ctx), SKYRECOM_REG_ECX(ctx), SKYRECOM_REG_EDX(ctx), SKYRECOM_REG_EBX(ctx),
+                            esp_v, SKYRECOM_REG_EBP(ctx), SKYRECOM_REG_ESI(ctx), SKYRECOM_REG_EDI(ctx),
+                            rb, rs, rp, rc_hit);
+                    if (esp_v >= 0x20000u && skyrecom_memory_is_readable(esp_v - 16u, 48u)) {
+                        const uint32_t* sp32 = (const uint32_t*)vm_ptr(&st, esp_v - 16u);
+                        fprintf(stderr, "  Stack[ESP-16..+28]: %08X %08X %08X %08X | %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                                sp32[0], sp32[1], sp32[2], sp32[3],
+                                sp32[4], sp32[5], sp32[6], sp32[7],
+                                sp32[8], sp32[9], sp32[10], sp32[11]);
+                    }
+                    fflush(stderr);
+                    return -1;
+                }
+            }
             if (__builtin_expect(vm_decode_fill_slot(&st, slot, cur_eip, epoch) != 0, 0)) {
                 s_stat_fault_eip  = cur_eip;
                 s_stat_fault_mnem = 0xFFFFFFFFu;
-                fprintf(stderr, "[SKYRECOM:VM:FAULT] Decode failed at EIP=0x%08X\n", cur_eip);
+                uint32_t rb = 0u, rs = 0u, rp = 0u; int rc_hit = 0;
+                int rok = skyrecom_memory_describe_va_lockfree(cur_eip, &rb, &rs, &rp, &rc_hit);
+                fprintf(stderr,
+                        "[SKYRECOM:VM:FAULT] Decode failed at EIP=0x%08X entry=0x%08X cur_func=0x%08X from_jit=%d last_jit=0x%08X\n"
+                        "  Trace[-8..-1]: %08X %08X %08X %08X %08X %08X %08X %08X\n"
+                        "  Regs: EAX=%08X ECX=%08X EDX=%08X EBX=%08X ESP=%08X EBP=%08X ESI=%08X EDI=%08X\n"
+                        "  Region(EIP): hit=%d base=0x%08X size=0x%08X prot=0x%X commit=%d\n",
+                        cur_eip, entry_eip, ctx->cur_func, came_from_jit, last_jit_eip,
+                        trace_eip[(trace_pos - 8u) & 7u], trace_eip[(trace_pos - 7u) & 7u],
+                        trace_eip[(trace_pos - 6u) & 7u], trace_eip[(trace_pos - 5u) & 7u],
+                        trace_eip[(trace_pos - 4u) & 7u], trace_eip[(trace_pos - 3u) & 7u],
+                        trace_eip[(trace_pos - 2u) & 7u], trace_eip[(trace_pos - 1u) & 7u],
+                        SKYRECOM_REG_EAX(ctx), SKYRECOM_REG_ECX(ctx), SKYRECOM_REG_EDX(ctx), SKYRECOM_REG_EBX(ctx),
+                        SKYRECOM_REG_ESP(ctx), SKYRECOM_REG_EBP(ctx), SKYRECOM_REG_ESI(ctx), SKYRECOM_REG_EDI(ctx),
+                        rok, rb, rs, rp, rc_hit);
+                if (skyrecom_memory_is_readable(cur_eip, 16u)) {
+                    const uint8_t* b = (const uint8_t*)vm_ptr(&st, cur_eip);
+                    fprintf(stderr, "  Bytes@EIP: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X\n",
+                            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                            b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+                }
+                fflush(stderr);
                 vm_prof_sample_and_maybe_report(cur_eip, &local_insns, &local_hits, &local_misses, &local_aot, &local_br);
                 return -1;
             }
@@ -559,6 +620,8 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
         } else {
             local_hits++;
         }
+        trace_eip[trace_pos++ & 7u] = cur_eip;
+        came_from_jit = 0;
 
 #if defined(__aarch64__) && !defined(_WIN32)
         if (__builtin_expect(!skip_jit_once, 1)) {
@@ -578,6 +641,8 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
                 uint32_t next_va = skyrecom_jit_run_block(jfn, ctx, st.mem_base, &st.eflags);
                 epoch = __atomic_load_n(&s_cache_epoch, __ATOMIC_ACQUIRE);
                 if (__builtin_expect(next_va != cur_eip, 1)) {
+                    last_jit_eip = cur_eip;
+                    came_from_jit = 1;
                     st.eip = next_va;
                     continue;
                 }
