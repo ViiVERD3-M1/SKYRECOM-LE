@@ -6895,7 +6895,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v1.0";
+        return "v1.1";
     }
 
     private boolean isTouchMapEnabled() {
