@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.skyrecom.le.exp"
-    android:versionCode="90"
-    android:versionName="v0.9">
+    android:versionCode="100"
+    android:versionName="v1.0">
 
     <uses-sdk
         android:minSdkVersion="28"

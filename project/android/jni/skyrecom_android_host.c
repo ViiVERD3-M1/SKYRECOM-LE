@@ -2954,8 +2954,9 @@ Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLiveSharpenMode(JNIEnv* env, jcl
 }
 
 JNIEXPORT void JNICALL
-Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLiveSmaa(JNIEnv* env, jclass cls, jboolean enabled) {
+Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLiveSmaa(JNIEnv* env, jclass cls, jint level) {
     (void)env; (void)cls;
+    int32_t lv = (level < 0) ? 0 : (level > 2 ? 2 : (int32_t)level);
     static void* s_smaa_handle = NULL;
     static pfn_m9_set_sharpen_mode_t s_pfn_smaa = NULL;
     if (s_m9_dl_handle) {
@@ -2964,7 +2965,7 @@ Java_com_skyrecom_le_SkyrimSDLActivity_nativeSetLiveSmaa(JNIEnv* env, jclass cls
             s_pfn_smaa = (pfn_m9_set_sharpen_mode_t)dlsym(s_m9_dl_handle, "SkyRecomD3D9SetSmaa");
         }
         if (s_pfn_smaa) {
-            s_pfn_smaa(enabled == JNI_TRUE ? 1 : 0);
+            s_pfn_smaa(lv);
         }
     }
 }

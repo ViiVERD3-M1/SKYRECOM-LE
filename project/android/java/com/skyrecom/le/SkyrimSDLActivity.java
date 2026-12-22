@@ -67,7 +67,7 @@ public class SkyrimSDLActivity extends SDLActivity {
     public static native void nativeQuickLoad();
     public static native void nativeSetLivePostFx(int sharpenPct, int colorProfile);
     public static native void nativeSetLiveSharpenMode(int mode);
-    public static native void nativeSetLiveSmaa(boolean enabled);
+    public static native void nativeSetLiveSmaa(int level);
     public static native void nativeSetLiveUpscalerMode(int mode);
     public static native void nativeSetLiveHudMode(int mode);
     public static native boolean nativeSetLiveFxaa(String gameRoot, boolean enabled);
@@ -992,14 +992,20 @@ public class SkyrimSDLActivity extends SDLActivity {
                 }
                 return;
             }
-            if (telemetryMonitor == null) {
+            if (telemetryMonitor == null || !telemetryMonitor.isAttached()) {
+                if (telemetryMonitor != null) {
+                    telemetryMonitor.detach();
+                }
                 telemetryMonitor = new DeviceTelemetryMonitor(this, root != null ? root : "");
                 telemetryMonitor.attachTo(mLayout);
                 telemetryMonitor.start();
             } else {
                 telemetryMonitor.reloadConfig();
-                if (inGameDrawer != null) inGameDrawer.bringHandleToFront();
+                telemetryMonitor.start();
             }
+            if (inGameDrawer != null) inGameDrawer.bringHandleToFront();
+            mLayout.requestLayout();
+            mLayout.invalidate();
         });
     }
 
@@ -1022,7 +1028,7 @@ public class SkyrimSDLActivity extends SDLActivity {
         PhysicalControllerManager.getInstance().syncNow(this);
         if (vpadView != null) vpadView.refreshPhysicalVisibilityNow();
         applyImmersiveFullscreen();
-        if (telemetryMonitor != null) telemetryMonitor.start();
+        refreshTelemetryOverlayLive();
         imeHandler.removeCallbacks(imePollTask);
         imeHandler.postDelayed(imePollTask, 500);
         imeHandler.removeCallbacks(shaderProgressPollTask);

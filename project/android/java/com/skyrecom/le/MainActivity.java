@@ -439,7 +439,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             cfgFxaa = fx;
                             cfgFps = fl;
                             if (cfgFxaa != 0) {
-                                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean("malvyr_post_smaa", false).apply();
+                                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                                    .putInt("malvyr_post_smaa_level", 0)
+                                    .putBoolean("malvyr_post_smaa", false).apply();
                             }
                             updateHomeStatusText();
                         });
@@ -4223,7 +4225,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         addOptSpinnerRow("Filtro Anisotrópico", "Nitidez de texturas em ângulo oblíquo",
             new String[]{ "Desligado", "2x", "4x", "8x", "16x" }, afIdx, pos -> cfgAniso = ANISO_VALUES[pos]);
 
-        /* Anti-Aliasing (Mutuamente exclusivo: Desligado / FXAA / SMAA; SMAA desativado com MSR ativo) */
+        /* Anti-Aliasing (Mutuamente exclusivo: Desligado / FXAA / SMAA Baixo / SMAA Médio; SMAA desativado com MSR ativo) */
         boolean msrOn = (getSelectedPostUpscalerIdx() != 0);
         if (msrOn) {
             int curAaMode = (cfgFxaa != 0) ? 1 : 0;
@@ -4232,16 +4234,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 new String[]{ "Desligado", "FXAA" }, curAaMode, pos -> {
                     cfgFxaa = (pos == 1) ? 1 : 0;
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putInt("malvyr_post_smaa_level", 0)
                         .putBoolean("malvyr_post_smaa", false).apply();
                 });
         } else {
-            int curAaMode = getSelectedPostSmaaEnabled() ? 2 : (cfgFxaa != 0 ? 1 : 0);
+            int smaaLv = getSelectedPostSmaaLevel();
+            int curAaMode = (smaaLv == 2) ? 3 : (smaaLv == 1 ? 2 : (cfgFxaa != 0 ? 1 : 0));
             addOptSpinnerRow("Anti-Aliasing",
-                "Suavização de serrilhado (escolha apenas um: FXAA nativo ou SMAA aprimorado e leve)",
-                new String[]{ "Desligado", "FXAA", "SMAA" }, curAaMode, pos -> {
+                "Suavização de serrilhado (escolha apenas um: FXAA nativo ou SMAA Baixo/Médio)",
+                new String[]{ "Desligado", "FXAA", "SMAA Baixo", "SMAA Médio" }, curAaMode, pos -> {
                     cfgFxaa = (pos == 1) ? 1 : 0;
+                    int newSmaaLv = (pos == 3) ? 2 : (pos == 2 ? 1 : 0);
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putBoolean("malvyr_post_smaa", pos == 2).apply();
+                        .putInt("malvyr_post_smaa_level", newSmaaLv)
+                        .putBoolean("malvyr_post_smaa", newSmaaLv != 0).apply();
                 });
         }
 
@@ -4289,7 +4295,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             new String[]{ "Desligado", "Equilibrado", "Qualidade" }, curMsrIdx, pos -> {
                 SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                     .putString("malvyr_post_upscaler", POST_UPSCALER_KEYS[pos]);
-                if (pos != 0) ed.putBoolean("malvyr_post_smaa", false);
+                if (pos != 0) {
+                    ed.putInt("malvyr_post_smaa_level", 0);
+                    ed.putBoolean("malvyr_post_smaa", false);
+                }
                 ed.apply();
                 renderModal();
             });
@@ -4693,12 +4702,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
             });
 
-        /* In-game injected button icon style selector (Auto / Xbox Original / PlayStation / Nintendo / Xbox Styled) */
+        /* In-game injected button icon style selector (Auto / Xbox Original / PlayStation / NS / Xbox Styled) */
         final String[] iconModeOpts = {
-            "Automático (PS → PlayStation | Switch → Nintendo | Demais → Original)",
+            "Automático (PS → PlayStation | NS → NS | Demais → Original)",
             "Xbox (Original do Jogo)",
             "PlayStation (✕ / ○ / □ / △)",
-            "Nintendo (B / A / Y / X)",
+            "NS (B / A / Y / X)",
             "Xbox (Estilizado SKYRECOM — A / B / X / Y)"
         };
         addOptSpinnerRow("Ícones de Botões no Jogo",
@@ -5898,6 +5907,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             .putInt("malvyr_vram_limit_mb", 0)
             .putInt("malvyr_post_sharpen", prof.sharpenPct)
             .putString("malvyr_post_color_profile", prof.colorProfile)
+            .putInt("malvyr_post_smaa_level", 0)
             .putBoolean("malvyr_post_smaa", false)
             .putString("malvyr_post_upscaler", "off")
             .apply();
@@ -6123,8 +6133,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return "adaptive".equals(s) ? "adaptive" : "classic";
     }
 
-    private boolean getSelectedPostSmaaEnabled() {
-        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("malvyr_post_smaa", false);
+    private int getSelectedPostSmaaLevel() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.contains("malvyr_post_smaa_level")) {
+            return Math.max(0, Math.min(2, prefs.getInt("malvyr_post_smaa_level", 0)));
+        }
+        return prefs.getBoolean("malvyr_post_smaa", false) ? 1 : 0;
     }
 
     private String getSelectedPostUpscalerMode() {
@@ -6703,7 +6717,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             txt = upsertConfKey(txt, "malvyr.postSharpenMode", getSelectedPostSharpenMode());
             String upMode = getSelectedPostUpscalerMode();
             txt = upsertConfKey(txt, "malvyr.postUpscaler", upMode);
-            txt = upsertConfKey(txt, "malvyr.postSmaa", ("off".equals(upMode) && getSelectedPostSmaaEnabled() && cfgFxaa == 0) ? "1" : "0");
+            int smaaOut = ("off".equals(upMode) && cfgFxaa == 0) ? getSelectedPostSmaaLevel() : 0;
+            txt = upsertConfKey(txt, "malvyr.postSmaa", String.valueOf(smaaOut));
             txt = upsertConfKey(txt, "malvyr.postColorProfile", getSelectedPostColorProfile());
             /* Config-file-only advanced overlays: preserve manual values in malvyr9.conf without clobbering */
             txt = upsertConfKey(txt, "malvyr.hud", (preservedHud != null && !preservedHud.isEmpty()) ? preservedHud : "0");
@@ -6880,7 +6895,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v0.9";
+        return "v1.0";
     }
 
     private boolean isTouchMapEnabled() {
@@ -7049,7 +7064,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             List<String> labels = new ArrayList<>();
             for (PhysicalControllerManager.NativeSlotInfo ns : nativePads) {
                 String badge = (ns.theme == 1) ? "PlayStation → Xbox"
-                    : (ns.theme == 2) ? "Nintendo → Xbox" : "Xbox";
+                    : (ns.theme == 2) ? "NS → Xbox" : "Xbox";
                 labels.add((ns.isPrimary ? "★ [XInput 0] " : "") + ns.name + " [" + tr(badge) + "]");
             }
             sb.append(tr("Ativo no Motor:")).append(" ").append(String.join(" | ", labels));

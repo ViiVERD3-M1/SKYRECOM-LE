@@ -240,7 +240,7 @@ public final class InGameSettingsDrawer {
             SkyrimSDLActivity.nativeSetLivePostFx(getSavedSharpenPct(), getSavedColorProfileIdx());
             SkyrimSDLActivity.nativeSetLiveSharpenMode(getSavedSharpenModeIdx());
             SkyrimSDLActivity.nativeSetLiveUpscalerMode(initUp);
-            SkyrimSDLActivity.nativeSetLiveSmaa(initUp == 0 && getSavedSmaaEnabled());
+            SkyrimSDLActivity.nativeSetLiveSmaa(initUp == 0 ? getSavedSmaaLevel() : 0);
         } catch (Throwable ignored) {}
     }
 
@@ -747,9 +747,12 @@ public final class InGameSettingsDrawer {
         return "adaptive".equals(key) ? 1 : 0;
     }
 
-    private boolean getSavedSmaaEnabled() {
-        return activity.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE)
-            .getBoolean("malvyr_post_smaa", false);
+    private int getSavedSmaaLevel() {
+        android.content.SharedPreferences prefs = activity.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE);
+        if (prefs.contains("malvyr_post_smaa_level")) {
+            return Math.max(0, Math.min(2, prefs.getInt("malvyr_post_smaa_level", 0)));
+        }
+        return prefs.getBoolean("malvyr_post_smaa", false) ? 1 : 0;
     }
 
     private int getSavedUpscalerModeIdx() {
@@ -766,7 +769,8 @@ public final class InGameSettingsDrawer {
         SharedPreferences.Editor ed = activity.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE).edit()
             .putString("malvyr_post_upscaler", POST_UPSCALER_KEYS[safe]);
         if (safe != 0) {
-            try { SkyrimSDLActivity.nativeSetLiveSmaa(false); } catch (Throwable ignored) {}
+            try { SkyrimSDLActivity.nativeSetLiveSmaa(0); } catch (Throwable ignored) {}
+            ed.putInt("malvyr_post_smaa_level", 0);
             ed.putBoolean("malvyr_post_smaa", false);
         }
         ed.apply();
@@ -801,14 +805,16 @@ public final class InGameSettingsDrawer {
         } catch (Throwable ignored) {}
     }
 
-    private void applyAndPersistSmaa(boolean enabled) {
-        try { SkyrimSDLActivity.nativeSetLiveSmaa(enabled); } catch (Throwable ignored) {}
+    private void applyAndPersistSmaa(int level) {
+        int safe = Math.max(0, Math.min(2, level));
+        try { SkyrimSDLActivity.nativeSetLiveSmaa(safe); } catch (Throwable ignored) {}
         activity.getSharedPreferences(PREFS_LAUNCHER, Context.MODE_PRIVATE).edit()
-            .putBoolean("malvyr_post_smaa", enabled).apply();
-        syncSmaaToMalvyrConf(enabled);
+            .putInt("malvyr_post_smaa_level", safe)
+            .putBoolean("malvyr_post_smaa", safe != 0).apply();
+        syncSmaaToMalvyrConf(safe);
     }
 
-    private void syncSmaaToMalvyrConf(boolean enabled) {
+    private void syncSmaaToMalvyrConf(int level) {
         if (gameRoot.isEmpty()) return;
         File conf = new File(gameRoot, "SKYRECOM/Recomp/malvyr9.conf");
         if (!conf.exists() || !conf.isFile()) return;
@@ -824,7 +830,7 @@ public final class InGameSettingsDrawer {
                     if (t.startsWith("malvyr.postSmaa")) continue;
                     out.append(line).append('\n');
                 }
-                out.append("malvyr.postSmaa = ").append(enabled ? "1" : "0").append('\n');
+                out.append("malvyr.postSmaa = ").append(Math.max(0, Math.min(2, level))).append('\n');
                 try (FileOutputStream fos = new FileOutputStream(conf)) {
                     fos.write(out.toString().getBytes(StandardCharsets.UTF_8));
                 }
@@ -1095,26 +1101,24 @@ public final class InGameSettingsDrawer {
         mlnLp.bottomMargin = dp(8);
         tabBody.addView(modeLockNote, mlnLp);
 
-        /* 3. Anti-Aliasing (Mutually exclusive: Desligado / FXAA / SMAA; SMAA locked off when MSR is active) */
+        /* 3. Anti-Aliasing (Mutually exclusive: Desligado / FXAA / SMAA Baixo / SMAA Médio; SMAA locked off when MSR is active) */
         addDivider();
         addSectionTitle("Anti-Aliasing");
         boolean fxaaNow = false;
         try { fxaaNow = SkyrimSDLActivity.nativeGetLiveFxaa(); } catch (Throwable ignored) {}
-        boolean smaaNow = (curUpscaler[0] == 0) && getSavedSmaaEnabled();
-        final int[] curAa = { smaaNow ? 2 : (fxaaNow ? 1 : 0) };
-        String[] aaLabels = { "Desligado", "FXAA", "SMAA" };
-        LinearLayout aaRow = new LinearLayout(activity);
-        aaRow.setOrientation(LinearLayout.HORIZONTAL);
-        final Button[] aaBtns = new Button[3];
+        int smaaNowLv = (curUpscaler[0] == 0) ? getSavedSmaaLevel() : 0;
+        final int[] curAa = { (smaaNowLv == 2) ? 3 : (smaaNowLv == 1 ? 2 : (fxaaNow ? 1 : 0)) };
+        String[] aaLabels = { "Desligado", "FXAA", "SMAA Baixo", "SMAA Médio" };
+        final Button[] aaBtns = new Button[4];
         final TextView aaNote = new TextView(activity);
         aaNote.setTextColor(0xFF94A3B8);
         aaNote.setTextSize(10f);
 
         Runnable refreshAaBtns = () -> {
             boolean msrOn = (curUpscaler[0] != 0);
-            if (msrOn && curAa[0] == 2) curAa[0] = 0;
-            for (int i = 0; i < 3; i++) {
-                boolean smaaLocked = (msrOn && i == 2);
+            if (msrOn && curAa[0] >= 2) curAa[0] = 0;
+            for (int i = 0; i < 4; i++) {
+                boolean smaaLocked = (msrOn && i >= 2);
                 styleChoiceChip(aaBtns[i], !smaaLocked && i == curAa[0]);
                 aaBtns[i].setEnabled(!smaaLocked);
                 aaBtns[i].setClickable(!smaaLocked);
@@ -1123,37 +1127,41 @@ public final class InGameSettingsDrawer {
             }
             aaNote.setText(tr(msrOn
                 ? "SMAA desativado com MSR ativo (FXAA continua disponível)."
-                : "Escolha apenas um modo por vez: FXAA (nativo) ou SMAA (nitidez superior e leve no blit Vulkan)."));
+                : "Escolha apenas um modo por vez: FXAA (nativo), SMAA Baixo (ultraleve) ou SMAA Médio (maior suavização de bordas e diagonais)."));
             aaNote.setTextColor(msrOn ? 0xFFF59E0B : 0xFF94A3B8);
         };
-        for (int i = 0; i < 3; i++) {
-            final int aaIdx = i;
-            Button ab = new Button(activity);
-            ab.setText(tr(aaLabels[i]));
-            ab.setAllCaps(false);
-            ab.setTextSize(11f);
-            ab.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-            ab.setMinimumWidth(0);
-            ab.setMinimumHeight(dp(30));
-            ab.setPadding(dp(6), dp(2), dp(6), dp(2));
-            ab.setOnClickListener(v -> {
-                if (curUpscaler[0] != 0 && aaIdx == 2) return;
-                curAa[0] = aaIdx;
-                refreshAaBtns.run();
-                boolean wantFxaa = (aaIdx == 1);
-                boolean wantSmaa = (aaIdx == 2);
-                applyAndPersistSmaa(wantSmaa);
-                try { SkyrimSDLActivity.nativeSetLiveFxaa(gameRoot, wantFxaa); } catch (Throwable ignored) {}
-            });
-            aaBtns[i] = ab;
-            LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0, dp(32), 1f);
-            if (i > 0) alp.leftMargin = dp(6);
-            aaRow.addView(ab, alp);
+        for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
+            LinearLayout aaRow = new LinearLayout(activity);
+            aaRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int colIdx = 0; colIdx < 2; colIdx++) {
+                final int aaIdx = rowIdx * 2 + colIdx;
+                Button ab = new Button(activity);
+                ab.setText(tr(aaLabels[aaIdx]));
+                ab.setAllCaps(false);
+                ab.setTextSize(11f);
+                ab.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                ab.setMinimumWidth(0);
+                ab.setMinimumHeight(dp(30));
+                ab.setPadding(dp(6), dp(2), dp(6), dp(2));
+                ab.setOnClickListener(v -> {
+                    if (curUpscaler[0] != 0 && aaIdx >= 2) return;
+                    curAa[0] = aaIdx;
+                    refreshAaBtns.run();
+                    boolean wantFxaa = (aaIdx == 1);
+                    int wantSmaaLv = (aaIdx == 3) ? 2 : (aaIdx == 2 ? 1 : 0);
+                    applyAndPersistSmaa(wantSmaaLv);
+                    try { SkyrimSDLActivity.nativeSetLiveFxaa(gameRoot, wantFxaa); } catch (Throwable ignored) {}
+                });
+                aaBtns[aaIdx] = ab;
+                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0, dp(32), 1f);
+                if (colIdx > 0) alp.leftMargin = dp(6);
+                aaRow.addView(ab, alp);
+            }
+            LinearLayout.LayoutParams aarlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            aarlp.bottomMargin = dp(6);
+            tabBody.addView(aaRow, aarlp);
         }
-        LinearLayout.LayoutParams aarlp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        aarlp.bottomMargin = dp(6);
-        tabBody.addView(aaRow, aarlp);
         tabBody.addView(aaNote);
 
         refreshInterlocksHolder[0] = () -> {

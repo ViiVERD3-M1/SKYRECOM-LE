@@ -166,6 +166,16 @@ public final class LauncherI18n {
             "Choose only one mode at a time: FXAA (native) or SMAA (sharper, lightweight Vulkan blit).",
             "Elige solo un modo a la vez: FXAA (nativo) o SMAA (más nítido y ligero en blit Vulkan).",
             "Выберите один режим: FXAA (нативный) или SMAA (чётче и легче в Vulkan blit).");
+        add("Suavização de serrilhado (escolha apenas um: FXAA nativo ou SMAA Baixo/Médio)",
+            "Edge smoothing (choose only one: native FXAA or SMAA Low/Medium)",
+            "Suavizado de bordes (elige solo uno: FXAA nativo o SMAA Bajo/Medio)",
+            "Сглаживание краёв (выберите одно: нативный FXAA или SMAA Низкий/Средний)");
+        add("Escolha apenas um modo por vez: FXAA (nativo), SMAA Baixo (ultraleve) ou SMAA Médio (maior suavização de bordas e diagonais).",
+            "Choose only one mode at a time: FXAA (native), SMAA Low (ultra-light), or SMAA Medium (stronger edge and diagonal smoothing).",
+            "Elige solo un modo a la vez: FXAA (nativo), SMAA Bajo (ultraligero) o SMAA Medio (mayor suavizado de bordes y diagonales).",
+            "Выберите один режим: FXAA (нативный), SMAA Низкий (ультралёгкий) или SMAA Средний (сильное сглаживание краёв и диагоналей).");
+        add("SMAA Baixo", "SMAA Low", "SMAA Bajo", "SMAA Низкий");
+        add("SMAA Médio", "SMAA Medium", "SMAA Medio", "SMAA Средний");
         add("SMAA (Leve)", "SMAA (Light)", "SMAA (Ligero)", "SMAA (Лёгкий)");
         add("SSAO (Oclusão Ambiental)", "SSAO (Ambient Occlusion)", "SSAO (Oclusión Ambiental)", "SSAO (Затенение окружения)");
         add("Sombreamento de contato em cantos e fendas (SAO nativo D3D9)", "Contact shading in corners and crevices (native D3D9 SAO)", "Sombreado de contacto en esquinas y grietas (SAO nativo D3D9)", "Контактные тени в углах и щелях (нативный D3D9 SAO)");
@@ -729,6 +739,8 @@ public final class LauncherI18n {
         add("Runa Nórdica", "Nordic Rune", "Runa Nórdica", "Нордская руна");
         add("Letra Rúnica", "Runic Letter", "Letra Rúnica", "Руническая буква");
         add("Ação Skyrim", "Skyrim Action", "Acción Skyrim", "Действие Skyrim");
+        add("Ilustrado Skyrim", "Skyrim Illustrated", "Ilustrado Skyrim", "Иллюстрация Skyrim");
+        add("Daédrico Dark", "Daedric Dark", "Daédrico Dark", "Даэдрик Dark");
         add("Controles restaurados para o padrão!", "Controls reset to defaults!", "¡Controles restaurados por defecto!", "Управление сброшено по умолчанию!");
         add("Layout de controles salvo!", "Controls layout saved!", "¡Diseño de controles guardado!", "Раскладка управления сохранена!");
 
@@ -1044,7 +1056,10 @@ public final class LauncherI18n {
         add("Mouse Físico OK", "Physical Mouse OK", "Ratón Físico OK", "Физ. мышь ОК");
         add("Genérico → Emulado Xbox", "Generic → Emulated Xbox", "Genérico → Emulado Xbox", "Обычный → Эмуляция Xbox");
         add("PlayStation (PS4/PS5) → Emulado como Xbox", "PlayStation (PS4/PS5) → Emulated as Xbox", "PlayStation (PS4/PS5) → Emulado como Xbox", "PlayStation (PS4/PS5) → Эмуляция Xbox");
-        add("Nintendo Switch → Emulado como Xbox", "Nintendo Switch → Emulated as Xbox", "Nintendo Switch → Emulado como Xbox", "Nintendo Switch → Эмуляция Xbox");
+        add("NS → Emulado como Xbox", "NS → Emulated as Xbox", "NS → Emulado como Xbox", "NS → Эмуляция Xbox");
+        add("NS → Xbox", "NS → Xbox", "NS → Xbox", "NS → Xbox");
+        add("PlayStation → Xbox", "PlayStation → Xbox", "PlayStation → Xbox", "PlayStation → Xbox");
+        add("Salvar", "Save", "Guardar", "Сохранить");
         add("Xbox (Nativo)", "Xbox (Native)", "Xbox (Nativo)", "Xbox (Нативный)");
         add("Controle Genérico → Emulado como Xbox", "Generic Controller → Emulated as Xbox", "Mando Genérico → Emulado como Xbox", "Обычный геймпад → Эмуляция Xbox");
         add("Sul (A / ✕)", "South (A / ✕)", "Sur (A / ✕)", "Низ (A / ✕)");
@@ -1388,18 +1403,18 @@ public final class LauncherI18n {
             "Полный (+ Pipes | UBO | MTE)");
 
         /* Button Icon Selector & GPU Driver */
-        add("Automático (PS → PlayStation | Switch → Nintendo | Demais → Original)",
-            "Automatic (PS → PlayStation | Switch → Nintendo | Others → Original)",
-            "Automático (PS → PlayStation | Switch → Nintendo | Otros → Original)",
-            "Автоматически (PS → PlayStation | Switch → Nintendo | Остальные → Оригинал)");
+        add("Automático (PS → PlayStation | NS → NS | Demais → Original)",
+            "Automatic (PS → PlayStation | NS → NS | Others → Original)",
+            "Automático (PS → PlayStation | NS → NS | Otros → Original)",
+            "Автоматически (PS → PlayStation | NS → NS | Остальные → Оригинал)");
         add("Xbox (Original do Jogo)",
             "Xbox (Original Game)",
             "Xbox (Original del Juego)",
             "Xbox (Оригинальные)");
-        add("Nintendo (B / A / Y / X)",
-            "Nintendo (B / A / Y / X)",
-            "Nintendo (B / A / Y / X)",
-            "Nintendo (B / A / Y / X)");
+        add("NS (B / A / Y / X)",
+            "NS (B / A / Y / X)",
+            "NS (B / A / Y / X)",
+            "NS (B / A / Y / X)");
         add("Xbox (Estilizado SKYRECOM — A / B / X / Y)",
             "Xbox (SKYRECOM Stylized — A / B / X / Y)",
             "Xbox (Estilizado SKYRECOM — A / B / X / Y)",

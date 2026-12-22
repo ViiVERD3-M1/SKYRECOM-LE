@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -136,6 +137,11 @@ public class VirtualGamepadView extends View {
     /* 5 Visual Button Themes/Shapes */
     public static final String[] BTN_SHAPE_LABELS = {
         "Redondo", "Quadrado", "Alt 1", "Alt 2", "Alt 3"
+    };
+
+    /* 4 Symbol Art Models (available across ALL 5 button themes & D-Pad) */
+    public static final String[] SYMBOL_MODE_LABELS = {
+        "Rúnico", "Ação Skyrim", "Ilustrado Skyrim", "Daédrico Dark"
     };
 
     /* Shared preferences keys (unified between Launcher & In-Game Drawer) */
@@ -312,7 +318,7 @@ public class VirtualGamepadView extends View {
         public boolean visible;
         public int colorIdx;      /* 0..COLOR_HEX.length-1 */
         public int shape;         /* 0..4 for buttons; 0..1 for analogs/dpad */
-        public int symbolMode;    /* 0 = rune/letter, 1 = Skyrim action icon */
+        public int symbolMode;    /* 0 = Rúnico, 1 = Ação Skyrim, 2 = Ilustrado Skyrim, 3 = Daédrico Dark */
         public int rotationDeg;   /* -180..+180 (buttons only) */
         public float sensitivity; /* 0.25..2.50 (analogs & lockpick dial) */
 
@@ -336,6 +342,11 @@ public class VirtualGamepadView extends View {
 
         public boolean isGamepadAssetBtn() {
             return kind == KIND_GAMEPAD_BTN && code >= ELEM_A && code <= ELEM_BACK;
+        }
+
+        public boolean supportsSymbolModes() {
+            return (kind == KIND_GAMEPAD_BTN && ((code >= ELEM_A && code <= ELEM_BACK) || code == ELEM_LTRT))
+                || kind == KIND_DPAD;
         }
 
         public boolean isTriggerLtRt() {
@@ -453,7 +464,10 @@ public class VirtualGamepadView extends View {
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF drawRect = new RectF();
     private final Path polyPath = new Path();
+    private final Path iconPath = new Path();
     private final PorterDuffColorFilter[] colorFilters = new PorterDuffColorFilter[COLOR_HEX.length];
+    private final PorterDuffColorFilter[] multiplyFilters = new PorterDuffColorFilter[COLOR_HEX.length];
+    private final SparseArray<PorterDuffColorFilter> dynamicSrcInFilters = new SparseArray<>();
 
     /* Touch Mouse input state for cursor menus */
     private boolean cursorMenuOpen = false;
@@ -573,6 +587,7 @@ public class VirtualGamepadView extends View {
         this.editMode = editMode;
         for (int i = 1; i < COLOR_HEX.length; i++) {
             colorFilters[i] = new PorterDuffColorFilter(COLOR_HEX[i], PorterDuff.Mode.SRC_IN);
+            multiplyFilters[i] = new PorterDuffColorFilter(COLOR_HEX[i], PorterDuff.Mode.MULTIPLY);
         }
         for (int p = 0; p < PROFILE_COUNT; p++) {
             profiles[p] = new ArrayList<>();
@@ -1070,7 +1085,7 @@ public class VirtualGamepadView extends View {
                     c.colorIdx = clampInt(o.optInt("c", 0), 0, COLOR_IDS.length - 1);
                     int maxSh = (c.isAnalogLike() || c.kind == KIND_DPAD) ? 1 : (BTN_SHAPE_LABELS.length - 1);
                     c.shape = clampInt(o.optInt("sh", 0), 0, maxSh);
-                    c.symbolMode = clampInt(o.optInt("sm", 0), 0, 1);
+                    c.symbolMode = clampInt(o.optInt("sm", 0), 0, SYMBOL_MODE_LABELS.length - 1);
                     c.rotationDeg = clampInt(o.optInt("r", 0), -180, 180);
                     c.sensitivity = clamp((float) o.optDouble("s", 1.0), 0.25f, 2.50f);
                     list.add(c);
@@ -2417,6 +2432,13 @@ public class VirtualGamepadView extends View {
 
     private int resolveThemeAccent(ControlItem c) {
         if (c.colorIdx > 0 && c.colorIdx < COLOR_HEX.length) return COLOR_HEX[c.colorIdx];
+        if (c.symbolMode == 3 && c.supportsSymbolModes()) return 0xFFDC2626; /* Daedric Dark Crimson */
+        if (c.symbolMode == 2 && c.supportsSymbolModes()) {
+            if (c.shape == 3) return 0xFFEF4444; /* Daedric */
+            if (c.shape == 4) return 0xFFFBBF24; /* Elven Gold */
+            if (c.shape == 2) return 0xFF7DD3FC; /* Nordic Frost */
+            return 0xFFE5C07B; /* Forged Skyrim Gold-Steel */
+        }
         if (c.shape == 3) return 0xFFEF4444; /* Daedric Crimson */
         if (c.shape == 4) return 0xFFFBBF24; /* Elven Gold */
         if (c.shape == 2) return 0xFF7DD3FC; /* Nordic Frost */
@@ -2429,26 +2451,31 @@ public class VirtualGamepadView extends View {
         return 0xFFE2E8F0;
     }
 
-    private void drawThemedVectorButton(Canvas canvas, ControlItem c, float x, float y, float hw, float hh, int alpha, boolean pressed) {
-        int accent = resolveThemeAccent(c);
-        int accentAlpha = (accent & 0x00FFFFFF) | ((Math.min(255, alpha + (pressed ? 35 : 0))) << 24);
-        int bgCol = (c.shape == 3) ? 0x001A090C : (c.shape == 4 ? 0x001C1608 : 0x000D141D);
-        int fillAlpha = Math.round(alpha * (pressed ? 0.85f : 0.62f));
-        fillPaint.setStyle(Paint.Style.FILL);
-        fillPaint.setColor(bgCol | (clampInt(fillAlpha, 24, 235) << 24));
+    private void drawThemedButtonFrame(Canvas canvas, int shape, int kind, int symbolMode,
+                                       float x, float y, float hw, float hh,
+                                       int accent, int alpha, boolean pressed) {
+        boolean daedricDark = (symbolMode == 3);
+        boolean illustrated = (symbolMode == 2);
+        int borderAlpha = Math.min(255, alpha + (pressed ? 35 : 0));
+        int accentAlpha = (accent & 0x00FFFFFF) | (borderAlpha << 24);
+        int secAlpha = (accent & 0x00FFFFFF) | (Math.round(borderAlpha * (daedricDark ? 0.45f : 0.62f)) << 24);
+        int shadowAlpha = Math.round(alpha * (daedricDark ? 0.52f : 0.34f));
+
+        /* Transparent interior at rest (never fills background with solid tint color!);
+         * subtle dark glass feedback ONLY when actively pressed. */
+        int pressBgAlpha = pressed ? Math.round(alpha * (daedricDark ? 0.32f : 0.22f)) : 0;
+        int pressBgCol = daedricDark ? 0x000A0507 : ((shape == 3) ? 0x0018080A : (shape == 4 ? 0x00181308 : 0x000A1018));
+
+        float sw = LauncherTheme.dp(getContext(), daedricDark ? (pressed ? 1.8f : 1.25f) : (pressed ? 2.2f : 1.55f));
+        float r = Math.min(hw, hh);
 
         strokePaint.setStyle(Paint.Style.STROKE);
-        strokePaint.setColor(accentAlpha);
-        float sw = LauncherTheme.dp(getContext(), pressed ? 2.2f : 1.5f);
-        strokePaint.setStrokeWidth(sw);
+        strokePaint.setStrokeCap(Paint.Cap.ROUND);
+        strokePaint.setStrokeJoin(Paint.Join.MITER);
 
-        canvas.save();
-        if (c.rotationDeg != 0) canvas.rotate(c.rotationDeg, x, y);
-
-        float r = Math.min(hw, hh);
-        if (c.shape == 3) {
-            /* Daedric: sharp chamfered obsidian octagon + inner crimson diamond accents */
-            float cut = r * 0.34f;
+        if (shape == 3) {
+            /* Alt 2 (Daedric): sharp chamfered octagon + inner twin rim */
+            float cut = r * (daedricDark ? 0.38f : 0.34f);
             polyPath.reset();
             polyPath.moveTo(x - hw + cut, y - hh);
             polyPath.lineTo(x + hw - cut, y - hh);
@@ -2459,11 +2486,21 @@ public class VirtualGamepadView extends View {
             polyPath.lineTo(x - hw, y + hh - cut);
             polyPath.lineTo(x - hw, y - hh + cut);
             polyPath.close();
-            canvas.drawPath(polyPath, fillPaint);
+            if (pressBgAlpha > 0) {
+                fillPaint.setStyle(Paint.Style.FILL);
+                fillPaint.setColor(pressBgCol | (pressBgAlpha << 24));
+                canvas.drawPath(polyPath, fillPaint);
+            }
+            strokePaint.setStrokeWidth(sw * 1.9f);
+            strokePaint.setColor(shadowAlpha << 24);
             canvas.drawPath(polyPath, strokePaint);
-            strokePaint.setStrokeWidth(sw * 0.55f);
-            float iCut = cut * 0.8f;
-            float ihw = hw - sw * 2.2f, ihh = hh - sw * 2.2f;
+            strokePaint.setStrokeWidth(sw);
+            strokePaint.setColor(accentAlpha);
+            canvas.drawPath(polyPath, strokePaint);
+
+            float inset = sw * (daedricDark ? 2.4f : 2.1f);
+            float ihw = Math.max(2f, hw - inset), ihh = Math.max(2f, hh - inset);
+            float iCut = cut * 0.78f;
             polyPath.reset();
             polyPath.moveTo(x - ihw + iCut, y - ihh);
             polyPath.lineTo(x + ihw - iCut, y - ihh);
@@ -2474,45 +2511,209 @@ public class VirtualGamepadView extends View {
             polyPath.lineTo(x - ihw, y + ihh - iCut);
             polyPath.lineTo(x - ihw, y - ihh + iCut);
             polyPath.close();
+            strokePaint.setStrokeWidth(sw * 0.55f);
+            strokePaint.setColor(secAlpha);
             canvas.drawPath(polyPath, strokePaint);
-        } else if (c.shape == 4) {
-            /* Elven: ornate double-ring golden filigree medallion */
+        } else if (shape == 4) {
+            /* Alt 3 (Elven): ornate double-ring filigree medallion */
             drawRect.set(x - hw, y - hh, x + hw, y + hh);
             float cr = Math.min(hw, hh);
-            canvas.drawRoundRect(drawRect, cr, cr, fillPaint);
+            if (pressBgAlpha > 0) {
+                fillPaint.setStyle(Paint.Style.FILL);
+                fillPaint.setColor(pressBgCol | (pressBgAlpha << 24));
+                canvas.drawRoundRect(drawRect, cr, cr, fillPaint);
+            }
+            strokePaint.setStrokeWidth(sw * 1.9f);
+            strokePaint.setColor(shadowAlpha << 24);
             canvas.drawRoundRect(drawRect, cr, cr, strokePaint);
-            strokePaint.setStrokeWidth(sw * 0.65f);
+            strokePaint.setStrokeWidth(sw);
+            strokePaint.setColor(accentAlpha);
+            canvas.drawRoundRect(drawRect, cr, cr, strokePaint);
             float inset = sw * 2.4f;
             drawRect.set(x - hw + inset, y - hh + inset, x + hw - inset, y + hh - inset);
+            strokePaint.setStrokeWidth(sw * 0.60f);
+            strokePaint.setColor(secAlpha);
             canvas.drawRoundRect(drawRect, Math.max(2f, cr - inset), Math.max(2f, cr - inset), strokePaint);
-        } else if (c.shape == 2) {
-            /* Nordic: forged steel rounded shield with cardinal diamond notches */
+            if (illustrated || daedricDark) {
+                /* Subtle cardinal filigree/obsidian points */
+                float tick = r * 0.14f;
+                strokePaint.setStrokeWidth(sw * 0.75f);
+                strokePaint.setColor(accentAlpha);
+                canvas.drawLine(x, y - hh - tick * 0.35f, x, y - hh + tick, strokePaint);
+                canvas.drawLine(x, y + hh - tick, x, y + hh + tick * 0.35f, strokePaint);
+            }
+        } else if (shape == 2) {
+            /* Alt 1 (Nordic): forged steel rounded shield with cardinal diamond notches */
             drawRect.set(x - hw, y - hh, x + hw, y + hh);
-            float cr = (c.kind == KIND_KEY_BTN) ? LauncherTheme.dp(getContext(), 7f) : r * 0.42f;
-            canvas.drawRoundRect(drawRect, cr, cr, fillPaint);
+            float cr = (kind == KIND_KEY_BTN) ? LauncherTheme.dp(getContext(), 7f) : r * 0.42f;
+            if (pressBgAlpha > 0) {
+                fillPaint.setStyle(Paint.Style.FILL);
+                fillPaint.setColor(pressBgCol | (pressBgAlpha << 24));
+                canvas.drawRoundRect(drawRect, cr, cr, fillPaint);
+            }
+            strokePaint.setStrokeWidth(sw * 1.9f);
+            strokePaint.setColor(shadowAlpha << 24);
             canvas.drawRoundRect(drawRect, cr, cr, strokePaint);
-            float dm = LauncherTheme.dp(getContext(), 2.8f);
+            strokePaint.setStrokeWidth(sw);
+            strokePaint.setColor(accentAlpha);
+            canvas.drawRoundRect(drawRect, cr, cr, strokePaint);
+            if (illustrated) {
+                float inset = sw * 2.2f;
+                drawRect.set(x - hw + inset, y - hh + inset, x + hw - inset, y + hh - inset);
+                strokePaint.setStrokeWidth(sw * 0.5f);
+                strokePaint.setColor(secAlpha);
+                canvas.drawRoundRect(drawRect, Math.max(2f, cr - inset), Math.max(2f, cr - inset), strokePaint);
+            }
+            float dm = LauncherTheme.dp(getContext(), daedricDark ? 2.6f : 2.9f);
+            fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setColor(accentAlpha);
-            canvas.drawCircle(x, y - hh, dm * 0.65f, fillPaint);
-            canvas.drawCircle(x, y + hh, dm * 0.65f, fillPaint);
+            if (daedricDark) {
+                /* Sharp angular Daedric diamond pips */
+                iconPath.reset();
+                iconPath.moveTo(x, y - hh - dm * 0.9f); iconPath.lineTo(x + dm * 0.65f, y - hh);
+                iconPath.lineTo(x, y - hh + dm * 0.9f); iconPath.lineTo(x - dm * 0.65f, y - hh); iconPath.close();
+                canvas.drawPath(iconPath, fillPaint);
+                iconPath.reset();
+                iconPath.moveTo(x, y + hh - dm * 0.9f); iconPath.lineTo(x + dm * 0.65f, y + hh);
+                iconPath.lineTo(x, y + hh + dm * 0.9f); iconPath.lineTo(x - dm * 0.65f, y + hh); iconPath.close();
+                canvas.drawPath(iconPath, fillPaint);
+            } else {
+                canvas.drawCircle(x, y - hh, dm * 0.65f, fillPaint);
+                canvas.drawCircle(x, y + hh, dm * 0.65f, fillPaint);
+            }
         } else {
-            /* Standard round (0) or rounded square (1) for keyboard keys */
+            /* Standard Round (0) or Rounded Square (1) */
             drawRect.set(x - hw, y - hh, x + hw, y + hh);
-            float cr = (c.shape == 0) ? r : LauncherTheme.dp(getContext(), 7f);
-            canvas.drawRoundRect(drawRect, cr, cr, fillPaint);
+            float cr = (shape == 0) ? r : LauncherTheme.dp(getContext(), daedricDark ? 5f : 8f);
+            if (pressBgAlpha > 0) {
+                fillPaint.setStyle(Paint.Style.FILL);
+                fillPaint.setColor(pressBgCol | (pressBgAlpha << 24));
+                canvas.drawRoundRect(drawRect, cr, cr, fillPaint);
+            }
+            strokePaint.setStrokeWidth(sw * 1.9f);
+            strokePaint.setColor(shadowAlpha << 24);
             canvas.drawRoundRect(drawRect, cr, cr, strokePaint);
+            strokePaint.setStrokeWidth(sw);
+            strokePaint.setColor(accentAlpha);
+            canvas.drawRoundRect(drawRect, cr, cr, strokePaint);
+            if (illustrated) {
+                /* Skyrim illustrated inner forged bevel ring */
+                float inset = sw * 2.2f;
+                drawRect.set(x - hw + inset, y - hh + inset, x + hw - inset, y + hh - inset);
+                strokePaint.setStrokeWidth(sw * 0.55f);
+                strokePaint.setColor(secAlpha);
+                canvas.drawRoundRect(drawRect, Math.max(2f, cr - inset), Math.max(2f, cr - inset), strokePaint);
+            } else if (daedricDark) {
+                /* Minimalist Daedric Dark razor corner ticks */
+                float tk = r * 0.16f;
+                strokePaint.setStrokeWidth(sw * 0.85f);
+                strokePaint.setColor(accentAlpha);
+                if (shape == 0) {
+                    canvas.drawLine(x - r * 0.92f, y, x - r * 0.76f, y, strokePaint);
+                    canvas.drawLine(x + r * 0.76f, y, x + r * 0.92f, y, strokePaint);
+                } else {
+                    canvas.drawLine(x - hw + tk * 0.4f, y - hh + tk * 0.4f, x - hw + tk * 1.3f, y - hh + tk * 0.4f, strokePaint);
+                    canvas.drawLine(x + hw - tk * 1.3f, y + hh - tk * 0.4f, x + hw - tk * 0.4f, y + hh - tk * 0.4f, strokePaint);
+                }
+            }
         }
+    }
 
-        String txt = (c.kind == KIND_KEY_BTN) ? c.label : shortGamepadLabel(c.code);
-        textPaint.setTextAlign(Paint.Align.CENTER);
-        textPaint.setTypeface(Typeface.SERIF);
-        textPaint.setFakeBoldText(true);
-        textPaint.setColor((pressed ? 0xFFFFFFFF : accent) & 0x00FFFFFF | (alpha << 24));
-        float ts = Math.min(hh * 0.85f,
-            (txt.length() >= 5 ? hw * 0.39f : (txt.length() >= 4 ? hw * 0.46f : hw * 0.72f)));
-        textPaint.setTextSize(Math.max(LauncherTheme.dp(getContext(), 9.5f), ts));
-        Paint.FontMetrics fm = textPaint.getFontMetrics();
-        canvas.drawText(txt, x, y - (fm.ascent + fm.descent) * 0.5f, textPaint);
+    private PorterDuffColorFilter getCachedSrcInFilter(int color) {
+        PorterDuffColorFilter f = dynamicSrcInFilters.get(color);
+        if (f == null) {
+            f = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+            dynamicSrcInFilters.put(color, f);
+        }
+        return f;
+    }
+
+    private String resolveIconAssetPath(int symbolMode, int code) {
+        String folder = (symbolMode == 1) ? "ui/vbtn/action_icons"
+                      : (symbolMode == 2 ? "ui/vbtn/illustrated" : "ui/vbtn/daedric_dark");
+        String key;
+        switch (code) {
+            case ELEM_A:       key = "a"; break;
+            case ELEM_B:       key = "b"; break;
+            case ELEM_X:       key = "x"; break;
+            case ELEM_Y:       key = "y"; break;
+            case ELEM_LB:      key = "lb"; break;
+            case ELEM_RB:      key = "rb"; break;
+            case ELEM_LT:      key = "lt"; break;
+            case ELEM_RT:      key = "rt"; break;
+            case ELEM_LTRT:    key = (symbolMode == 1) ? "x" : "ltrt"; break;
+            case ELEM_LS:      key = "l3"; break;
+            case ELEM_RS:      key = "r3"; break;
+            case ELEM_START:   key = "start"; break;
+            case ELEM_BACK:    key = "select"; break;
+            case ELEM_CONSOLE: key = "console"; break;
+            default:           key = "a"; break;
+        }
+        return folder + "/" + key + ".png";
+    }
+
+    private void drawStudioIconInFrame(Canvas canvas, Bitmap bmp, float x, float y, float halfSize,
+                                       int alpha, int symbolMode, int colorIdx, int monoAccent, boolean pressed) {
+        if (bmp == null) return;
+        bmpPaint.setAlpha(alpha);
+        if (symbolMode == 1) {
+            int col = pressed ? 0xFFFFFFFF : monoAccent;
+            bmpPaint.setColorFilter(getCachedSrcInFilter(col));
+        } else if (colorIdx > 0 && colorIdx < multiplyFilters.length) {
+            bmpPaint.setColorFilter(multiplyFilters[colorIdx]);
+        } else {
+            bmpPaint.setColorFilter(null);
+        }
+        drawRect.set(x - halfSize, y - halfSize, x + halfSize, y + halfSize);
+        canvas.drawBitmap(bmp, null, drawRect, bmpPaint);
+    }
+
+    private void drawThemedDpadArm(Canvas canvas, ControlItem c, float x, float y, float r,
+                                   int dir, int alpha, boolean pressed) {
+        int accent = resolveThemeAccent(c);
+        int frameShape = ((c.shape & 1) == 0) ? 0 : 2; /* 0=Redondo, 1=Alt 1 (Nordic) */
+        canvas.save();
+        if (c.rotationDeg != 0) canvas.rotate(c.rotationDeg, x, y);
+        drawThemedButtonFrame(canvas, frameShape, KIND_DPAD, c.symbolMode, x, y, r, r, accent, alpha, pressed);
+
+        float deg = (dir == 0) ? 0f : (dir == 1 ? 180f : (dir == 2 ? -90f : 90f));
+        canvas.rotate(deg, x, y);
+        String folder = (c.symbolMode == 2) ? "ui/vbtn/illustrated" : "ui/vbtn/daedric_dark";
+        Bitmap bmp = LauncherTheme.loadAssetBitmap(getContext(), folder + "/dpad_up.png");
+        drawStudioIconInFrame(canvas, bmp, x, y, r * 0.66f, alpha, c.symbolMode, c.colorIdx, accent, pressed);
+        canvas.restore();
+    }
+
+    private void drawThemedVectorButton(Canvas canvas, ControlItem c, float x, float y, float hw, float hh, int alpha, boolean pressed) {
+        int accent = resolveThemeAccent(c);
+        int glyphCol = pressed ? 0xFFFFFFFF : accent;
+
+        canvas.save();
+        if (c.rotationDeg != 0) canvas.rotate(c.rotationDeg, x, y);
+
+        drawThemedButtonFrame(canvas, c.shape, c.kind, c.symbolMode, x, y, hw, hh, accent, alpha, pressed);
+
+        float r = Math.min(hw, hh);
+        if (c.kind == KIND_GAMEPAD_BTN && c.supportsSymbolModes() && c.symbolMode >= 1) {
+            Bitmap iconBmp = LauncherTheme.loadAssetBitmap(getContext(), resolveIconAssetPath(c.symbolMode, c.code));
+            float iconHalf = r * (c.symbolMode == 2 ? 0.69f : (c.symbolMode == 3 ? 0.67f : 0.60f));
+            drawStudioIconInFrame(canvas, iconBmp, x, y, iconHalf, alpha, c.symbolMode, c.colorIdx, accent, pressed);
+        } else {
+            String txt = (c.kind == KIND_KEY_BTN) ? c.label : shortGamepadLabel(c.code);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTypeface(Typeface.SERIF);
+            textPaint.setFakeBoldText(true);
+            float ts = Math.min(hh * 0.85f,
+                (txt.length() >= 5 ? hw * 0.39f : (txt.length() >= 4 ? hw * 0.46f : hw * 0.72f)));
+            textPaint.setTextSize(Math.max(LauncherTheme.dp(getContext(), 9.5f), ts));
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float ty = y - (fm.ascent + fm.descent) * 0.5f;
+            /* Crisp dark drop shadow for transparent button legibility */
+            textPaint.setColor(Math.round(alpha * 0.45f) << 24);
+            canvas.drawText(txt, x + LauncherTheme.dp(getContext(), 0.8f), ty + LauncherTheme.dp(getContext(), 0.9f), textPaint);
+            textPaint.setColor((glyphCol & 0x00FFFFFF) | (alpha << 24));
+            canvas.drawText(txt, x, ty, textPaint);
+        }
 
         canvas.restore();
     }
@@ -2743,15 +2944,22 @@ public class VirtualGamepadView extends View {
             } else if (c.kind == KIND_DPAD) {
                 float arm = r * 0.54f;
                 float btnR = r * 0.42f;
-                drawBitmapCentered(canvas, LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, "dpad_up")),
-                    x, y - arm, btnR, btnR, ((dpadMask & XI_DPAD_UP) != 0) ? 255 : alpha, c.colorIdx, c.rotationDeg);
-                drawBitmapCentered(canvas, LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, "dpad_down")),
-                    x, y + arm, btnR, btnR, ((dpadMask & XI_DPAD_DOWN) != 0) ? 255 : alpha, c.colorIdx, c.rotationDeg);
-                drawBitmapCentered(canvas, LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, "dpad_left")),
-                    x - arm, y, btnR, btnR, ((dpadMask & XI_DPAD_LEFT) != 0) ? 255 : alpha, c.colorIdx, c.rotationDeg);
-                drawBitmapCentered(canvas, LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, "dpad_right")),
-                    x + arm, y, btnR, btnR, ((dpadMask & XI_DPAD_RIGHT) != 0) ? 255 : alpha, c.colorIdx, c.rotationDeg);
-            } else if (c.kind == KIND_GAMEPAD_BTN && c.shape <= 1) {
+                if (c.symbolMode >= 2) {
+                    drawThemedDpadArm(canvas, c, x, y - arm, btnR, 0, ((dpadMask & XI_DPAD_UP) != 0) ? 255 : alpha, (dpadMask & XI_DPAD_UP) != 0);
+                    drawThemedDpadArm(canvas, c, x, y + arm, btnR, 1, ((dpadMask & XI_DPAD_DOWN) != 0) ? 255 : alpha, (dpadMask & XI_DPAD_DOWN) != 0);
+                    drawThemedDpadArm(canvas, c, x - arm, y, btnR, 2, ((dpadMask & XI_DPAD_LEFT) != 0) ? 255 : alpha, (dpadMask & XI_DPAD_LEFT) != 0);
+                    drawThemedDpadArm(canvas, c, x + arm, y, btnR, 3, ((dpadMask & XI_DPAD_RIGHT) != 0) ? 255 : alpha, (dpadMask & XI_DPAD_RIGHT) != 0);
+                } else {
+                    drawBitmapCentered(canvas, LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, "dpad_up")),
+                        x, y - arm, btnR, btnR, ((dpadMask & XI_DPAD_UP) != 0) ? 255 : alpha, c.colorIdx, c.rotationDeg);
+                    drawBitmapCentered(canvas, LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, "dpad_down")),
+                        x, y + arm, btnR, btnR, ((dpadMask & XI_DPAD_DOWN) != 0) ? 255 : alpha, c.colorIdx, c.rotationDeg);
+                    drawBitmapCentered(canvas, LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, "dpad_left")),
+                        x - arm, y, btnR, btnR, ((dpadMask & XI_DPAD_LEFT) != 0) ? 255 : alpha, c.colorIdx, c.rotationDeg);
+                    drawBitmapCentered(canvas, LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, "dpad_right")),
+                        x + arm, y, btnR, btnR, ((dpadMask & XI_DPAD_RIGHT) != 0) ? 255 : alpha, c.colorIdx, c.rotationDeg);
+                }
+            } else if (c.kind == KIND_GAMEPAD_BTN && c.shape <= 1 && c.symbolMode <= 1 && c.code != ELEM_LTRT) {
                 Bitmap bmp = LauncherTheme.loadAssetBitmap(getContext(), resolveAssetPath(c, ""));
                 if (bmp != null) {
                     drawBitmapCentered(canvas, bmp, x, y, hw, hh, alpha, c.colorIdx, c.rotationDeg);
@@ -2759,7 +2967,7 @@ public class VirtualGamepadView extends View {
                     drawThemedVectorButton(canvas, c, x, y, hw, hh, alpha, pressed);
                 }
             } else {
-                /* Nordic (2) / Daedric (3) / Elven (4) themed gamepad buttons AND all keyboard shortcut buttons */
+                /* All 5 themes with Skyrim Action / Illustrated Skyrim / Daedric Dark models, Nordic/Daedric/Elven Runic, and keyboard shortcut buttons */
                 drawThemedVectorButton(canvas, c, x, y, hw, hh, alpha, pressed);
             }
 

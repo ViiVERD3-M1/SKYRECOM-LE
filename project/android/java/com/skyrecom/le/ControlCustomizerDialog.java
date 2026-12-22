@@ -64,7 +64,7 @@ public final class ControlCustomizerDialog {
     private LinearLayout shapeRow1, shapeRow2;
     private final Button[] shapeBtns = new Button[VirtualGamepadView.BTN_SHAPE_LABELS.length];
     private LinearLayout modeGroup, rotGroup, sensGroup;
-    private Button btnModeRune, btnModeAction;
+    private final Button[] modeBtns = new Button[VirtualGamepadView.SYMBOL_MODE_LABELS.length];
     private Button btnDupItem, btnRemoveItem;
 
     private boolean syncing = false;
@@ -516,8 +516,13 @@ public final class ControlCustomizerDialog {
                 if (c == null) return;
                 c.shape = sIdx;
                 refreshShapeChips(c);
-                boolean isPngGamepad = c.isGamepadAssetBtn() && c.shape <= 1;
-                modeGroup.setVisibility(isPngGamepad ? View.VISIBLE : View.GONE);
+                boolean hasSymbols = c.supportsSymbolModes();
+                modeGroup.setVisibility(hasSymbols ? View.VISIBLE : View.GONE);
+                if (hasSymbols) {
+                    for (int m = 0; m < modeBtns.length; m++) {
+                        styleToggleChip(modeBtns[m], c.symbolMode == m);
+                    }
+                }
                 editorView.invalidate();
             });
             shapeBtns[s] = sb;
@@ -533,39 +538,40 @@ public final class ControlCustomizerDialog {
         r2lp.topMargin = dp(4);
         visualPropsGroup.addView(shapeRow2, r2lp);
 
-        /* Symbol Mode (Gamepad PNG buttons only) */
+        /* Symbol Mode (ALL 5 button themes & D-Pad: Rúnico, Ação Skyrim, Ilustrado Skyrim, Daédrico Dark) */
         modeGroup = new LinearLayout(activity);
         modeGroup.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams mglp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mglp.topMargin = dp(6);
         modeGroup.addView(makeLabel("Símbolo"));
-        LinearLayout modeRow = new LinearLayout(activity);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnModeRune = makeToggleChip("Rúnico");
-        btnModeAction = makeToggleChip("Ação Skyrim");
-        btnModeRune.setOnClickListener(v -> {
-            VirtualGamepadView.ControlItem c = editorView.getSelectedItem();
-            if (c == null) return;
-            c.symbolMode = 0;
-            styleToggleChip(btnModeRune, true);
-            styleToggleChip(btnModeAction, false);
-            editorView.invalidate();
-        });
-        btnModeAction.setOnClickListener(v -> {
-            VirtualGamepadView.ControlItem c = editorView.getSelectedItem();
-            if (c == null) return;
-            c.symbolMode = 1;
-            styleToggleChip(btnModeRune, false);
-            styleToggleChip(btnModeAction, true);
-            editorView.invalidate();
-        });
-        modeRow.addView(btnModeRune, new LinearLayout.LayoutParams(0, dp(26), 1f));
-        LinearLayout.LayoutParams mr2 = new LinearLayout.LayoutParams(0, dp(26), 1f);
-        mr2.leftMargin = dp(4);
-        modeRow.addView(btnModeAction, mr2);
-        LinearLayout.LayoutParams mrp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mrp.topMargin = dp(3);
-        modeGroup.addView(modeRow, mrp);
+        LinearLayout modeRow1 = new LinearLayout(activity);
+        modeRow1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout modeRow2 = new LinearLayout(activity);
+        modeRow2.setOrientation(LinearLayout.HORIZONTAL);
+        for (int m = 0; m < VirtualGamepadView.SYMBOL_MODE_LABELS.length; m++) {
+            final int mIdx = m;
+            Button mb = makeToggleChip(VirtualGamepadView.SYMBOL_MODE_LABELS[m]);
+            mb.setOnClickListener(v -> {
+                VirtualGamepadView.ControlItem c = editorView.getSelectedItem();
+                if (c == null) return;
+                c.symbolMode = mIdx;
+                for (int k = 0; k < modeBtns.length; k++) {
+                    styleToggleChip(modeBtns[k], k == mIdx);
+                }
+                editorView.invalidate();
+            });
+            modeBtns[m] = mb;
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, dp(26), 1f);
+            if ((m & 1) == 1) mlp.leftMargin = dp(4);
+            if (m < 2) modeRow1.addView(mb, mlp);
+            else modeRow2.addView(mb, mlp);
+        }
+        LinearLayout.LayoutParams mrp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mrp1.topMargin = dp(3);
+        modeGroup.addView(modeRow1, mrp1);
+        LinearLayout.LayoutParams mrp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mrp2.topMargin = dp(4);
+        modeGroup.addView(modeRow2, mrp2);
         visualPropsGroup.addView(modeGroup, mglp);
 
         /* Rotation (buttons only) */
@@ -646,11 +652,12 @@ public final class ControlCustomizerDialog {
         refreshShapeChips(c);
 
         boolean analogLike = c.isAnalogLike();
-        boolean isPngGamepad = c.isGamepadAssetBtn() && c.shape <= 1;
-        modeGroup.setVisibility(isPngGamepad ? View.VISIBLE : View.GONE);
-        if (isPngGamepad) {
-            styleToggleChip(btnModeRune, c.symbolMode == 0);
-            styleToggleChip(btnModeAction, c.symbolMode == 1);
+        boolean hasSymbols = c.supportsSymbolModes();
+        modeGroup.setVisibility(hasSymbols ? View.VISIBLE : View.GONE);
+        if (hasSymbols) {
+            for (int m = 0; m < modeBtns.length; m++) {
+                styleToggleChip(modeBtns[m], c.symbolMode == m);
+            }
         }
 
         rotGroup.setVisibility(analogLike ? View.GONE : View.VISIBLE);

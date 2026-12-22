@@ -22,6 +22,7 @@ import android.util.TypedValue;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.RelativeLayout;
 import android.widget.TextView;
 
 import java.io.BufferedReader;
@@ -227,17 +228,47 @@ public class DeviceTelemetryMonitor {
 
         if (overlayView != null) {
             overlayView.setTextSize(TypedValue.COMPLEX_UNIT_SP, SIZE_SP[getSizeIndex(context)]);
+            if (showPerCore) {
+                overlayView.setSingleLine(false);
+                overlayView.setMaxLines(2);
+            } else {
+                overlayView.setSingleLine(true);
+                overlayView.setMaxLines(1);
+            }
+            if ((showBat || showWatts) && running && !batteryReceiverRegistered) {
+                try {
+                    Intent st = context.registerReceiver(batteryReceiver, batteryFilter);
+                    batteryReceiverRegistered = true;
+                    if (st != null) {
+                        int tenths = st.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                        if (tenths > 0) cachedBatteryTempC = tenths / 10.0f;
+                        int mv = st.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+                        if (mv > 0) cachedBatteryVoltageMv = mv;
+                    }
+                } catch (Throwable ignored) {}
+            }
             boolean any = isEnabled(context) && (showFps || showGpu || showCpu || showPerCore || showRam || showWatts || showBat);
             overlayView.setVisibility(any ? View.VISIBLE : View.GONE);
             if (any && running) updateMetrics();
+            overlayView.requestLayout();
+            overlayView.invalidate();
+            if (overlayView.getParent() instanceof View) {
+                ((View) overlayView.getParent()).invalidate();
+            }
         }
+    }
+
+    public boolean isAttached() {
+        return overlayView != null && overlayView.getParent() != null;
     }
 
     public void detach() {
         pause();
         if (overlayView != null) {
             if (overlayView.getParent() instanceof ViewGroup) {
-                ((ViewGroup) overlayView.getParent()).removeView(overlayView);
+                ViewGroup p = (ViewGroup) overlayView.getParent();
+                p.removeView(overlayView);
+                p.invalidate();
             }
             overlayView = null;
         }
@@ -245,17 +276,27 @@ public class DeviceTelemetryMonitor {
 
     public TextView attachTo(final ViewGroup parent) {
         if (parent == null || !isEnabled(context)) return null;
-        if (!showFps && !showGpu && !showCpu && !showPerCore && !showRam && !showWatts && !showBat) return null;
+        boolean anyMetric = (showFps || showGpu || showCpu || showPerCore || showRam || showWatts || showBat);
 
         final float density = context.getResources().getDisplayMetrics().density;
         final int padH = Math.round(8f * density);
         final int padV = Math.round(4f * density);
 
         TextView tv = new TextView(parent.getContext());
-        tv.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (parent instanceof RelativeLayout) {
+            RelativeLayout.LayoutParams rlp = new RelativeLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+            rlp.addRule(RelativeLayout.ALIGN_PARENT_LEFT);
+            tv.setLayoutParams(rlp);
+        } else {
+            tv.setLayoutParams(new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
         tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tv.setTextColor(Color.WHITE);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, SIZE_SP[getSizeIndex(context)]);
         if (showPerCore) {
             tv.setSingleLine(false);
@@ -274,14 +315,22 @@ public class DeviceTelemetryMonitor {
         tv.setBackground(bg);
 
         tv.setText("...");
+        tv.setVisibility(anyMetric ? View.VISIBLE : View.GONE);
 
         final float savedX = prefs.getFloat(KEY_POS_X, -1f);
         final float savedY = prefs.getFloat(KEY_POS_Y, -1f);
         final float defaultMargin = 14f * density;
+        final float initX = savedX >= 0f ? savedX : defaultMargin;
+        final float initY = savedY >= 0f ? savedY : defaultMargin;
+        if (parent.getWidth() > 0 && parent.getHeight() > 0) {
+            tv.setX(initX);
+            tv.setY(initY);
+        }
         tv.post(() -> {
-            float x = savedX >= 0f ? savedX : defaultMargin;
-            float y = savedY >= 0f ? savedY : defaultMargin;
-            clampAndPosition(tv, parent, x, y);
+            clampAndPosition(tv, parent, initX, initY);
+            tv.requestLayout();
+            tv.invalidate();
+            parent.invalidate();
         });
         tv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or_, ob) -> {
             if ((r - l) != (or_ - ol) || (b - t) != (ob - ot)) {
@@ -324,6 +373,9 @@ public class DeviceTelemetryMonitor {
 
         parent.addView(tv);
         tv.bringToFront();
+        tv.requestLayout();
+        parent.requestLayout();
+        parent.invalidate();
         this.overlayView = tv;
         return tv;
     }
@@ -363,7 +415,15 @@ public class DeviceTelemetryMonitor {
         lastPresentCount = readPresentCountSafe();
         lastFpsMs = lastWallMs;
         handler.removeCallbacks(pollTask);
-        handler.post(pollTask);
+        if (overlayView.getVisibility() == View.VISIBLE) {
+            updateMetrics();
+            overlayView.requestLayout();
+            overlayView.invalidate();
+            if (overlayView.getParent() instanceof View) {
+                ((View) overlayView.getParent()).invalidate();
+            }
+        }
+        handler.postDelayed(pollTask, POLL_INTERVAL_MS);
     }
 
     public void pause() {
@@ -432,6 +492,7 @@ public class DeviceTelemetryMonitor {
             }
         }
         overlayView.setText(sb);
+        overlayView.invalidate();
     }
 
     private static long readPresentCountSafe() {

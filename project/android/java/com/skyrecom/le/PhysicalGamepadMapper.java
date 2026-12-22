@@ -757,7 +757,7 @@ public final class PhysicalGamepadMapper {
             return "PlayStation (PS4/PS5) → Emulado como Xbox";
         }
         if (vid == 0x057E || low.contains("nintendo") || low.contains("pro controller") || low.contains("joy-con") || low.contains("switch")) {
-            return "Nintendo Switch → Emulado como Xbox";
+            return "NS → Emulado como Xbox";
         }
         if (vid == 0x045E || low.contains("xbox") || low.contains("microsoft")) {
             return "Xbox (Nativo)";
