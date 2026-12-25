@@ -757,6 +757,49 @@ int skyrecom_memory_is_writable(skyrecom_gva_t va, uint32_t size) {
     return 1;
 }
 
+uint32_t skyrecom_memory_query_perm_span(skyrecom_gva_t page_va, uint32_t max_bytes,
+                                         int* out_r, int* out_w) {
+    if (out_r) *out_r = 0;
+    if (out_w) *out_w = 0;
+    if (__builtin_expect(g_mem_base == 0 || max_bytes < 0x1000u, 0)) return 0u;
+    uint32_t p0 = page_va >> 12;
+    if (__builtin_expect(p0 >= MEM_PAGE_COUNT, 0)) return 0u;
+    uint32_t max_pages = max_bytes >> 12;
+    uint32_t p_end = (max_pages > MEM_PAGE_COUNT - p0) ? MEM_PAGE_COUNT : (p0 + max_pages);
+
+    uint8_t base_bits = (page_va < SKYRECOM_MIN_VALID_VA)
+                        ? 0u
+                        : __atomic_load_n(&s_page_perm[p0], __ATOMIC_ACQUIRE);
+    if (out_r) *out_r = (base_bits & MEM_PERM_READ) ? 1 : 0;
+    if (out_w) *out_w = (base_bits & MEM_PERM_WRITE) ? 1 : 0;
+
+    if (page_va < SKYRECOM_MIN_VALID_VA) {
+        uint32_t min_p = SKYRECOM_MIN_VALID_VA >> 12;
+        uint32_t stop_p = (min_p < p_end) ? min_p : p_end;
+        return (stop_p - p0) << 12;
+    }
+
+    uint32_t p = p0 + 1u;
+    /* Align to 8-byte boundary for 64-bit word scanning (8 pages / 32 KiB per iteration) */
+    while (p < p_end && (p & 7u) != 0u) {
+        if (s_page_perm[p] != base_bits) return (p - p0) << 12;
+        ++p;
+    }
+    if (p + 8u <= p_end) {
+        uint64_t want8 = (uint64_t)base_bits * 0x0101010101010101ULL;
+        while (p + 8u <= p_end) {
+            uint64_t w8;
+            memcpy(&w8, &s_page_perm[p], 8);
+            if (w8 != want8) break;
+            p += 8u;
+        }
+    }
+    while (p < p_end && s_page_perm[p] == base_bits) {
+        ++p;
+    }
+    return (p - p0) << 12;
+}
+
 DWORD skyrecom_memory_query_protect(skyrecom_gva_t va) {
     if (g_mem_base == 0 || va < SKYRECOM_MIN_VALID_VA) return PAGE_NOACCESS;
     mem_lock();

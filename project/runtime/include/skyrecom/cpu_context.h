@@ -86,7 +86,7 @@ typedef struct SKYRECOM_CACHELINE_ALIGN _SKYRECOM_CPU_CONTEXT {
     uint16_t seg_gs;
     uint16_t seg_ss;
     uint16_t fpu_cw;
-    uint16_t _pad0;
+    uint16_t fpu_sw;
     uint32_t es_base;
     uint32_t cs_base;
     uint32_t ds_base;

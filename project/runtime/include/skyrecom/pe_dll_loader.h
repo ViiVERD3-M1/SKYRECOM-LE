@@ -83,6 +83,8 @@ const skyrecom_guest_dll_t* skyrecom_pe_dll_get_info(uint32_t base_va);
 const skyrecom_guest_dll_t* skyrecom_pe_dll_find_by_va(uint32_t va);
 int      skyrecom_pe_dll_is_loaded_handle(uint32_t hmod);
 int      skyrecom_pe_dll_is_exec_va(uint32_t va);
+int      skyrecom_pe_dll_exec_span_fast(uint32_t va, uint32_t* out_next_boundary);
+uint32_t skyrecom_pe_dll_find_image_base_fast(uint32_t va);
 uint32_t skyrecom_pe_dll_get_count(void);
 uint32_t skyrecom_pe_dll_enum_handles(uint32_t* out_handles, uint32_t max_count);
 

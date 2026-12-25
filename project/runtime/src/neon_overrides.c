@@ -36,6 +36,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#if defined(__ANDROID__)
+#include <zlib.h>
+#define SKYRECOM_HAS_NATIVE_ZLIB 1
+#else
+#define SKYRECOM_HAS_NATIVE_ZLIB 0
+#endif
 
 #if defined(__aarch64__) && !defined(_WIN32) && defined(SKYRECOM_PINNED_REGS)
 #define OV_MEM_BASE (g_skyrecom_reg_mem)
@@ -100,10 +106,78 @@ OV_DECL_AOT(sub_00B4A7E0_orig);
 OV_DECL_AOT(sub_00B4A8E0_orig);
 OV_DECL_AOT(sub_00CDA260_orig);
 OV_DECL_AOT(sub_00A4DCF0_orig);
+OV_DECL_AOT(sub_00A49B80_orig);
+OV_DECL_AOT(sub_00A4F0F0_orig);
+OV_DECL_AOT(sub_00A49530_orig);
+OV_DECL_AOT(sub_00A51C20_orig);
+OV_DECL_AOT(sub_00A511B0_orig);
+OV_DECL_AOT(sub_00A51280_orig);
+OV_DECL_AOT(sub_00F52317_orig);
+OV_DECL_AOT(sub_00F52591_orig);
+OV_DECL_AOT(sub_00CB1E80_orig);
 OV_DECL_AOT(sub_004A81B0);
+OV_DECL_AOT(sub_006A67E0);
+OV_DECL_AOT(sub_00AD2270);
 OV_DECL_AOT(sub_00CAFEE0);
 OV_DECL_AOT(sub_00CAF950);
 OV_DECL_AOT(sub_00CAFDF0);
+OV_DECL_AOT(sub_00CB1B90);
+OV_DECL_AOT(sub_00CD7C20);
+OV_DECL_AOT(sub_00D822B0);
+OV_DECL_AOT(sub_00CEC590);
+/* Wave 19 callees & fallback */
+OV_DECL_AOT(sub_0074FFC0_orig);
+OV_DECL_AOT(sub_00401710);
+OV_DECL_AOT(sub_00AB5370);
+OV_DECL_AOT(sub_00AC4970);
+OV_DECL_AOT(sub_00A4A5D0);
+OV_DECL_AOT(sub_00A4A570);
+OV_DECL_AOT(sub_00B19BA0);
+OV_DECL_AOT(sub_00B19EB0);
+OV_DECL_AOT(sub_00B19BE0);
+OV_DECL_AOT(sub_00CB6470);
+OV_DECL_AOT(sub_00AAF450);
+OV_DECL_AOT(sub_00CB1B40);
+OV_DECL_AOT(sub_0043C670);
+OV_DECL_AOT(sub_00B1FBA0);
+OV_DECL_AOT(sub_00B07B50);
+OV_DECL_AOT(sub_00C7A920);
+OV_DECL_AOT(sub_00C76560);
+OV_DECL_AOT(sub_0040A6B0);
+OV_DECL_AOT(sub_00406430);
+OV_DECL_AOT(sub_00406380);
+OV_DECL_AOT(sub_00406580);
+OV_DECL_AOT(sub_00691B30);
+OV_DECL_AOT(sub_004C1610);
+OV_DECL_AOT(sub_00C6C5A0);
+OV_DECL_AOT(sub_00A48D60);
+OV_DECL_AOT(sub_00A487B0);
+OV_DECL_AOT(sub_00A49B40);
+OV_DECL_AOT(sub_00A49B60);
+OV_DECL_AOT(sub_00A49B50);
+OV_DECL_AOT(sub_00A49AF0);
+OV_DECL_AOT(sub_00A49AE0);
+OV_DECL_AOT(sub_00A49D90);
+OV_DECL_AOT(sub_00571340);
+OV_DECL_AOT(sub_00571370);
+OV_DECL_AOT(sub_008299E0);
+OV_DECL_AOT(sub_00630070);
+OV_DECL_AOT(sub_007B0480);
+OV_DECL_AOT(sub_00F520BC);
+
+static inline uint8_t ov_rd8(uintptr_t base, uint32_t va) {
+    return *(const uint8_t*)(base + (uintptr_t)va);
+}
+
+static inline void ov_wr8(uintptr_t base, uint32_t va, uint8_t v) {
+    *(uint8_t*)(base + (uintptr_t)va) = v;
+}
+
+static inline uint16_t ov_rd16(uintptr_t base, uint32_t va) {
+    uint16_t v;
+    memcpy(&v, (const void*)(base + (uintptr_t)va), 2);
+    return v;
+}
 
 static inline uint32_t ov_rd32(uintptr_t base, uint32_t va) {
     uint32_t v;
@@ -738,17 +812,9 @@ static inline void ov_body_sub_0040A4B0(void) {
     SKYRECOM_REG_ESP(ctx) += 4u;
 }
 
-/* 17. sub_00AD21B0 — NiBound::Update(const NiBound& src, const NiTransform& xform) [__thiscall, ret 8] */
-static inline void ov_leaf_sub_00AD21B0(skyrecom_gpr8_t* const ctx) {
-    const uintptr_t base = OV_MEM_BASE;
-    const uint32_t dst_va = SKYRECOM_REG_ECX(ctx);
-    const uint32_t src_va = ov_rd32(base, SKYRECOM_REG_ESP(ctx) + 4u);
-    const uint32_t xf_va  = ov_rd32(base, SKYRECOM_REG_ESP(ctx) + 8u);
-
-    const float* s  = (const float*)(base + (uintptr_t)src_va);
-    const float* xf = (const float*)(base + (uintptr_t)xf_va);
-    float*       d  = (float*)(base + (uintptr_t)dst_va);
-
+static __attribute__((always_inline)) inline void ov_nibound_update_inline(
+    float* const d, const float* const s, const float* const xf)
+{
     const float sx = s[0], sy = s[1], sz = s[2], sr = s[3];
     const float sc = xf[12];
 #if SKYRECOM_HAS_NEON
@@ -771,6 +837,18 @@ static inline void ov_leaf_sub_00AD21B0(skyrecom_gpr8_t* const ctx) {
     d[2] = rz * sc + xf[11];
     d[3] = sr * sc;
 #endif
+}
+
+/* 17. sub_00AD21B0 — NiBound::Update(const NiBound& src, const NiTransform& xform) [__thiscall, ret 8] */
+static inline void ov_leaf_sub_00AD21B0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t dst_va = SKYRECOM_REG_ECX(ctx);
+    const uint32_t src_va = ov_rd32(base, SKYRECOM_REG_ESP(ctx) + 4u);
+    const uint32_t xf_va  = ov_rd32(base, SKYRECOM_REG_ESP(ctx) + 8u);
+
+    ov_nibound_update_inline((float*)(base + (uintptr_t)dst_va),
+                             (const float*)(base + (uintptr_t)src_va),
+                             (const float*)(base + (uintptr_t)xf_va));
 
     SKYRECOM_REG_ESP(ctx) += 12u;
 }
@@ -2161,8 +2239,10 @@ static inline void ov_leaf_sub_0040A760(skyrecom_gpr8_t* const ctx) {
 }
 
 /* 47. sub_0040A8A0 — BaseExtraList::GetByType(uint32_t type) (__thiscall, ret 4) [alias-hook]
- *   9.71% of 6 SkyrimMain threads! Eliminates unlifted RECOMP_ICALL(0x0040A660) on TLS cache hits
- *   and fast-exits bit-absent queries in 4 instructions. Falls back to sub_0040A8A0_orig on miss. */
+ *   Wave 19 upgrade: handles BOTH TLS cache hits AND lock + linked-list miss walk natively with a
+ *   2-slot lock-free PIC on node->vtable[4] (eliminates 0.60% Workers in sub_0040A8A0_orig!). */
+static uint64_t s_40a8a0_s0 = 0u, s_40a8a0_s1 = 0u;
+
 static inline void ov_body_sub_0040A8A0(void) {
     SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
     const uintptr_t base = OV_MEM_BASE;
@@ -2187,24 +2267,72 @@ static inline void ov_body_sub_0040A8A0(void) {
         SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
         return;
     }
-    /* Fast TLS ExtraData cache lookup (inlines sub_0040A660 valid-generation fast path) */
+    /* Fast TLS ExtraData cache lookup */
     const uint32_t tls_idx = ov_rd32(base, 0x01BBEB54u);
     const uint32_t tls_arr = ov_rd32(base, ctx->fs_base + 0x2Cu);
     if (__builtin_expect(tls_arr != 0u, 1)) {
         const uint32_t tls_block = ov_rd32(base, tls_arr + tls_idx * 4u);
-        if (__builtin_expect(tls_block != 0u &&
-                             ov_rd32(base, tls_block + 0x08u) == self_va &&
-                             ov_rd32(base, tls_block + 0x0Cu) == ov_rd32(base, 0x012E32BCu) &&
-                             type <= 0xB3u, 1)) {
-            const uint32_t cached = ov_rd32(base, tls_block + type * 4u + 0x10u);
-            if (__builtin_expect(cached != 0u, 1)) {
-                SKYRECOM_REG_EAX(ctx) = cached;
-                SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+        if (__builtin_expect(tls_block != 0u && ov_rd32(base, tls_block + 0x08u) == self_va, 0)) {
+            if (__builtin_expect(ov_rd32(base, tls_block + 0x0Cu) != ov_rd32(base, 0x012E32BCu), 0)) {
+                /* Rare generation rollover: let _orig call sub_0040A660 to clear TLS cache */
+                OV_CALL_AOT(sub_0040A8A0_orig);
                 return;
+            }
+            if (__builtin_expect(type <= 0xB3u, 1)) {
+                const uint32_t cached = ov_rd32(base, tls_block + type * 4u + 0x10u);
+                if (__builtin_expect(cached != 0u, 1)) {
+                    SKYRECOM_REG_EAX(ctx) = cached;
+                    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+                    return;
+                }
             }
         }
     }
-    OV_CALL_AOT(sub_0040A8A0_orig);
+    /* Native miss path: acquire BSSpinLock(0x012E32D4), walk linked list with 2-slot PIC, cache & unlock */
+    const uint32_t s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t call_esp = esp0 - 24u;
+    ov_wr32(base, call_esp,      0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u, 0x010790E0u);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = 0x012E32D4u;
+    OV_CALL_AOT(sub_00401710);
+
+    uint32_t found = 0u;
+    uint32_t node = ov_rd32(base, self_va);
+    while (node != 0u) {
+        const uint32_t fn_va = ov_rd32(base, ov_rd32(base, node) + 4u);
+        recomp_func_t fn = ov_resolve_pic(&s_40a8a0_s0, &s_40a8a0_s1, fn_va);
+        if (__builtin_expect(fn != NULL, 1)) {
+            ov_wr32(base, call_esp, 0xDEAD0000u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = node;
+            OV_CALL_AOT(fn);
+        } else {
+            skyrecom_fatal_unresolved_target(fn_va, 0x0040A8A0u, 1, "sub_0040A8A0: GetType");
+        }
+        if (SKYRECOM_REG_EAX(ctx) == type) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, self_va);
+            ov_wr32(base, call_esp + 8u, node);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            OV_CALL_AOT(sub_0040A6B0);
+            found = node;
+            break;
+        }
+        node = ov_rd32(base, node + 4u);
+    }
+
+    const uint32_t rc = ov_rd32(base, 0x012E32D8u) - 1u;
+    ov_wr32(base, 0x012E32D8u, rc);
+    if (rc == 0u) {
+        uint32_t* lock_p = (uint32_t*)(base + 0x012E32D4u);
+        uint32_t expected = __atomic_load_n(lock_p, __ATOMIC_RELAXED);
+        __atomic_compare_exchange_n(lock_p, &expected, 0u, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_EAX(ctx) = found;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
 }
 
 /* 48. sub_00B334F0 — NavMesh triangle portal/edge test (__thiscall, ret 0x10) [alias-hook CTD shield]
@@ -3396,8 +3524,2787 @@ OV_DEFINE_LEAF_EXPORT(sub_00AB5370)
 OV_DEFINE_LEAF_EXPORT(sub_00ABDEC0)
 OV_DEFINE_LEAF_EXPORT(sub_008868C0)
 OV_DEFINE_EXPORT(sub_00A4DCF0)
+/* ============================================================================
+ * Wave 17 (Zero-Graphical-Loss Engine HLE — Plan 2 -> 1 -> 4A -> 3):
+ *   [Step 2 — Native Android ARM64 libz.so BSA / .ess / Scaleform SWF Inflate]
+ *     68. sub_0091A5E0 — zlib inflateInit2_ [__cdecl, ret 0]
+ *     69. sub_0091A6B0 — zlib inflateInit_  [__cdecl, ret 0]
+ *     70. sub_0091A580 — zlib inflateReset  [__cdecl, ret 0]
+ *     71. sub_0091A7C0 — zlib inflate       [__cdecl, ret 0]
+ *     72. sub_0091BDC0 — zlib inflateEnd    [__cdecl, ret 0]
+ *   [Step 1 — Native ARM64 NEON Scene, Skinning & Culling Loops (~160M PGO)]
+ *     73. sub_00CC4AC0 — Bone palette 3x4 (48B) matrix gather loop (25.8M, NEON)
+ *     74. sub_004A81B0 — NiPointer/BSIntrusiveRefCounted assign (39.5M, LSE)
+ *     75. sub_00B72370 — Linear container index search loop (48.8M, hoisted)
+ *     76. sub_00B1F820 — BSPortalGraph/BSMultiBound cull dispatch loop (24.8M)
+ *     77. sub_00AD2450 — NiSkinInstance multi-bone world bound merge loop (21.6M)
+ *   [Step 3 — Native ARM64 MemoryManager / ScrapHeap / BSFixedString (~237M PGO)]
+ *     78. sub_00A49B80 — BSTArray/ScrapHeap fast bump index (48.4M, REDEFINE)
+ *     79. sub_00A50A30 — BSFixedString atomic refcount add (40.2M, LSE CAS)
+ *     80. sub_00A50620 — BSFixedString case-insensitive CRC16 hash (37.2M)
+ *     81. sub_00A4B0F0 — BSLock InterlockedDecrement wrapper (31.3M, LSE)
+ *     82. sub_00A4AEE0 — MemoryManager/SmallBlockAllocator shared lock (30.4M, LSE)
+ *     83. sub_00A50D50 — BSFixedString copy constructor (25.0M, inline LSE CAS)
+ *     84. sub_00A4F0F0 — MemoryHeap::InsertFreeBlock fast bucket <=512B (22.7M, REDEFINE)
+ *     85. sub_00A49530 — ScrapHeap::Allocate fast bump (REDEFINE)
+ * ============================================================================ */
+
+#if SKYRECOM_HAS_NATIVE_ZLIB
+#define OV_ZPOOL_CAP 512u
+#define OV_ZTAG_MASK 0xFFFF0000u
+#define OV_ZTAG_VAL  0x5A4C0000u
+
+typedef struct {
+    uint32_t in_use;
+    z_stream zs;
+} ov_zslot_t;
+
+static ov_zslot_t s_zpool[OV_ZPOOL_CAP];
+static uint32_t   s_zpool_logged = 0u;
+
+static inline ov_zslot_t* ov_zpool_acquire(uint32_t* out_handle) {
+    for (uint32_t i = 0u; i < OV_ZPOOL_CAP; ++i) {
+        uint32_t expected = 0u;
+        if (__atomic_compare_exchange_n(&s_zpool[i].in_use, &expected, 1u, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            memset(&s_zpool[i].zs, 0, sizeof(z_stream));
+            *out_handle = OV_ZTAG_VAL | i;
+            return &s_zpool[i];
+        }
+    }
+    return NULL;
+}
+
+static inline ov_zslot_t* ov_zpool_lookup(uint32_t handle) {
+    if (__builtin_expect((handle & OV_ZTAG_MASK) != OV_ZTAG_VAL, 0)) return NULL;
+    const uint32_t idx = handle & 0xFFFFu;
+    if (__builtin_expect(idx >= OV_ZPOOL_CAP, 0)) return NULL;
+    if (__builtin_expect(__atomic_load_n(&s_zpool[idx].in_use, __ATOMIC_ACQUIRE) == 0u, 0)) return NULL;
+    return &s_zpool[idx];
+}
+
+static inline int32_t ov_zlib_init2_impl(uintptr_t base, uint32_t strm_va, int32_t wbits,
+                                         uint32_t ver_va, int32_t strm_sz) {
+    if (__builtin_expect(ver_va == 0u || *(const uint8_t*)(base + (uintptr_t)ver_va) != '1' || strm_sz != 0x38, 0)) {
+        return Z_VERSION_ERROR; /* -6 */
+    }
+    if (__builtin_expect(strm_va == 0u, 0)) {
+        return Z_STREAM_ERROR; /* -2 */
+    }
+    ov_wr32(base, strm_va + 0x18u, 0u); /* msg = NULL */
+    uint32_t handle = 0u;
+    ov_zslot_t* slot = ov_zpool_acquire(&handle);
+    if (__builtin_expect(!slot, 0)) {
+        return Z_MEM_ERROR; /* -4 */
+    }
+    int ret = inflateInit2(&slot->zs, (int)wbits);
+    if (__builtin_expect(ret != Z_OK, 0)) {
+        __atomic_store_n(&slot->in_use, 0u, __ATOMIC_RELEASE);
+        ov_wr32(base, strm_va + 0x1Cu, 0u);
+        return (int32_t)ret;
+    }
+    ov_wr32(base, strm_va + 0x08u, 0u);     /* total_in = 0 */
+    ov_wr32(base, strm_va + 0x14u, 0u);     /* total_out = 0 */
+    ov_wr32(base, strm_va + 0x18u, 0u);     /* msg = NULL */
+    ov_wr32(base, strm_va + 0x1Cu, handle); /* state = native handle */
+    ov_wr32(base, strm_va + 0x30u, 1u);     /* adler = 1 */
+    if (__builtin_expect(__atomic_exchange_n(&s_zpool_logged, 1u, __ATOMIC_RELAXED) == 0u, 0)) {
+        fprintf(stderr, "[SKYRECOM:ZLIB] Native ARM64 libz.so inflate active for BSA/ESS/SWF (pool=%u)\n", OV_ZPOOL_CAP);
+    }
+    return Z_OK;
+}
+
+/* 68. sub_0091A5E0 — zlib inflateInit2_(strm, windowBits, version, stream_size) [__cdecl, ret 0] */
+static inline void ov_leaf_sub_0091A5E0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint32_t strm_va = ov_rd32(base, esp0 + 4u);
+    const int32_t  wbits   = (int32_t)ov_rd32(base, esp0 + 8u);
+    const uint32_t ver_va  = ov_rd32(base, esp0 + 12u);
+    const int32_t  strm_sz = (int32_t)ov_rd32(base, esp0 + 16u);
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)ov_zlib_init2_impl(base, strm_va, wbits, ver_va, strm_sz);
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 69. sub_0091A6B0 — zlib inflateInit_(strm, version, stream_size) [__cdecl, ret 0] */
+static inline void ov_leaf_sub_0091A6B0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint32_t strm_va = ov_rd32(base, esp0 + 4u);
+    const uint32_t ver_va  = ov_rd32(base, esp0 + 8u);
+    const int32_t  strm_sz = (int32_t)ov_rd32(base, esp0 + 12u);
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)ov_zlib_init2_impl(base, strm_va, MAX_WBITS, ver_va, strm_sz);
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 70. sub_0091A580 — zlib inflateReset(strm) [__cdecl, ret 0] */
+static inline void ov_leaf_sub_0091A580(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint32_t strm_va = ov_rd32(base, esp0 + 4u);
+    int32_t ret = Z_STREAM_ERROR;
+    if (__builtin_expect(strm_va != 0u, 1)) {
+        ov_zslot_t* slot = ov_zpool_lookup(ov_rd32(base, strm_va + 0x1Cu));
+        if (__builtin_expect(slot != NULL, 1)) {
+            ret = (int32_t)inflateReset(&slot->zs);
+            if (ret == Z_OK) {
+                ov_wr32(base, strm_va + 0x08u, 0u);
+                ov_wr32(base, strm_va + 0x14u, 0u);
+                ov_wr32(base, strm_va + 0x18u, 0u);
+                ov_wr32(base, strm_va + 0x30u, 1u);
+            }
+        }
+    }
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)ret;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 71. sub_0091A7C0 — zlib inflate(strm, flush) [__cdecl, ret 0] */
+static inline void ov_leaf_sub_0091A7C0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint32_t strm_va = ov_rd32(base, esp0 + 4u);
+    const int32_t  flush   = (int32_t)ov_rd32(base, esp0 + 8u);
+    int32_t ret = Z_STREAM_ERROR;
+    if (__builtin_expect(strm_va != 0u, 1)) {
+        ov_zslot_t* slot = ov_zpool_lookup(ov_rd32(base, strm_va + 0x1Cu));
+        const uint32_t next_in_va  = ov_rd32(base, strm_va + 0x00u);
+        const uint32_t avail_in    = ov_rd32(base, strm_va + 0x04u);
+        const uint32_t next_out_va = ov_rd32(base, strm_va + 0x0Cu);
+        const uint32_t avail_out   = ov_rd32(base, strm_va + 0x10u);
+        if (__builtin_expect(slot != NULL && next_out_va != 0u && !(next_in_va == 0u && avail_in != 0u), 1)) {
+            slot->zs.next_in   = next_in_va ? (Bytef*)(base + (uintptr_t)next_in_va) : Z_NULL;
+            slot->zs.avail_in  = (uInt)avail_in;
+            slot->zs.next_out  = (Bytef*)(base + (uintptr_t)next_out_va);
+            slot->zs.avail_out = (uInt)avail_out;
+            ret = (int32_t)inflate(&slot->zs, (int)flush);
+            const uint32_t consumed = avail_in  - (uint32_t)slot->zs.avail_in;
+            const uint32_t produced = avail_out - (uint32_t)slot->zs.avail_out;
+            ov_wr32(base, strm_va + 0x00u, next_in_va  + consumed);
+            ov_wr32(base, strm_va + 0x04u, (uint32_t)slot->zs.avail_in);
+            ov_wr32(base, strm_va + 0x08u, ov_rd32(base, strm_va + 0x08u) + consumed);
+            ov_wr32(base, strm_va + 0x0Cu, next_out_va + produced);
+            ov_wr32(base, strm_va + 0x10u, (uint32_t)slot->zs.avail_out);
+            ov_wr32(base, strm_va + 0x14u, ov_rd32(base, strm_va + 0x14u) + produced);
+            ov_wr32(base, strm_va + 0x18u, 0u);
+            ov_wr32(base, strm_va + 0x2Cu, (uint32_t)slot->zs.data_type);
+            ov_wr32(base, strm_va + 0x30u, (uint32_t)slot->zs.adler);
+        }
+    }
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)ret;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 72. sub_0091BDC0 — zlib inflateEnd(strm) [__cdecl, ret 0] */
+static inline void ov_leaf_sub_0091BDC0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint32_t strm_va = ov_rd32(base, esp0 + 4u);
+    int32_t ret = Z_STREAM_ERROR;
+    if (__builtin_expect(strm_va != 0u, 1)) {
+        const uint32_t handle = ov_rd32(base, strm_va + 0x1Cu);
+        ov_zslot_t* slot = ov_zpool_lookup(handle);
+        if (__builtin_expect(slot != NULL, 1)) {
+            ret = (int32_t)inflateEnd(&slot->zs);
+            ov_wr32(base, strm_va + 0x1Cu, 0u);
+            __atomic_store_n(&slot->in_use, 0u, __ATOMIC_RELEASE);
+        }
+    }
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)ret;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+#endif /* SKYRECOM_HAS_NATIVE_ZLIB */
+
+/* 73. sub_00CC4AC0 — Bone Palette 3x4 (48B) Matrix Gather Loop [__cdecl, ret 0] (25.8M PGO!) */
+static inline void ov_leaf_sub_00CC4AC0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t count = ov_rd32(base, esp0 + 16u);
+    if (__builtin_expect(count != 0u, 1)) {
+        uint8_t* dst = (uint8_t*)(base + (uintptr_t)ov_rd32(base, esp0 + 4u));
+        const uint8_t* src = (const uint8_t*)(base + (uintptr_t)ov_rd32(base, esp0 + 8u));
+        const uint16_t* idx = (const uint16_t*)(base + (uintptr_t)ov_rd32(base, esp0 + 12u));
+        for (uint32_t i = 0u; i < count; ++i) {
+            if (i + 2u < count) {
+                __builtin_prefetch(src + (size_t)idx[i + 2u] * 48u, 0, 1);
+            }
+            const uint8_t* s = src + (size_t)idx[i] * 48u;
+#if SKYRECOM_HAS_NEON
+            uint32x4_t v0 = vld1q_u32((const uint32_t*)(s + 0u));
+            uint32x4_t v1 = vld1q_u32((const uint32_t*)(s + 16u));
+            uint32x4_t v2 = vld1q_u32((const uint32_t*)(s + 32u));
+            vst1q_u32((uint32_t*)(dst + 0u),  v0);
+            vst1q_u32((uint32_t*)(dst + 16u), v1);
+            vst1q_u32((uint32_t*)(dst + 32u), v2);
+#else
+            memcpy(dst, s, 48u);
+#endif
+            dst += 48u;
+        }
+    }
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 74. sub_004A81B0 — NiPointer/BSIntrusiveRefCounted assign [__thiscall, ret 4] (39.5M PGO!)
+ * Fast path stays 100% in ARM64 hardware registers (zero context spill, zero IAT trampolines). */
+static uint64_t s_4a81b0_dtor_s0 = 0u, s_4a81b0_dtor_s1 = 0u;
+SKYRECOM_AOT_DECL(sub_004A81B0) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t this_va = l_ecx;
+    const uint32_t new_ptr = ov_rd32(base, l_esp + 4u);
+    const uint32_t old_ptr = ov_rd32(base, this_va);
+    if (__builtin_expect(old_ptr != new_ptr, 1)) {
+        if (old_ptr != 0u) {
+            const uint32_t ref_obj = old_ptr + 0x14u;
+            int32_t* ref_cnt = (int32_t*)(base + (uintptr_t)(ref_obj + 4u));
+            const uint32_t new_ref = (uint32_t)__atomic_sub_fetch(ref_cnt, 1, __ATOMIC_SEQ_CST);
+            if (__builtin_expect((new_ref & 0x3FFu) == 0u, 0)) {
+                SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+                const uint32_t vtbl = ov_rd32(base, ref_obj);
+                const uint32_t dtor = ov_rd32(base, vtbl + 4u);
+                recomp_func_t fn = ov_resolve_pic(&s_4a81b0_dtor_s0, &s_4a81b0_dtor_s1, dtor);
+                if (__builtin_expect(fn == NULL, 0)) {
+                    skyrecom_fatal_unresolved_target(dtor, 0x004A81B0u, 1, "sub_004A81B0: unresolved dtor");
+                }
+                const uint32_t call_esp = l_esp - 16u;
+                ov_wr32(base, call_esp, 0xDEAD0000u);
+                ctx->r_eax = dtor; ctx->r_ecx = ref_obj; ctx->r_edx = vtbl; ctx->r_ebx = ref_obj;
+                ctx->r_esp = call_esp; ctx->r_ebp = l_ebp; ctx->r_esi = this_va; ctx->r_edi = new_ptr;
+                OV_CALL_AOT(fn);
+            }
+        }
+        ov_wr32(base, this_va, new_ptr);
+        if (new_ptr != 0u) {
+            int32_t* ref_cnt = (int32_t*)(base + (uintptr_t)(new_ptr + 0x18u));
+            __atomic_add_fetch(ref_cnt, 1, __ATOMIC_SEQ_CST);
+        }
+    }
+    return (skyrecom_gpr8_t){ this_va, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+}
+
+/* 75. sub_00B72370 — Linear container index search [__cdecl, ret 0] (48.8M PGO!)
+ * Hoists inline-storage check & key dereference outside the search loop. */
+static inline void ov_leaf_sub_00B72370(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint32_t esi  = ov_rd32(base, esp0 + 4u);
+    const uint32_t ebx  = ov_rd32(base, esp0 + 8u);
+    const uint32_t start = ov_rd32(base, esp0 + 12u);
+    const uint32_t count = ov_rd32(base, esi + 0x5Cu);
+    uint32_t found = 0xFFFFFFFFu;
+    if (__builtin_expect(start < count, 1)) {
+        const uint32_t arr_va = (ov_rd32(base, esi) & 0x80000000u) ? (esi + 4u) : ov_rd32(base, esi + 4u);
+        const uint32_t key    = ov_rd32(base, ebx);
+        const uint32_t* p     = (const uint32_t*)(base + (uintptr_t)arr_va) + (size_t)start * 2u;
+        for (uint32_t i = start; i < count; ++i, p += 2u) {
+            if (*p == key) { found = i; break; }
+        }
+    }
+    SKYRECOM_REG_EAX(ctx) = found;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 76. sub_00B1F820 — BSPortalGraph/BSMultiBound Cull Dispatch Loop [__thiscall, ret 4] (24.8M PGO!) */
+static uint64_t s_b1f820_f0_s0 = 0u, s_b1f820_f0_s1 = 0u;
+static uint64_t s_b1f820_f1_s0 = 0u, s_b1f820_f1_s1 = 0u;
+static inline void ov_body_sub_00B1F820(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t ebx   = SKYRECOM_REG_ECX(ctx);
+    const uint32_t count = ov_rd32(base, ebx + 0x178u);
+    if (__builtin_expect(count == 0u, 0)) {
+        SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+        return;
+    }
+    const uint32_t esi = ov_rd32(base, esp0 + 4u);
+    const uint32_t s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t call_esp = esp0 - 24u;
+
+    /* Item 0: esi->vtable[+0x4C](esi->[+0xC], items[0], 0) [__thiscall, ret 0xC] */
+    const uint32_t item0 = ov_rd32(base, ov_rd32(base, ebx + 0x170u));
+    const uint32_t arg_c = ov_rd32(base, esi + 0x0Cu);
+    const uint32_t vtbl0 = ov_rd32(base, esi);
+    const uint32_t fn0_va = ov_rd32(base, vtbl0 + 0x4Cu);
+    recomp_func_t fn0 = ov_resolve_pic(&s_b1f820_f0_s0, &s_b1f820_f0_s1, fn0_va);
+    if (__builtin_expect(fn0 == NULL, 0)) {
+        skyrecom_fatal_unresolved_target(fn0_va, 0x00B1F820u, 1, "sub_00B1F820: unresolved vtbl+0x4C");
+    }
+    ov_wr32(base, call_esp,       0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u,  arg_c);
+    ov_wr32(base, call_esp + 8u,  item0);
+    ov_wr32(base, call_esp + 12u, 0u);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = esi;
+    SKYRECOM_REG_EAX(ctx) = vtbl0;
+    SKYRECOM_REG_EDX(ctx) = fn0_va;
+    OV_CALL_AOT(fn0);
+
+    /* Items 1..count-1: esi->vtable[+0x48](items[i]) [__thiscall, ret 4] */
+    if (count > 1u) {
+        uint32_t cached_vtbl = 0u;
+        recomp_func_t cached_fn1 = NULL;
+        uint32_t cached_fn1_va = 0u;
+        for (uint32_t i = 1u; i < count; ++i) {
+            const uint32_t arr_va = ov_rd32(base, ebx + 0x170u);
+            const uint32_t item_i = ov_rd32(base, arr_va + i * 4u);
+            const uint32_t vtbl_i = ov_rd32(base, esi);
+            if (__builtin_expect(vtbl_i != cached_vtbl, 0)) {
+                cached_vtbl = vtbl_i;
+                cached_fn1_va = ov_rd32(base, vtbl_i + 0x48u);
+                cached_fn1 = ov_resolve_pic(&s_b1f820_f1_s0, &s_b1f820_f1_s1, cached_fn1_va);
+                if (__builtin_expect(cached_fn1 == NULL, 0)) {
+                    skyrecom_fatal_unresolved_target(cached_fn1_va, 0x00B1F820u, 1, "sub_00B1F820: unresolved vtbl+0x48");
+                }
+            }
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, item_i);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = esi;
+            SKYRECOM_REG_EAX(ctx) = cached_fn1_va;
+            OV_CALL_AOT(cached_fn1);
+        }
+    }
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 77. sub_00AD2450 — NiSkinInstance::UpdateModelBound (Multi-Bone NEON Merge Loop) [__thiscall, ret 4] (21.6M PGO!) */
+static inline void ov_body_sub_00AD2450(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const uint32_t this_va = SKYRECOM_REG_ECX(ctx);
+    const uint32_t out_va  = ov_rd32(base, esp0 + 4u);
+    const uint32_t s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+
+    const uint32_t bones_va    = ov_rd32(base, this_va + 0x18u);
+    const uint32_t skindata_va = ov_rd32(base, this_va + 0x08u);
+    const uint32_t bonedata_va = ov_rd32(base, skindata_va + 0x40u);
+    const uint32_t num_bones   = ov_rd32(base, skindata_va + 0x44u);
+    float* const out_b = (float*)(base + (uintptr_t)out_va);
+
+    const uint32_t b0_xf = ov_rd32(base, bones_va);
+    if (b0_xf != 0u) {
+        ov_nibound_update_inline(out_b,
+                                 (const float*)(base + (uintptr_t)(bonedata_va + 0x34u)),
+                                 (const float*)(base + (uintptr_t)b0_xf));
+    }
+    if (num_bones > 1u) {
+        uint32_t bd_va = bonedata_va + 0x80u; /* (bonedata + 0x34) + 0x4C */
+        for (uint32_t i = 1u; i < num_bones; ++i, bd_va += 0x4Cu) {
+            const uint32_t bi_xf = ov_rd32(base, bones_va + i * 4u);
+            if (bi_xf != 0u) {
+                float tmp_b[4];
+                ov_nibound_update_inline(tmp_b,
+                                         (const float*)(base + (uintptr_t)bd_va),
+                                         (const float*)(base + (uintptr_t)bi_xf));
+                ov_nibound_merge_inline(out_b, tmp_b);
+            }
+        }
+    }
+
+    /* Frame-local workspace on guest stack: [xf_inv: 52B] [xf_res: 52B] */
+    const uint32_t frame_esp = esp0 - 128u;
+    const uint32_t xf_inv_va = frame_esp + 16u;
+    const uint32_t xf_res_va = frame_esp + 72u;
+
+    /* sub_006A67E0(this = *(this+0x10) + 0x54, out = xf_inv_va) [__thiscall, ret 4] */
+    const uint32_t root_parent = ov_rd32(base, this_va + 0x10u);
+    ov_wr32(base, frame_esp,      0xDEAD0000u);
+    ov_wr32(base, frame_esp + 4u, xf_inv_va);
+    SKYRECOM_REG_ESP(ctx) = frame_esp;
+    SKYRECOM_REG_ECX(ctx) = root_parent + 0x54u;
+    OV_CALL_AOT(sub_006A67E0);
+
+    /* xf_res = *(skindata + 0xC) * xf_inv (pure NEON, replaces sub_004EC9C0 + rep movsd + 4x x87!) */
+    const uint32_t sd2 = ov_rd32(base, this_va + 0x08u);
+    ov_nitransform_mul_neon((const float*)(base + (uintptr_t)(sd2 + 0x0Cu)),
+                            (const float*)(base + (uintptr_t)xf_inv_va),
+                            (float*)(base + (uintptr_t)xf_res_va));
+
+    /* sub_00AD2270(this = out_va, xf = xf_res_va) [__thiscall, ret 4] */
+    ov_wr32(base, frame_esp,      0xDEAD0000u);
+    ov_wr32(base, frame_esp + 4u, xf_res_va);
+    SKYRECOM_REG_ESP(ctx) = frame_esp;
+    SKYRECOM_REG_ECX(ctx) = out_va;
+    OV_CALL_AOT(sub_00AD2270);
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 78. sub_00A49B80 — BSTArray/ScrapHeap fast bump index [__thiscall, ret 0xC] (48.4M PGO!, REDEFINE) */
+SKYRECOM_AOT_DECL(sub_00A49B80) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t cur = ov_rd32(base, l_ecx);
+    const uint32_t cap = ov_rd32(base, l_esp + 8u);
+    if (__builtin_expect(cur < cap, 1)) {
+        ov_wr32(base, l_ecx, cur + 1u);
+        return (skyrecom_gpr8_t){ cur, cur + 1u, l_edx, l_ebx, l_esp + 16u, l_ebp, l_esi, l_edi };
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00A49B80_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
+static __attribute__((always_inline)) inline void ov_bsfixedstring_inc_ref(uintptr_t base, uint32_t entry_va) {
+    uint32_t* refp = (uint32_t*)(base + (uintptr_t)(entry_va + 4u));
+    uint32_t cur = __atomic_load_n(refp, __ATOMIC_RELAXED);
+    while ((cur & 0x7FFFu) < 0x7FFFu) {
+        if (__builtin_expect(__atomic_compare_exchange_n(refp, &cur, cur + 1u, 1,
+                                                         __ATOMIC_SEQ_CST, __ATOMIC_RELAXED), 1)) {
+            break;
+        }
+    }
+}
+
+/* 79. sub_00A50A30 — BSFixedString atomic refcount increment [__cdecl, ret 0] (40.2M PGO!) */
+static inline void ov_leaf_sub_00A50A30(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    ov_bsfixedstring_inc_ref(base, ov_rd32(base, esp0 + 4u));
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 80. sub_00A50620 — BSFixedString case-insensitive CRC16 hash [__cdecl, ret 0] (37.2M PGO!) */
+static inline void ov_leaf_sub_00A50620(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0   = SKYRECOM_REG_ESP(ctx);
+    const uint32_t out_va = ov_rd32(base, esp0 + 4u);
+    const int8_t* s = (const int8_t*)(base + (uintptr_t)ov_rd32(base, esp0 + 8u));
+    const uint16_t* tbl = (const uint16_t*)(base + (uintptr_t)0x0110D830u);
+    uint32_t hash = 0u, len = 0u;
+    int32_t ch = (int32_t)(*s);
+    while (ch != 0) {
+        s++;
+        if (ch >= 0x61 && ch <= 0x7A) ch -= 0x20;
+        hash = (hash >> 8) ^ (uint32_t)tbl[((uint32_t)ch ^ hash) & 0xFFu];
+        len++;
+        ch = (int32_t)(*s);
+    }
+    ov_wr32(base, out_va, hash);
+    SKYRECOM_REG_EAX(ctx) = len;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 81. sub_00A4B0F0 — BSLock InterlockedDecrement wrapper [__thiscall, ret 0] (31.3M PGO!) */
+static inline void ov_leaf_sub_00A4B0F0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    int32_t* p = (int32_t*)(base + (uintptr_t)SKYRECOM_REG_ECX(ctx));
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)__atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+
+/* 82. sub_00A4AEE0 — MemoryManager / SmallBlockAllocator shared lock acquire [__thiscall, ret 0] (30.4M PGO!) */
+static inline void ov_leaf_sub_00A4AEE0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t lock_va = SKYRECOM_REG_ECX(ctx);
+#if defined(SKYRECOM_SWIFTCALL_ABI) && defined(__aarch64__)
+    SKYRECOM_CPU_CONTEXT* cpu;
+    __asm__("mov %0, x27" : "=r"(cpu));
+#else
+    SKYRECOM_CPU_CONTEXT* cpu = skyrecom_cpu_ctx();
+#endif
+    uint32_t tid = __builtin_expect(cpu != NULL && cpu->teb_va >= SKYRECOM_MIN_VALID_VA, 1)
+        ? ((const WIN32_TEB32*)(base + (uintptr_t)cpu->teb_va))->ThreadId
+        : skyrecom_get_current_tid();
+    uint32_t* lock = (uint32_t*)(base + (uintptr_t)lock_va);
+    if (__builtin_expect(__atomic_load_n(&lock[1], __ATOMIC_RELAXED) == tid, 0)) {
+        __atomic_add_fetch(&lock[0], 1u, __ATOMIC_SEQ_CST);
+        SKYRECOM_REG_ESP(ctx) += 4u;
+        return;
+    }
+    uint32_t expected = __atomic_load_n(&lock[0], __ATOMIC_RELAXED) & 0x0FFFFFFFu;
+    if (__builtin_expect(!__atomic_compare_exchange_n(&lock[0], &expected, expected + 1u, 0,
+                                                      __ATOMIC_SEQ_CST, __ATOMIC_RELAXED), 0)) {
+        uint32_t spins = 0u;
+        do {
+            if (spins < 0x2710u) {
+                spins++;
+#if defined(__aarch64__)
+                if ((spins & 15u) != 0u) {
+                    __asm__ __volatile__("yield");
+                } else {
+                    skyrecom_sleep(0u);
+                }
+#else
+                skyrecom_sleep(0u);
+#endif
+            } else {
+                skyrecom_sleep(1u);
+            }
+            expected = __atomic_load_n(&lock[0], __ATOMIC_RELAXED) & 0x0FFFFFFFu;
+        } while (!__atomic_compare_exchange_n(&lock[0], &expected, expected + 1u, 0,
+                                              __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
+    }
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+
+/* 83. sub_00A50D50 — BSFixedString copy constructor [__thiscall, ret 4] (25.0M PGO!) */
+static inline void ov_leaf_sub_00A50D50(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0    = SKYRECOM_REG_ESP(ctx);
+    const uint32_t this_va = SKYRECOM_REG_ECX(ctx);
+    const uint32_t src_va  = ov_rd32(base, esp0 + 4u);
+    const uint32_t str_ptr = ov_rd32(base, src_va);
+    if (str_ptr != 0u) {
+        ov_bsfixedstring_inc_ref(base, str_ptr - 0x0Cu);
+    }
+    ov_wr32(base, this_va, str_ptr);
+    SKYRECOM_REG_EAX(ctx) = this_va;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 84. sub_00A4F0F0 — MemoryHeap::InsertFreeBlock [__thiscall, ret 4] (22.7M PGO!, REDEFINE)
+ * Fast-path handles all buckets 0..31 (blocks <= 512 B, ~95% of frees) in pure native C. */
+SKYRECOM_AOT_DECL(sub_00A4F0F0) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t blk_va = ov_rd32(base, l_esp + 4u);
+    const uint32_t hdr    = ov_rd32(base, blk_va) | 0x40000000u;
+    const uint32_t sz     = hdr & 0x0FFFFFFFu;
+    uint32_t bucket = (sz + 0xFu) >> 4;
+    if (bucket <= 1u) bucket = 1u;
+    const uint32_t idx = bucket - 1u;
+    if (__builtin_expect(idx < 0x20u, 1)) {
+        ov_wr32(base, blk_va, hdr);
+        ov_wr32(base, blk_va + 0x0Cu, 0u);
+        ov_wr32(base, blk_va + 0x08u, 0u);
+        const uint32_t head_va = ov_rd32(base, l_ecx + idx * 4u + 0x54u);
+        if (head_va != 0u) {
+            ov_wr32(base, blk_va + 0x0Cu, head_va);
+            const uint32_t next_va = ov_rd32(base, head_va + 0x08u);
+            ov_wr32(base, blk_va + 0x08u, next_va);
+            if (next_va != 0u) {
+                ov_wr32(base, next_va + 0x0Cu, blk_va);
+            }
+            ov_wr32(base, head_va + 0x08u, blk_va);
+        }
+        ov_wr32(base, l_ecx + idx * 4u + 0x54u, blk_va);
+        ov_wr32(base, l_ecx + 0x4Cu, ov_rd32(base, l_ecx + 0x4Cu) + 1u);
+        return (skyrecom_gpr8_t){ blk_va, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00A4F0F0_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
+/* 85. sub_00A49530 — ScrapHeap::Allocate(size, alignment) [__thiscall, ret 8] (REDEFINE)
+ * Fast-path inline bump allocation (~99.9% of calls), cold page-commit falls back to _orig. */
+SKYRECOM_AOT_DECL(sub_00A49530) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t size  = ov_rd32(base, l_esp + 4u);
+    const uint32_t align = ov_rd32(base, l_esp + 8u);
+    const uint32_t cur   = ov_rd32(base, l_ecx + 0x0Cu);
+    uint32_t ptr = cur + 8u;
+    uint32_t hdr = cur;
+    if (align != 0u) {
+        const uint32_t rem = ptr & (align - 1u);
+        if (rem != 0u) {
+            ptr += (align - rem);
+            hdr = ptr - 8u;
+        }
+    }
+    const uint32_t end = ptr + size;
+    const uint32_t committed_end = ov_rd32(base, l_ecx + 0x10u);
+    if (__builtin_expect(end < committed_end && end >= ptr, 1)) {
+        ov_wr32(base, hdr, size);
+        ov_wr32(base, hdr + 4u, ov_rd32(base, l_ecx + 0x14u));
+        ov_wr32(base, l_ecx + 0x14u, hdr);
+        ov_wr32(base, l_ecx + 0x0Cu, end);
+        return (skyrecom_gpr8_t){ ptr, l_ecx, l_edx, l_ebx, l_esp + 12u, l_ebp, l_esi, l_edi };
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00A49530_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
 /* Wave 16: PGO-driven leaf overrides */
 OV_DEFINE_LEAF_EXPORT(sub_00401710)
 OV_DEFINE_LEAF_EXPORT(sub_00F52483)
 OV_DEFINE_LEAF_EXPORT(sub_00A4A570)
 OV_DEFINE_LEAF_EXPORT(sub_00F5D180)
+/* Wave 17: Plan 2 -> 1 -> 4A -> 3 (Zero-Graphical-Loss Engine HLE) */
+#if SKYRECOM_HAS_NATIVE_ZLIB
+OV_DEFINE_LEAF_EXPORT(sub_0091A5E0)
+OV_DEFINE_LEAF_EXPORT(sub_0091A6B0)
+OV_DEFINE_LEAF_EXPORT(sub_0091A580)
+OV_DEFINE_LEAF_EXPORT(sub_0091A7C0)
+OV_DEFINE_LEAF_EXPORT(sub_0091BDC0)
+#endif
+OV_DEFINE_LEAF_EXPORT(sub_00CC4AC0)
+OV_DEFINE_LEAF_EXPORT(sub_00B72370)
+OV_DEFINE_EXPORT(sub_00B1F820)
+OV_DEFINE_EXPORT(sub_00AD2450)
+OV_DEFINE_LEAF_EXPORT(sub_00A50A30)
+OV_DEFINE_LEAF_EXPORT(sub_00A50620)
+OV_DEFINE_LEAF_EXPORT(sub_00A4B0F0)
+OV_DEFINE_LEAF_EXPORT(sub_00A4AEE0)
+OV_DEFINE_LEAF_EXPORT(sub_00A50D50)
+
+/* ============================================================================
+ * Wave 18 — Pure ARM64 / NEON CPU Acceleration (Main Thread + Havok Workers + Core)
+ *
+ * 16 simpleperf + PGO-driven native overrides (>320M real gameplay executions):
+ *   86. sub_00CE3E00 — NiDX9DataStream vertex attribute packer (0.75% Main, 0 icalls)
+ *   87. sub_00C1B1A0 — Havok hkbBlenderGenerator / hkaPose NEON bone blend (0.68% W1, 398 XMM)
+ *   88. sub_00D77490 — Havok hkQsTransform translation NEON scale (19.4M PGO, leaf)
+ *   89. sub_00486C20 — NiMatrix3::TransposeTimes(out, vec, mat) NEON (27.6M PGO, leaf)
+ *   90. sub_004322E0 — Linked-list 32-bit key -> 16-bit value lookup (25.5M PGO, leaf)
+ *   91. sub_00E1D3F0 — Havok 64-bit pair quicksort (16.1M PGO, leaf)
+ *   92. sub_00A51C20 — BSFixedString::Release atomic CAS fast path (44.3M PGO, REDEFINE)
+ *   93. sub_00A511B0 — BSFixedString::~BSFixedString inline CAS fast path (29.7M PGO, REDEFINE)
+ *   94. sub_00A51280 — BSFixedString::operator= inline CAS fast path (17.8M PGO, REDEFINE)
+ *   95. sub_00F52317 — MSVC CRT memcpy_s -> Bionic NEON memcpy (26.0M PGO, REDEFINE)
+ *   96. sub_00F52591 — MSVC CRT _stricmp inline ASCII fast path (16.1M PGO, REDEFINE)
+ *   97. sub_00CB1E80 — BSTScatterTable::InsertOrFind fast path (23.8M PGO, REDEFINE)
+ *   98. sub_00C937A0 — BSGeometry shader check + 2-slot lock-free PICs (0.96% Main + 21.0M)
+ *   99. sub_00CAFDF0 — BSBatchRenderer render-pass execute + 2-slot PICs (0.70% Main)
+ *  100. sub_00B1FAE0 — BSCullingProcess bound dispatch + PICs + inline array bump (0.52% Main)
+ *  101. sub_00D82FE0 — Havok hkaPose::accessBoneModelSpace NEON (38.7M PGO, 415 XMM)
+ * ============================================================================ */
+
+/* 86. sub_00CE3E00 — NiDX9DataStream vertex attribute packer [__cdecl, ret 0] (0.75% Main!) */
+static inline void ov_leaf_sub_00CE3E00(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t desc  = ov_rd32(base, esp0 + 4u);
+
+    const uint32_t src_base = ov_rd32(base, desc + 0x14u);
+    const uint32_t idx_arr  = ov_rd32(base, desc + 0x0Cu);
+    uint32_t       dst_va   = ov_rd32(base, desc + 0x2Cu);
+    const uint32_t count    = (uint32_t)ov_rd16(base, desc + 0x08u);
+    const uint32_t elem_sz  = ov_rd32(base, desc + 0x20u);
+    const uint32_t dst_str  = ov_rd32(base, desc + 0x24u);
+    uint32_t       total    = 0u;
+
+    if (__builtin_expect(src_base == 0u, 0)) {
+        for (uint32_t i = 0u; i < count; ++i) {
+            memset((void*)(base + (uintptr_t)dst_va), 0, elem_sz);
+            dst_va += dst_str;
+            total  += elem_sz;
+        }
+    } else if (count != 0u) {
+        uint16_t raw_len = (uint16_t)(ov_rd16(base, desc + 0x04u) - 0x18u);
+        const uint32_t copy_len = (raw_len > 4u) ? 4u : (uint32_t)raw_len;
+        const uint32_t pad_len  = 4u - copy_len;
+        const uint32_t src_str  = ov_rd32(base, desc + 0x1Cu);
+
+        if (idx_arr != 0u) {
+            const uint16_t* idxs = (const uint16_t*)(base + (uintptr_t)idx_arr);
+            if (__builtin_expect(copy_len == 4u, 1)) {
+                for (uint32_t i = 0u; i < count; ++i) {
+                    const uint32_t s = src_base + (uint32_t)((int32_t)(uint32_t)idxs[i] * (int32_t)src_str);
+                    ov_wr32(base, dst_va, ov_rd32(base, s));
+                    dst_va += dst_str;
+                }
+            } else {
+                for (uint32_t i = 0u; i < count; ++i) {
+                    const uint32_t s = src_base + (uint32_t)((int32_t)(uint32_t)idxs[i] * (int32_t)src_str);
+                    uint8_t* dp = (uint8_t*)(base + (uintptr_t)dst_va);
+                    memcpy(dp, (const void*)(base + (uintptr_t)s), copy_len);
+                    memset(dp + copy_len, 0, pad_len);
+                    dst_va += dst_str;
+                }
+            }
+            total = count * elem_sz;
+        } else {
+            uint32_t s = src_base;
+            if (__builtin_expect(copy_len == 4u, 1)) {
+                for (uint32_t i = 0u; i < count; ++i) {
+                    ov_wr32(base, dst_va, ov_rd32(base, s));
+                    s      += src_str;
+                    dst_va += dst_str;
+                }
+            } else {
+                for (uint32_t i = 0u; i < count; ++i) {
+                    uint8_t* dp = (uint8_t*)(base + (uintptr_t)dst_va);
+                    memcpy(dp, (const void*)(base + (uintptr_t)s), copy_len);
+                    memset(dp + copy_len, 0, pad_len);
+                    s      += src_str;
+                    dst_va += dst_str;
+                }
+            }
+            total = count * elem_sz;
+        }
+    }
+
+    SKYRECOM_REG_EAX(ctx) = total;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 87. sub_00C1B1A0 — Havok hkbBlenderGenerator / hkaPose NEON bone blend [__cdecl, ret 0] (0.68% W1!) */
+static __attribute__((always_inline)) inline void ov_hkqs_blend_add_neon(
+    float* __restrict dst_qst, const float* __restrict src_qst, float w)
+{
+#if SKYRECOM_HAS_NEON
+    float32x4_t dp = vld1q_f32(dst_qst);
+    float32x4_t sp = vld1q_f32(src_qst);
+    float32x4_t ds = vld1q_f32(dst_qst + 8);
+    float32x4_t ss = vld1q_f32(src_qst + 8);
+    float32x4_t dr = vld1q_f32(dst_qst + 4);
+    float32x4_t sr = vld1q_f32(src_qst + 4);
+    vst1q_f32(dst_qst,     vfmaq_n_f32(dp, sp, w));
+    vst1q_f32(dst_qst + 8, vfmaq_n_f32(ds, ss, w));
+    float32x4_t prod = vmulq_f32(sr, dr);
+    float dot_q = vaddvq_f32(prod);
+    /* x86 fcom(0.0, dot_q) -> test ah, 0x41 (C0|C3): if 0.0 <= dot_q or NaN keep +w, else -w */
+    float qw = (dot_q < 0.0f) ? -w : w;
+    vst1q_f32(dst_qst + 4, vfmaq_n_f32(dr, sr, qw));
+#else
+    for (int k = 0; k < 4; ++k) dst_qst[k]     += src_qst[k] * w;
+    for (int k = 0; k < 4; ++k) dst_qst[8 + k] += src_qst[8 + k] * w;
+    float dot_q = src_qst[4]*dst_qst[4] + src_qst[5]*dst_qst[5] + src_qst[6]*dst_qst[6] + src_qst[7]*dst_qst[7];
+    float qw = (dot_q < 0.0f) ? -w : w;
+    for (int k = 0; k < 4; ++k) dst_qst[4 + k] += src_qst[4 + k] * qw;
+#endif
+}
+
+static inline void ov_leaf_sub_00C1B1A0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+
+    const uint32_t dst_va       = ov_rd32(base, esp0 + 0x04u);
+    const uint32_t dstw_va      = ov_rd32(base, esp0 + 0x08u);
+    const uint32_t dstmask_va   = ov_rd32(base, esp0 + 0x0Cu);
+    const uint32_t srcmask_va   = ov_rd32(base, esp0 + 0x10u);
+    const uint32_t outflag_va   = ov_rd32(base, esp0 + 0x14u);
+    const int32_t  num_bones    = (int32_t)ov_rd32(base, esp0 + 0x18u);
+    const uint32_t src_va       = ov_rd32(base, esp0 + 0x1Cu);
+    uint32_t       w_bits       = ov_rd32(base, esp0 + 0x20u);
+    float          weight;
+    memcpy(&weight, &w_bits, 4u);
+    const uint32_t perbonew_va  = ov_rd32(base, esp0 + 0x24u);
+    int32_t        num_perbonew = (int32_t)ov_rd32(base, esp0 + 0x28u);
+
+    if (num_bones < num_perbonew) num_perbonew = num_bones;
+
+    const uint32_t* src_bits = (const uint32_t*)(base + (uintptr_t)ov_rd32(base, srcmask_va));
+    float*       dst_qst  = (float*)(base + (uintptr_t)dst_va);
+    const float* src_qst  = (const float*)(base + (uintptr_t)src_va);
+    float*       dst_w    = (float*)(base + (uintptr_t)dstw_va);
+    const float* pb_w     = perbonew_va ? (const float*)(base + (uintptr_t)perbonew_va) : NULL;
+
+    const uint32_t all_valid = (src_bits[num_bones >> 5] >> (num_bones & 31)) & 1u;
+    if (all_valid != 0u) {
+        int32_t i = 0;
+        for (; i < num_perbonew; ++i) {
+            const float w = pb_w[i] * weight;
+            ov_hkqs_blend_add_neon(dst_qst + (size_t)i * 12u, src_qst + (size_t)i * 12u, w);
+            dst_w[i] += w;
+        }
+        for (; i < num_bones; ++i) {
+            ov_hkqs_blend_add_neon(dst_qst + (size_t)i * 12u, src_qst + (size_t)i * 12u, weight);
+            dst_w[i] += weight;
+        }
+        *(uint8_t*)(base + (uintptr_t)outflag_va) |= 1u;
+    } else {
+        const int32_t num_words = (int32_t)ov_rd32(base, srcmask_va + 4u);
+        const int32_t max_bits  = (int32_t)ov_rd32(base, srcmask_va + 0x0Cu);
+        uint32_t*     dst_bits  = (uint32_t*)(base + (uintptr_t)ov_rd32(base, dstmask_va));
+        int32_t       bit_base  = 0;
+        for (int32_t wi = 0; wi < num_words; ++wi) {
+            const uint32_t word = src_bits[wi];
+            for (int32_t bi = 0; bi < 4; ++bi) {
+                if (bit_base >= max_bits) break;
+                const uint32_t byte_mask = (word >> (bi * 8)) & 0xFFu;
+                const int32_t  chunk_end = bit_base + 8;
+                if (byte_mask == 0xFFu) {
+                    const int32_t end_pb = (num_perbonew < chunk_end) ? num_perbonew : chunk_end;
+                    const int32_t end_nb = (num_bones    < chunk_end) ? num_bones    : chunk_end;
+                    int32_t i = bit_base;
+                    for (; i < end_pb; ++i) {
+                        const float w = pb_w[i] * weight;
+                        ov_hkqs_blend_add_neon(dst_qst + (size_t)i * 12u, src_qst + (size_t)i * 12u, w);
+                        dst_w[i] += w;
+                        dst_bits[i >> 5] |= (1u << (i & 31));
+                    }
+                    for (; i < end_nb; ++i) {
+                        ov_hkqs_blend_add_neon(dst_qst + (size_t)i * 12u, src_qst + (size_t)i * 12u, weight);
+                        dst_w[i] += weight;
+                        dst_bits[i >> 5] |= (1u << (i & 31));
+                    }
+                } else if (byte_mask != 0u) {
+                    const int32_t end_nb = (num_bones < chunk_end) ? num_bones : chunk_end;
+                    for (int32_t i = bit_base; i < end_nb; ++i) {
+                        if ((byte_mask >> (i - bit_base)) & 1u) {
+                            const float w = (i < num_perbonew) ? (pb_w[i] * weight) : weight;
+                            ov_hkqs_blend_add_neon(dst_qst + (size_t)i * 12u, src_qst + (size_t)i * 12u, w);
+                            dst_w[i] += w;
+                            dst_bits[i >> 5] |= (1u << (i & 31));
+                        }
+                    }
+                }
+                bit_base = chunk_end;
+            }
+        }
+    }
+
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 88. sub_00D77490 — Havok hkQsTransform translation NEON scale [__cdecl, ret 0] (19.4M PGO!) */
+static inline void ov_leaf_sub_00D77490(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const int32_t  count = (int32_t)ov_rd32(base, esp0 + 12u);
+    if (__builtin_expect(count > 0, 1)) {
+        const uint32_t s_bits = ov_rd32(base, esp0 + 4u);
+        float scale;
+        memcpy(&scale, &s_bits, 4u);
+        float* ptr = (float*)(base + (uintptr_t)ov_rd32(base, esp0 + 8u));
+#if SKYRECOM_HAS_NEON
+        float32x4_t vs = vdupq_n_f32(scale);
+        for (int32_t i = 0; i < count; ++i, ptr += 12) {
+            vst1q_f32(ptr, vmulq_f32(vld1q_f32(ptr), vs));
+        }
+#else
+        for (int32_t i = 0; i < count; ++i, ptr += 12) {
+            ptr[0] *= scale; ptr[1] *= scale; ptr[2] *= scale; ptr[3] *= scale;
+        }
+#endif
+    }
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 89. sub_00486C20 — NiMatrix3::TransposeTimes(out, vec, mat) [__cdecl, ret 0] (27.6M PGO!)
+ * Replaces 36-byte guest stack scratchpad + sub_004488B0(Transpose) + sub_00474CD0(Mat*Vec) with 3 NEON FMAs! */
+static inline void ov_leaf_sub_00486C20(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base   = OV_MEM_BASE;
+    const uint32_t esp0    = SKYRECOM_REG_ESP(ctx);
+    const uint32_t out_va  = ov_rd32(base, esp0 + 4u);
+    const uint32_t vec_va  = ov_rd32(base, esp0 + 8u);
+    const uint32_t mat_va  = ov_rd32(base, esp0 + 12u);
+
+    const float* m = (const float*)(base + (uintptr_t)mat_va);
+    const float* v = (const float*)(base + (uintptr_t)vec_va);
+    float* out     = (float*)(base + (uintptr_t)out_va);
+    const float vx = v[0], vy = v[1], vz = v[2];
+#if SKYRECOM_HAS_NEON
+    float32x4_t r0 = { m[0], m[1], m[2], 0.0f };
+    float32x4_t r1 = { m[3], m[4], m[5], 0.0f };
+    float32x4_t r2 = { m[6], m[7], m[8], 0.0f };
+    float32x4_t r  = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(r0, vx), r1, vy), r2, vz);
+    out[0] = vgetq_lane_f32(r, 0);
+    out[1] = vgetq_lane_f32(r, 1);
+    out[2] = vgetq_lane_f32(r, 2);
+#else
+    const float o0 = m[0] * vx + m[3] * vy + m[6] * vz;
+    const float o1 = m[1] * vx + m[4] * vy + m[7] * vz;
+    const float o2 = m[2] * vx + m[5] * vy + m[8] * vz;
+    out[0] = o0; out[1] = o1; out[2] = o2;
+#endif
+    SKYRECOM_REG_EAX(ctx) = out_va;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 90. sub_004322E0 — Linked-list 32-bit key -> 16-bit value lookup [__thiscall, ret 4] (25.5M PGO!) */
+static inline void ov_leaf_sub_004322E0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t key   = ov_rd32(base, esp0 + 4u);
+    uint32_t node        = SKYRECOM_REG_ECX(ctx) + 0xC0u;
+    while (node != 0u) {
+        const uint32_t entry = ov_rd32(base, node);
+        if (entry == 0u) break;
+        if (ov_rd32(base, entry) == key) {
+            SKYRECOM_REG_EAX(ctx) = (SKYRECOM_REG_EAX(ctx) & 0xFFFF0000u) | (uint32_t)ov_rd16(base, entry + 4u);
+            SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+            return;
+        }
+        node = ov_rd32(base, node + 4u);
+    }
+    SKYRECOM_REG_EAX(ctx) = 0u;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 91. sub_00E1D3F0 — Havok 64-bit pair quicksort [__cdecl, ret 0] (16.1M PGO!) */
+static void ov_quicksort_u32pair(uint32_t* arr, int32_t lo, int32_t hi) {
+    while (lo < hi) {
+        const int32_t  mid   = (lo + hi) >> 1;
+        const uint64_t pivot = ((uint64_t)arr[(size_t)mid * 2u] << 32) | (uint64_t)arr[(size_t)mid * 2u + 1u];
+        int32_t i = lo;
+        int32_t j = hi;
+        for (;;) {
+            while ((((uint64_t)arr[(size_t)i * 2u] << 32) | (uint64_t)arr[(size_t)i * 2u + 1u]) < pivot) ++i;
+            while (pivot < (((uint64_t)arr[(size_t)j * 2u] << 32) | (uint64_t)arr[(size_t)j * 2u + 1u])) --j;
+            if (j < i) break;
+            if (j != i) {
+                const uint32_t a0 = arr[(size_t)i * 2u],     a1 = arr[(size_t)i * 2u + 1u];
+                arr[(size_t)i * 2u]     = arr[(size_t)j * 2u];
+                arr[(size_t)i * 2u + 1u] = arr[(size_t)j * 2u + 1u];
+                arr[(size_t)j * 2u]     = a0;
+                arr[(size_t)j * 2u + 1u] = a1;
+            }
+            ++i;
+            --j;
+            if (i > j) break;
+        }
+        if (lo < j) ov_quicksort_u32pair(arr, lo, j);
+        lo = i;
+    }
+}
+
+static inline void ov_leaf_sub_00E1D3F0(skyrecom_gpr8_t* const ctx) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t arr_va = ov_rd32(base, esp0 + 4u);
+    const int32_t  lo     = (int32_t)ov_rd32(base, esp0 + 8u);
+    const int32_t  hi     = (int32_t)ov_rd32(base, esp0 + 12u);
+    if (__builtin_expect(arr_va != 0u && lo <= hi, 1)) {
+        ov_quicksort_u32pair((uint32_t*)(base + (uintptr_t)arr_va), lo, hi);
+    }
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* Shared BSFixedString atomic release fast-path helper (returns 1 if handled, 0 if cnt==1/uninit -> _orig) */
+static __attribute__((always_inline)) inline int ov_bsfixedstring_try_fast_release(uintptr_t base, uint32_t str_va) {
+    if (str_va == 0u) return 1;
+    if (__builtin_expect((ov_rd8(base, 0x01B8AF9Cu) & 1u) == 0u, 0)) return 0;
+    if (__builtin_expect(ov_rd8(base, 0x01B8AF98u) == 0u, 0)) return 1;
+    uint32_t* refp = (uint32_t*)(base + (uintptr_t)(str_va - 0x0Cu + 4u));
+    uint32_t cur = __atomic_load_n(refp, __ATOMIC_RELAXED);
+    for (;;) {
+        const uint32_t cnt = cur & 0x7FFFu;
+        if (cnt >= 0x7FFFu) return 1; /* Pinned/eternal string */
+        if (cnt == 1u) return 0;      /* Last reference -> cold unlink & free in _orig */
+        if (__builtin_expect(__atomic_compare_exchange_n(refp, &cur, cur - 1u, 1,
+                                                         __ATOMIC_SEQ_CST, __ATOMIC_RELAXED), 1)) {
+            return 1;
+        }
+    }
+}
+
+/* 92. sub_00A51C20 — BSFixedString::Release(const char** pStr) [__cdecl, ret 0] (44.3M PGO!, REDEFINE) */
+SKYRECOM_AOT_DECL(sub_00A51C20) {
+    const uintptr_t base   = OV_MEM_BASE;
+    const uint32_t pstr_va = ov_rd32(base, l_esp + 4u);
+    const uint32_t str_va  = ov_rd32(base, pstr_va);
+    if (__builtin_expect(ov_bsfixedstring_try_fast_release(base, str_va), 1)) {
+        ov_wr32(base, pstr_va, 0u);
+        return (skyrecom_gpr8_t){ l_eax, l_ecx, l_edx, l_ebx, l_esp + 4u, l_ebp, l_esi, l_edi };
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00A51C20_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
+/* 93. sub_00A511B0 — BSFixedString::~BSFixedString() [__thiscall, ret 0] (29.7M PGO!, REDEFINE) */
+SKYRECOM_AOT_DECL(sub_00A511B0) {
+    const uintptr_t base  = OV_MEM_BASE;
+    const uint32_t str_va = ov_rd32(base, l_ecx);
+    if (__builtin_expect(ov_bsfixedstring_try_fast_release(base, str_va), 1)) {
+        ov_wr32(base, l_ecx, 0u);
+        return (skyrecom_gpr8_t){ l_eax, l_ecx, l_edx, l_ebx, l_esp + 4u, l_ebp, l_esi, l_edi };
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00A511B0_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
+/* 94. sub_00A51280 — BSFixedString::operator=(const BSFixedString&) [__thiscall, ret 4] (17.8M PGO!, REDEFINE) */
+SKYRECOM_AOT_DECL(sub_00A51280) {
+    const uintptr_t base   = OV_MEM_BASE;
+    const uint32_t rhs_va  = ov_rd32(base, l_esp + 4u);
+    const uint32_t new_str = ov_rd32(base, rhs_va);
+    const uint32_t old_str = ov_rd32(base, l_ecx);
+    if (new_str == old_str) {
+        return (skyrecom_gpr8_t){ l_ecx, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+    }
+    if (__builtin_expect(ov_bsfixedstring_try_fast_release(base, old_str), 1)) {
+        if (new_str != 0u) {
+            ov_bsfixedstring_inc_ref(base, new_str - 0x0Cu);
+        }
+        ov_wr32(base, l_ecx, new_str);
+        return (skyrecom_gpr8_t){ l_ecx, l_ecx, l_edx, l_ebx, l_esp + 8u, l_ebp, l_esi, l_edi };
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00A51280_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
+/* 95. sub_00F52317 — MSVC CRT memcpy_s [__cdecl, ret 0] (26.0M PGO!, REDEFINE) */
+SKYRECOM_AOT_DECL(sub_00F52317) {
+    const uintptr_t base  = OV_MEM_BASE;
+    const uint32_t dst_va = ov_rd32(base, l_esp + 4u);
+    const uint32_t dst_sz = ov_rd32(base, l_esp + 8u);
+    const uint32_t src_va = ov_rd32(base, l_esp + 12u);
+    const uint32_t count  = ov_rd32(base, l_esp + 16u);
+    if (count == 0u) {
+        return (skyrecom_gpr8_t){ 0u, l_ecx, l_edx, l_ebx, l_esp + 4u, l_ebp, l_esi, l_edi };
+    }
+    if (__builtin_expect(dst_va != 0u && src_va != 0u && dst_sz >= count, 1)) {
+        memcpy((void*)(base + (uintptr_t)dst_va), (const void*)(base + (uintptr_t)src_va), count);
+        return (skyrecom_gpr8_t){ 0u, l_ecx, l_edx, l_ebx, l_esp + 4u, l_ebp, l_esi, l_edi };
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00F52317_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
+/* 96. sub_00F52591 — MSVC CRT _stricmp [__cdecl, ret 0] (16.1M PGO!, REDEFINE) */
+SKYRECOM_AOT_DECL(sub_00F52591) {
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t a_va  = ov_rd32(base, l_esp + 4u);
+    const uint32_t b_va  = ov_rd32(base, l_esp + 8u);
+    if (__builtin_expect(ov_rd32(base, 0x01BBEBC0u) == 0u && a_va != 0u && b_va != 0u, 1)) {
+        const uint8_t* a = (const uint8_t*)(base + (uintptr_t)a_va);
+        const uint8_t* b = (const uint8_t*)(base + (uintptr_t)b_va);
+        uint32_t ca, cb;
+        do {
+            ca = *a++;
+            cb = *b++;
+            if (ca != cb) {
+                if ((uint32_t)(ca - 0x41u) <= 25u) ca += 0x20u;
+                if ((uint32_t)(cb - 0x41u) <= 25u) cb += 0x20u;
+                if (ca != cb) break;
+            }
+        } while (ca != 0u);
+        return (skyrecom_gpr8_t){ (uint32_t)((int32_t)ca - (int32_t)cb), l_ecx, l_edx, l_ebx, l_esp + 4u, l_ebp, l_esi, l_edi };
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00F52591_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
+/* 97. sub_00CB1E80 — BSTScatterTable::InsertOrFind [__thiscall, ret 0x14] (23.8M PGO!, REDEFINE) */
+SKYRECOM_AOT_DECL(sub_00CB1E80) {
+    const uintptr_t base   = OV_MEM_BASE;
+    const uint32_t tbl_va  = ov_rd32(base, l_esp + 4u);
+    if (__builtin_expect(tbl_va == 0u, 0)) {
+        return (skyrecom_gpr8_t){ 0u, l_ecx, l_edx, l_ebx, l_esp + 24u, l_ebp, l_esi, l_edi };
+    }
+    const uint32_t hash    = ov_rd32(base, l_esp + 8u);
+    const uint32_t key_ptr = ov_rd32(base, l_esp + 12u);
+    const uint32_t val_ptr = ov_rd32(base, l_esp + 16u);
+    const uint32_t out_ptr = ov_rd32(base, l_esp + 20u);
+    const uint32_t mask    = ov_rd32(base, l_ecx + 4u) - 1u;
+    const uint32_t slot_va = tbl_va + (hash & mask) * 12u;
+    const uint32_t next0   = ov_rd32(base, slot_va + 8u);
+    if (next0 == 0u) {
+        ov_wr32(base, slot_va,      ov_rd32(base, key_ptr));
+        ov_wr32(base, slot_va + 4u, ov_rd32(base, val_ptr));
+        ov_wr32(base, slot_va + 8u, ov_rd32(base, l_ecx + 0x10u));
+        ov_wr32(base, l_ecx + 8u,   ov_rd32(base, l_ecx + 8u) - 1u);
+        return (skyrecom_gpr8_t){ 1u, l_ecx, l_edx, l_ebx, l_esp + 24u, l_ebp, l_esi, l_edi };
+    }
+    const uint32_t key      = ov_rd32(base, key_ptr);
+    const uint32_t sentinel = ov_rd32(base, l_ecx + 0x10u);
+    uint32_t cur = slot_va;
+    for (;;) {
+        if (ov_rd32(base, cur) == key) {
+            ov_wr32(base, out_ptr, ov_rd32(base, cur + 4u));
+            return (skyrecom_gpr8_t){ 0xFFFFFFFFu, l_ecx, l_edx, l_ebx, l_esp + 24u, l_ebp, l_esi, l_edi };
+        }
+        cur = ov_rd32(base, cur + 8u);
+        if (cur == sentinel) break;
+    }
+    SKYRECOM_CPU_CONTEXT* const _c = skyrecom_cpu_ctx();
+    _c->r_eax = l_eax; _c->r_ecx = l_ecx; _c->r_edx = l_edx; _c->r_ebx = l_ebx;
+    _c->r_esp = l_esp; _c->r_ebp = l_ebp; _c->r_esi = l_esi; _c->r_edi = l_edi;
+    OV_CALL_AOT(sub_00CB1E80_orig);
+    return (skyrecom_gpr8_t){
+        _c->r_eax, _c->r_ecx, _c->r_edx, _c->r_ebx,
+        _c->r_esp, _c->r_ebp, _c->r_esi, _c->r_edi
+    };
+}
+
+/* 98. sub_00C937A0 — BSGeometry shader property check + indirect dispatch [__thiscall, ret 4] (0.96% Main!) */
+static uint64_t s_c937a0_rtti_s0 = 0u, s_c937a0_rtti_s1 = 0u;
+static uint64_t s_c937a0_disp_s0 = 0u, s_c937a0_disp_s1 = 0u;
+
+static inline void ov_body_sub_00C937A0(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base   = OV_MEM_BASE;
+    const uint32_t  esp0   = SKYRECOM_REG_ESP(ctx);
+    const uint32_t  s_ebx  = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t  this_v = SKYRECOM_REG_ECX(ctx);
+    const uint32_t  geom   = ov_rd32(base, esp0 + 4u);
+    const uint32_t  prop   = ov_rd32(base, geom + 0xB4u);
+    const uint32_t  call_esp = esp0 - 24u;
+
+    if (prop != 0u) {
+        const uint32_t vtbl = ov_rd32(base, prop);
+        const uint32_t fn_va = ov_rd32(base, vtbl + 8u);
+        recomp_func_t fn = ov_resolve_pic(&s_c937a0_rtti_s0, &s_c937a0_rtti_s1, fn_va);
+        if (__builtin_expect(fn != NULL, 1)) {
+            ov_wr32(base, call_esp, 0xDEAD0000u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = prop;
+            OV_CALL_AOT(fn);
+        } else {
+            skyrecom_fatal_unresolved_target(fn_va, 0x00C937A0u, 1, "sub_00C937A0: rtti");
+        }
+        if (SKYRECOM_REG_EAX(ctx) == 0x01B924D8u && ov_rd8(base, prop + 0x40u) == 0u) {
+            SKYRECOM_REG_EAX(ctx) = (SKYRECOM_REG_EAX(ctx) & 0xFFFFFF00u) | 1u;
+            SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+            SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+            return;
+        }
+    }
+
+    const uint32_t sh_prop = ov_rd32(base, geom + 0xACu);
+    if (sh_prop == 0u) {
+        SKYRECOM_REG_EAX(ctx) = (SKYRECOM_REG_EAX(ctx) & 0xFFFFFF00u) | 1u;
+        SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+        SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+        return;
+    }
+
+    const uint32_t mode   = ov_rd32(base, this_v + 0x1A8u);
+    const uint32_t tgt_va = ov_rd32(base, mode * 4u + 0x01BA83E0u);
+    recomp_func_t  fn2    = ov_resolve_pic(&s_c937a0_disp_s0, &s_c937a0_disp_s1, tgt_va);
+    if (__builtin_expect(fn2 != NULL, 1)) {
+        ov_wr32(base, call_esp,       0xDEAD0000u);
+        ov_wr32(base, call_esp + 4u,  this_v);
+        ov_wr32(base, call_esp + 8u,  geom);
+        ov_wr32(base, call_esp + 12u, sh_prop);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        OV_CALL_AOT(fn2);
+    } else {
+        skyrecom_fatal_unresolved_target(tgt_va, 0x00C937A0u, 1, "sub_00C937A0: dispatch");
+    }
+
+    const uint32_t pass_mask = ov_rd32(base, this_v + 0x1B4u);
+    const uint32_t pass_idx  = ov_rd32(base, this_v + 0x1B0u);
+    const uint32_t sh_prop2  = ov_rd32(base, geom + 0xACu);
+    if (pass_idx != 0u) {
+        const uint32_t sub = ov_rd32(base, sh_prop2 + 0x38u);
+        if (sub != 0u) {
+            if (pass_idx == 0xFFFFu) {
+                const uint32_t prev = ov_rd32(base, sub + 0x10u);
+                ov_wr32(base, sub + 0x10u, 0u);
+                if (prev != 0u) {
+                    ov_wr32(base, sh_prop2 + 0x1Cu, 0x7FFFFFFFu);
+                }
+            } else {
+                ov_wr32(base, sub + 0x10u, ov_rd32(base, sub + 0x10u) | pass_mask);
+            }
+        }
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 99. sub_00CAFDF0 — BSBatchRenderer render-pass execute + 2-slot PICs [__cdecl, ret 0] (0.70% Main!) */
+static uint64_t s_cafdf0_geom_s0 = 0u, s_cafdf0_geom_s1 = 0u;
+static uint64_t s_cafdf0_shdr_s0 = 0u, s_cafdf0_shdr_s1 = 0u;
+
+static inline void ov_body_sub_00CAFDF0(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base  = OV_MEM_BASE;
+    const uint32_t  esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t  s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+
+    const uint32_t tls_idx = ov_rd32(base, 0x01BBEB54u);
+    const uint32_t tls_arr = ov_rd32(base, ctx->fs_base + 0x2Cu);
+    const uint32_t tls_obj = ov_rd32(base, tls_arr + tls_idx * 4u);
+    const uint32_t old_tag = ov_rd32(base, tls_obj + 0x4ACu);
+    const uint32_t rend    = ov_rd32(base, 0x01B913F0u);
+    const uint32_t pass    = ov_rd32(base, esp0 + 4u);
+    ov_wr32(base, tls_obj + 0x4ACu, 0x1Au);
+
+    const uint8_t  flag10  = ov_rd8(base, pass + 0x10u);
+    const uint32_t shader  = ov_rd32(base, pass);
+    const uint32_t geom    = ov_rd32(base, pass + 8u);
+    const uint32_t geom_b0 = ov_rd32(base, geom + 0xB0u);
+    if (flag10 == 0x0Bu) {
+        ov_wr8(base, geom + 0x100u, 1u);
+    }
+
+    const uint32_t call_esp = esp0 - 40u;
+    /* 1. sub_00CEC590(this=rend->64C, rend->650, geom_b0, 0, 0, 0, 0) [__thiscall, ret 0x18] */
+    ov_wr32(base, call_esp,       0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u,  ov_rd32(base, rend + 0x650u));
+    ov_wr32(base, call_esp + 8u,  geom_b0);
+    ov_wr32(base, call_esp + 12u, 0u);
+    ov_wr32(base, call_esp + 16u, 0u);
+    ov_wr32(base, call_esp + 20u, 0u);
+    ov_wr32(base, call_esp + 24u, 0u);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = ov_rd32(base, rend + 0x64Cu);
+    OV_CALL_AOT(sub_00CEC590);
+
+    /* 2. sub_00CB1B90(pass, shader, arg2, arg1) [__cdecl, ret 0] */
+    ov_wr32(base, call_esp,       0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u,  pass);
+    ov_wr32(base, call_esp + 8u,  shader);
+    ov_wr32(base, call_esp + 12u, ov_rd32(base, esp0 + 12u));
+    ov_wr32(base, call_esp + 16u, ov_rd32(base, esp0 + 8u));
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    OV_CALL_AOT(sub_00CB1B90);
+
+    /* 3. sub_00CD7C20(this=rend, shader->10, geom_b0) [__thiscall, ret 8] */
+    ov_wr32(base, call_esp,      0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u, ov_rd32(base, shader + 0x10u));
+    ov_wr32(base, call_esp + 8u, geom_b0);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = rend;
+    OV_CALL_AOT(sub_00CD7C20);
+
+    /* 4. geom->vtable[0xD4](rend) [__thiscall, ret 4] */
+    {
+        const uint32_t fn_va = ov_rd32(base, ov_rd32(base, geom) + 0xD4u);
+        recomp_func_t fn = ov_resolve_pic(&s_cafdf0_geom_s0, &s_cafdf0_geom_s1, fn_va);
+        if (__builtin_expect(fn != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, rend);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = geom;
+            OV_CALL_AOT(fn);
+        } else {
+            skyrecom_fatal_unresolved_target(fn_va, 0x00CAFDF0u, 1, "sub_00CAFDF0: geom vD4");
+        }
+    }
+
+    /* 5. shader->vtable[0x60](pass) [__thiscall, ret 4] */
+    {
+        const uint32_t fn_va = ov_rd32(base, ov_rd32(base, shader) + 0x60u);
+        recomp_func_t fn = ov_resolve_pic(&s_cafdf0_shdr_s0, &s_cafdf0_shdr_s1, fn_va);
+        if (__builtin_expect(fn != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, pass);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = shader;
+            OV_CALL_AOT(fn);
+        } else {
+            skyrecom_fatal_unresolved_target(fn_va, 0x00CAFDF0u, 1, "sub_00CAFDF0: shader v60");
+        }
+    }
+
+    if (ov_rd8(base, pass + 0x10u) == 0x0Bu) {
+        ov_wr8(base, geom + 0x100u, 0u);
+    }
+    ov_wr32(base, tls_obj + 0x4ACu, old_tag);
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 100. sub_00B1FAE0 — BSCullingProcess bound dispatch + PICs + inline array bump [__thiscall, ret 4] (0.52% Main!) */
+static uint64_t s_b1fae0_v1c_s0 = 0u, s_b1fae0_v1c_s1 = 0u;
+static uint64_t s_b1fae0_v50_s0 = 0u, s_b1fae0_v50_s1 = 0u;
+
+static inline void ov_body_sub_00B1FAE0(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base   = OV_MEM_BASE;
+    const uint32_t  esp0   = SKYRECOM_REG_ESP(ctx);
+    const uint32_t  s_ebx  = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t  this_v = SKYRECOM_REG_ECX(ctx);
+    const uint32_t  obj_va = ov_rd32(base, esp0 + 4u);
+    const uint32_t  call_esp = esp0 - 32u;
+
+    const uint32_t fn1_va = ov_rd32(base, ov_rd32(base, obj_va) + 0x1Cu);
+    recomp_func_t  fn1    = ov_resolve_pic(&s_b1fae0_v1c_s0, &s_b1fae0_v1c_s1, fn1_va);
+    if (__builtin_expect(fn1 != NULL, 1)) {
+        ov_wr32(base, call_esp, 0xDEAD0000u);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = obj_va;
+        OV_CALL_AOT(fn1);
+    } else {
+        skyrecom_fatal_unresolved_target(fn1_va, 0x00B1FAE0u, 1, "sub_00B1FAE0: v1C");
+    }
+
+    const uint32_t res = SKYRECOM_REG_EAX(ctx);
+    if (res != 0u) {
+        const uint32_t fn2_va = ov_rd32(base, ov_rd32(base, this_v) + 0x50u);
+        recomp_func_t  fn2    = ov_resolve_pic(&s_b1fae0_v50_s0, &s_b1fae0_v50_s1, fn2_va);
+        if (__builtin_expect(fn2 != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, res);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v;
+            OV_CALL_AOT(fn2);
+        } else {
+            skyrecom_fatal_unresolved_target(fn2_va, 0x00B1FAE0u, 1, "sub_00B1FAE0: v50");
+        }
+    } else {
+        const uint32_t arr_va = this_v + 0x170u;
+        const uint32_t cap    = ov_rd32(base, arr_va + 4u);
+        const uint32_t cur    = ov_rd32(base, arr_va + 8u);
+        uint32_t idx;
+        if (__builtin_expect(cur < cap, 1)) {
+            ov_wr32(base, arr_va + 8u, cur + 1u);
+            idx = cur;
+        } else {
+            const uint32_t tmp_va = call_esp + 16u;
+            ov_wr32(base, tmp_va,         0x01077640u);
+            ov_wr32(base, tmp_va + 4u,    arr_va);
+            ov_wr32(base, call_esp,       0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u,  tmp_va);
+            ov_wr32(base, call_esp + 8u,  cap);
+            ov_wr32(base, call_esp + 12u, 4u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = arr_va + 8u;
+            OV_CALL_AOT(sub_00A49B80);
+            idx = SKYRECOM_REG_EAX(ctx);
+        }
+        if (__builtin_expect(idx != 0xFFFFFFFFu, 1)) {
+            const uint32_t slot = ov_rd32(base, arr_va) + idx * 4u;
+            if (slot != 0u) ov_wr32(base, slot, obj_va);
+        }
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 101. sub_00D82FE0 — Havok hkaPose::accessBoneModelSpace NEON [__thiscall, ret 8] (38.7M PGO, 415 XMM!) */
+static __attribute__((always_inline)) inline void ov_hkqs_set_mul_inv_neon(
+    float* __restrict out_local, const float* __restrict parent_model, const float* __restrict child_model)
+{
+    const float* pp = parent_model;
+    const float* pq = parent_model + 4;
+    const float* ps = parent_model + 8;
+    const float* cp = child_model;
+    const float* cq = child_model + 4;
+    const float* cs = child_model + 8;
+
+    /* q_inv = (-pq.x, -pq.y, -pq.z, pq.w) */
+    const float qinv[4] = { -pq[0], -pq[1], -pq[2], pq[3] };
+    const float qw = pq[3];
+    const float qw2_mhalf = qw * qw - 0.5f;
+
+    /* inv_pos = -rotate(q_inv, pp) = -2 * (dot3(pp, pq)*pq + (qw^2 - 0.5)*pp + qw*cross(pp, pq)) */
+    const float dot_p = pp[0]*pq[0] + pp[1]*pq[1] + pp[2]*pq[2];
+    const float cx1 = pp[1]*pq[2] - pp[2]*pq[1];
+    const float cy1 = pp[2]*pq[0] - pp[0]*pq[2];
+    const float cz1 = pp[0]*pq[1] - pp[1]*pq[0];
+    const float ipx = -2.0f * (dot_p * pq[0] + qw2_mhalf * pp[0] + qw * cx1);
+    const float ipy = -2.0f * (dot_p * pq[1] + qw2_mhalf * pp[1] + qw * cy1);
+    const float ipz = -2.0f * (dot_p * pq[2] + qw2_mhalf * pp[2] + qw * cz1);
+    const float ipw = -2.0f * (dot_p * pq[3] + qw2_mhalf * pp[3]);
+
+    /* rot_child = rotate(q_inv, cp) = 2 * (dot3(cp, q_inv)*q_inv + (qw^2 - 0.5)*cp + qw*cross(q_inv, cp)) */
+    const float dot_c = cp[0]*qinv[0] + cp[1]*qinv[1] + cp[2]*qinv[2];
+    const float cx2 = qinv[1]*cp[2] - qinv[2]*cp[1];
+    const float cy2 = qinv[2]*cp[0] - qinv[0]*cp[2];
+    const float cz2 = qinv[0]*cp[1] - qinv[1]*cp[0];
+    out_local[0] = 2.0f * (dot_c * qinv[0] + qw2_mhalf * cp[0] + qw * cx2) + ipx;
+    out_local[1] = 2.0f * (dot_c * qinv[1] + qw2_mhalf * cp[1] + qw * cy2) + ipy;
+    out_local[2] = 2.0f * (dot_c * qinv[2] + qw2_mhalf * cp[2] + qw * cz2) + ipz;
+    out_local[3] = 2.0f * (dot_c * qinv[3] + qw2_mhalf * cp[3])            + ipw;
+
+    /* local_rot = q_inv * child_rot (inline, zero sub_0064BBC0 call!) */
+    ov_quat_mul_f32(out_local + 4, qinv, cq);
+
+    /* local_scale = child_scale * (1/ps.x, 1/ps.y, 1/ps.z, 0.0) */
+    out_local[8]  = cs[0] / ps[0];
+    out_local[9]  = cs[1] / ps[1];
+    out_local[10] = cs[2] / ps[2];
+    out_local[11] = 0.0f;
+}
+
+static inline void ov_body_sub_00D82FE0(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base     = OV_MEM_BASE;
+    const uint32_t  esp0     = SKYRECOM_REG_ESP(ctx);
+    const uint32_t  s_ebx    = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t  this_va  = SKYRECOM_REG_ECX(ctx);
+    const int32_t   bone_idx = (int32_t)ov_rd32(base, esp0 + 4u);
+    const uint32_t  prop_mod = ov_rd32(base, esp0 + 8u);
+    const uint32_t  call_esp = esp0 - 16u;
+
+    const uint32_t skel_va   = ov_rd32(base, this_va);
+    const int32_t  num_bones = (int32_t)ov_rd32(base, skel_va + 0x1Cu);
+    const uint32_t par_va    = ov_rd32(base, skel_va + 0x0Cu);
+    const int16_t* parents   = (const int16_t*)(base + (uintptr_t)par_va);
+
+    if (prop_mod == 0u) {
+        for (int32_t i = bone_idx + 1; i < num_bones; ++i) {
+            if ((int32_t)parents[i] == bone_idx) {
+                uint32_t flg_va = ov_rd32(base, this_va + 0x1Cu);
+                if (ov_rd8(base, flg_va + (uint32_t)i * 4u) & 2u) {
+                    ov_wr32(base, call_esp,      0xDEAD0000u);
+                    ov_wr32(base, call_esp + 4u, (uint32_t)i);
+                    SKYRECOM_REG_ESP(ctx) = call_esp;
+                    SKYRECOM_REG_ECX(ctx) = this_va;
+                    OV_CALL_AOT(sub_00D822B0);
+                    flg_va = ov_rd32(base, this_va + 0x1Cu);
+                }
+                ov_wr32(base, flg_va + (uint32_t)i * 4u, 1u);
+                ov_wr8(base, this_va + 0x29u, 0u);
+            }
+        }
+    } else {
+        uint32_t flg_va = ov_rd32(base, this_va + 0x1Cu);
+        ov_wr32(base, flg_va + (uint32_t)bone_idx * 4u, ov_rd32(base, flg_va + (uint32_t)bone_idx * 4u) | 4u);
+        for (int32_t i = bone_idx + 1; i < num_bones; ++i) {
+            const int16_t p = parents[i];
+            if (p != -1) {
+                flg_va = ov_rd32(base, this_va + 0x1Cu);
+                if (ov_rd8(base, flg_va + (uint32_t)(int32_t)p * 4u) & 4u) {
+                    if (ov_rd8(base, flg_va + (uint32_t)i * 4u) & 1u) {
+                        const uint32_t model_arr = ov_rd32(base, this_va + 0x10u);
+                        uint32_t parent_m_va;
+                        if (ov_rd8(base, flg_va + (uint32_t)(int32_t)p * 4u) & 2u) {
+                            ov_wr32(base, call_esp,      0xDEAD0000u);
+                            ov_wr32(base, call_esp + 4u, (uint32_t)(int32_t)p);
+                            SKYRECOM_REG_ESP(ctx) = call_esp;
+                            SKYRECOM_REG_ECX(ctx) = this_va;
+                            OV_CALL_AOT(sub_00D822B0);
+                            parent_m_va = SKYRECOM_REG_EAX(ctx);
+                        } else {
+                            parent_m_va = model_arr + (uint32_t)(int32_t)p * 48u;
+                        }
+                        const uint32_t local_arr = ov_rd32(base, this_va + 0x04u);
+                        ov_hkqs_set_mul_inv_neon(
+                            (float*)(base + (uintptr_t)(local_arr + (uint32_t)i * 48u)),
+                            (const float*)(base + (uintptr_t)parent_m_va),
+                            (const float*)(base + (uintptr_t)(model_arr + (uint32_t)i * 48u)));
+                        flg_va = ov_rd32(base, this_va + 0x1Cu);
+                        ov_wr32(base, flg_va + (uint32_t)i * 4u, ov_rd32(base, flg_va + (uint32_t)i * 4u) & ~1u);
+                    }
+                    ov_wr32(base, flg_va + (uint32_t)i * 4u, ov_rd32(base, flg_va + (uint32_t)i * 4u) | 4u);
+                    ov_wr8(base, this_va + 0x28u, 0u);
+                }
+            }
+        }
+        flg_va = ov_rd32(base, this_va + 0x1Cu);
+        uint32_t* flgs = (uint32_t*)(base + (uintptr_t)flg_va);
+        for (int32_t i = bone_idx + 1; i < num_bones; ++i) {
+            if (flgs[i] & 4u) flgs[i] = (flgs[i] & ~4u) | 2u;
+        }
+    }
+
+    uint32_t flg_va = ov_rd32(base, this_va + 0x1Cu);
+    if (ov_rd8(base, flg_va + (uint32_t)bone_idx * 4u) & 2u) {
+        ov_wr32(base, call_esp,      0xDEAD0000u);
+        ov_wr32(base, call_esp + 4u, (uint32_t)bone_idx);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = this_va;
+        OV_CALL_AOT(sub_00D822B0);
+        flg_va = ov_rd32(base, this_va + 0x1Cu);
+    }
+    ov_wr32(base, flg_va + (uint32_t)bone_idx * 4u, 1u);
+    ov_wr8(base, this_va + 0x29u, 0u);
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_EAX(ctx) = ov_rd32(base, this_va + 0x10u) + (uint32_t)bone_idx * 48u;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 12u;
+}
+
+/* Wave 18 exports */
+OV_DEFINE_LEAF_EXPORT(sub_00CE3E00)
+OV_DEFINE_LEAF_EXPORT(sub_00C1B1A0)
+OV_DEFINE_LEAF_EXPORT(sub_00D77490)
+OV_DEFINE_LEAF_EXPORT(sub_00486C20)
+OV_DEFINE_LEAF_EXPORT(sub_004322E0)
+OV_DEFINE_LEAF_EXPORT(sub_00E1D3F0)
+OV_DEFINE_EXPORT(sub_00C937A0)
+OV_DEFINE_EXPORT(sub_00CAFDF0)
+OV_DEFINE_EXPORT(sub_00B1FAE0)
+OV_DEFINE_EXPORT(sub_00D82FE0)
+
+/* ============================================================================
+ * Wave 19 — 10.5-Min Live simpleperf CPU Acceleration (Main + Workers + AI O(1))
+ *
+ * 13 new native ARM64 / NEON / PIC overrides (#102-#114) + #47 upgrade:
+ *  102. sub_00C6EF20 — Render-pass freelist pop + sub_00CB6470 (0.46% Main)
+ *  103. sub_00AAE1D0 — NiNode::GetObjectByName + 2-slot PIC (0.65% Main)
+ *  104. sub_00C92D40 — BSShaderAccumulator pass enqueue + 2 PICs (0.72% Main)
+ *  105. sub_00B1F9B0 — BSCullingProcess::AppendToVisibleArray inline bump (0.73% Main)
+ *  106. sub_00C76A60 — Recursive NiAVObject tree check + 3 PICs (0.65% Main)
+ *  107. sub_00B07F40 — BSCullingProcess::Process wrapper + 2 PICs (0.43% Main)
+ *  108. sub_00AB53E0 — Tail vtable[0x88] dispatch + 2-slot PIC (0.55% Workers)
+ *  109. sub_00406580 — BSTScatterTable insert loop (0.46% Workers)
+ *  110. sub_004A9180 — BSPointerHandle::GetPtr lookup + atomic dec + PIC (0.83% Workers)
+ *  111. sub_004C2C80 — Visibility/bound check + PIC + native float (0.72% Workers)
+ *  112. sub_00AADD00 — NiNode::UpdateWorldBound + 2 PICs + 16B copy (0.94% Workers)
+ *  113. sub_00AADB00 — NiNode::UpdateSelectedDownwardPass + 3 PICs (1.09% Workers)
+ *  114. sub_0074FFC0 — AI ProcessLists O(N^2) -> O(1) hash-set dedup (1.68% Workers, REDEFINE)
+ * ============================================================================ */
+
+/* 102. sub_00C6EF20 — Render-pass freelist pop [__thiscall, ret 4] (0.46% Main) */
+static inline void ov_body_sub_00C6EF20(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t pool  = SKYRECOM_REG_ECX(ctx);
+    const uint32_t dst_p = ov_rd32(base, esp0 + 4u);
+    const uint32_t node  = ov_rd32(base, pool);
+    ov_wr32(base, pool, ov_rd32(base, node + 0x18u));
+
+    const uint32_t call_esp = esp0 - 16u;
+    ov_wr32(base, call_esp,      0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u, ov_rd32(base, dst_p));
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = node;
+    OV_CALL_AOT(sub_00CB6470);
+
+    ov_wr32(base, dst_p, node);
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_EAX(ctx) = node;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 103. sub_00AAE1D0 — NiNode::GetObjectByName [__thiscall, ret 4] (0.65% Main) */
+static uint64_t s_aae1d0_s0 = 0u, s_aae1d0_s1 = 0u;
+
+static inline void ov_body_sub_00AAE1D0(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base   = OV_MEM_BASE;
+    const uint32_t esp0    = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx   = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t this_v  = SKYRECOM_REG_ECX(ctx);
+    const uint32_t name_va = ov_rd32(base, esp0 + 4u);
+    const uint32_t call_esp = esp0 - 16u;
+
+    ov_wr32(base, call_esp,      0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u, name_va);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = this_v;
+    OV_CALL_AOT(sub_00AAF450);
+
+    uint32_t res = SKYRECOM_REG_EAX(ctx);
+    if (res == 0u) {
+        uint32_t cnt = (uint32_t)ov_rd16(base, this_v + 0xB2u);
+        for (uint32_t i = 0u; i < cnt; ++i) {
+            const uint32_t arr = ov_rd32(base, this_v + 0xACu);
+            const uint32_t child = ov_rd32(base, arr + i * 4u);
+            if (child != 0u) {
+                const uint32_t fn_va = ov_rd32(base, ov_rd32(base, child) + 0x9Cu);
+                recomp_func_t fn = ov_resolve_pic(&s_aae1d0_s0, &s_aae1d0_s1, fn_va);
+                if (__builtin_expect(fn != NULL, 1)) {
+                    ov_wr32(base, call_esp,      0xDEAD0000u);
+                    ov_wr32(base, call_esp + 4u, name_va);
+                    SKYRECOM_REG_ESP(ctx) = call_esp;
+                    SKYRECOM_REG_ECX(ctx) = child;
+                    OV_CALL_AOT(fn);
+                } else {
+                    skyrecom_fatal_unresolved_target(fn_va, 0x00AAE1D0u, 1, "sub_00AAE1D0: v9C");
+                }
+                if (SKYRECOM_REG_EAX(ctx) != 0u) {
+                    res = SKYRECOM_REG_EAX(ctx);
+                    break;
+                }
+            }
+            cnt = (uint32_t)ov_rd16(base, this_v + 0xB2u);
+        }
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_EAX(ctx) = res;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 104. sub_00C92D40 — BSShaderAccumulator pass enqueue + 2 PICs [__cdecl, ret 0] (0.72% Main) */
+static uint64_t s_c92d40_v94_s0 = 0u, s_c92d40_v94_s1 = 0u;
+static uint64_t s_c92d40_v04_s0 = 0u, s_c92d40_v04_s1 = 0u;
+
+static inline void ov_body_sub_00C92D40(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t arg0  = ov_rd32(base, esp0 + 4u);
+    const uint32_t arg1  = ov_rd32(base, esp0 + 8u);
+    const uint32_t prop  = ov_rd32(base, esp0 + 12u);
+
+    if (__builtin_expect((ov_rd32(base, prop + 0x20u) & 0x04000000u) == 0u, 1)) {
+        const uint32_t call_esp = esp0 - 28u;
+        const uint32_t fn1_va = ov_rd32(base, ov_rd32(base, prop) + 0x94u);
+        recomp_func_t fn1 = ov_resolve_pic(&s_c92d40_v94_s0, &s_c92d40_v94_s1, fn1_va);
+        if (__builtin_expect(fn1 != NULL, 1)) {
+            ov_wr32(base, call_esp,       0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u,  arg1);
+            ov_wr32(base, call_esp + 8u,  ov_rd32(base, arg0 + 0x1A8u));
+            ov_wr32(base, call_esp + 12u, arg0);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = prop;
+            OV_CALL_AOT(fn1);
+        } else {
+            skyrecom_fatal_unresolved_target(fn1_va, 0x00C92D40u, 1, "sub_00C92D40: v94");
+        }
+        ov_wr32(base, prop + 0x40u, ov_rd32(base, 0x01BA76A8u));
+
+        const uint32_t list_ptr = SKYRECOM_REG_EAX(ctx);
+        if (list_ptr != 0u) {
+            uint32_t node = ov_rd32(base, list_ptr);
+            if (node != 0u) {
+                const uint32_t tls_idx = ov_rd32(base, 0x01BBEB54u);
+                const uint32_t tls_arr = ov_rd32(base, ctx->fs_base + 0x2Cu);
+                const uint32_t tls_obj = ov_rd32(base, tls_arr + tls_idx * 4u);
+                do {
+                    const uint32_t slot  = ov_rd32(base, tls_obj + 0x5ECu);
+                    const uint32_t batch = ov_rd32(base, arg0 + slot * 4u + 0x184u);
+                    if (ov_rd8(base, node + 0x10u) == 0x0Au) {
+                        ov_wr32(base, call_esp,       0xDEAD0000u);
+                        ov_wr32(base, call_esp + 4u,  node);
+                        ov_wr32(base, call_esp + 8u,  0x0Cu);
+                        ov_wr32(base, call_esp + 12u, 0u);
+                        SKYRECOM_REG_ESP(ctx) = call_esp;
+                        SKYRECOM_REG_ECX(ctx) = batch;
+                        OV_CALL_AOT(sub_00CB1B40);
+                    } else {
+                        const uint32_t fn2_va = ov_rd32(base, ov_rd32(base, batch) + 4u);
+                        recomp_func_t fn2 = ov_resolve_pic(&s_c92d40_v04_s0, &s_c92d40_v04_s1, fn2_va);
+                        if (__builtin_expect(fn2 != NULL, 1)) {
+                            ov_wr32(base, call_esp,      0xDEAD0000u);
+                            ov_wr32(base, call_esp + 4u, node);
+                            ov_wr32(base, call_esp + 8u, ov_rd32(base, node + 0x0Cu));
+                            SKYRECOM_REG_ESP(ctx) = call_esp;
+                            SKYRECOM_REG_ECX(ctx) = batch;
+                            OV_CALL_AOT(fn2);
+                        } else {
+                            skyrecom_fatal_unresolved_target(fn2_va, 0x00C92D40u, 1, "sub_00C92D40: v04");
+                        }
+                    }
+                    node = ov_rd32(base, node + 0x18u);
+                } while (node != 0u);
+            }
+        }
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_EAX(ctx) = (SKYRECOM_REG_EAX(ctx) & 0xFFFFFF00u) | 1u;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 105. sub_00B1F9B0 — BSCullingProcess::AppendToVisibleArray [__thiscall, ret 4] (0.73% Main) */
+static inline void ov_body_sub_00B1F9B0(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base   = OV_MEM_BASE;
+    const uint32_t esp0    = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx   = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t this_v  = SKYRECOM_REG_ECX(ctx);
+    const uint32_t geom    = ov_rd32(base, esp0 + 4u);
+    const uint32_t call_esp = esp0 - 32u;
+
+    if (ov_rd8(base, this_v + 0x1B9u) != 0u) {
+        const uint32_t idx_b4 = ov_rd32(base, this_v + 0x1B4u);
+        if (idx_b4 == 0xFFFFFFFFu) {
+            const uint32_t tmp = call_esp + 20u;
+            ov_wr32(base, this_v + 0x1B4u, ov_rd32(base, this_v + 0x184u));
+            ov_wr32(base, tmp, ov_rd32(base, this_v + 0x178u));
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, tmp);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v + 0x17Cu;
+            OV_CALL_AOT(sub_0043C670);
+
+            ov_wr32(base, tmp, ov_rd32(base, this_v + 0x178u));
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, tmp);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v + 0x188u;
+            OV_CALL_AOT(sub_0043C670);
+
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, this_v + 0x1B0u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v + 0x194u;
+            OV_CALL_AOT(sub_0043C670);
+
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, this_v + 0x1B8u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v + 0x1A0u;
+            OV_CALL_AOT(sub_00B1FBA0);
+        } else {
+            const uint32_t p = ov_rd32(base, this_v + 0x188u) + idx_b4 * 4u;
+            ov_wr32(base, p, ov_rd32(base, p) + 1u);
+        }
+    }
+
+    /* Inline BSTArray fast bump (eliminates sub_00A49B80 call on 99.9% of visible geometries!) */
+    const uint32_t arr_va = this_v + 0x170u;
+    const uint32_t cap    = ov_rd32(base, arr_va + 4u);
+    const uint32_t cur    = ov_rd32(base, arr_va + 8u);
+    uint32_t idx;
+    if (__builtin_expect(cur < cap, 1)) {
+        ov_wr32(base, arr_va + 8u, cur + 1u);
+        idx = cur;
+    } else {
+        const uint32_t tmp_va = call_esp + 16u;
+        ov_wr32(base, tmp_va,         0x01077640u);
+        ov_wr32(base, tmp_va + 4u,    arr_va);
+        ov_wr32(base, call_esp,       0xDEAD0000u);
+        ov_wr32(base, call_esp + 4u,  tmp_va);
+        ov_wr32(base, call_esp + 8u,  cap);
+        ov_wr32(base, call_esp + 12u, 4u);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = arr_va + 8u;
+        OV_CALL_AOT(sub_00A49B80);
+        idx = SKYRECOM_REG_EAX(ctx);
+    }
+    if (__builtin_expect(idx != 0xFFFFFFFFu, 1)) {
+        const uint32_t slot = ov_rd32(base, arr_va) + idx * 4u;
+        if (slot != 0u) ov_wr32(base, slot, geom);
+    }
+
+    const uint32_t pass_idx = ov_rd32(base, this_v + 0x1ACu);
+    if (pass_idx != 0u) {
+        const uint32_t sh  = ov_rd32(base, geom + 0xACu);
+        const uint32_t sub = ov_rd32(base, sh + 0x38u);
+        if (sub != 0u) {
+            if (pass_idx == 0xFFFFu) {
+                const uint32_t prev = ov_rd32(base, sub + 0x10u);
+                ov_wr32(base, sub + 0x10u, 0u);
+                if (prev != 0u) ov_wr32(base, sh + 0x1Cu, 0x7FFFFFFFu);
+            } else {
+                ov_wr32(base, sub + 0x10u, ov_rd32(base, sub + 0x10u) | (1u << ((pass_idx - 1u) & 31u)));
+            }
+        }
+    }
+
+    if (ov_rd32(base, this_v + 0x168u) != 0u) {
+        ov_wr32(base, call_esp,      0xDEAD0000u);
+        ov_wr32(base, call_esp + 4u, geom);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = this_v;
+        OV_CALL_AOT(sub_00B07B50);
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 106. sub_00C76A60 — Recursive NiAVObject tree check + 3 PICs [__cdecl, ret 0] (0.65% Main) */
+static uint64_t s_c76a60_v0c_s0 = 0u, s_c76a60_v0c_s1 = 0u;
+static uint64_t s_c76a60_v10_s0 = 0u, s_c76a60_v10_s1 = 0u;
+static uint64_t s_c76a60_v1c_s0 = 0u, s_c76a60_v1c_s1 = 0u;
+
+static uint8_t ov_c76a60_rec(
+    SKYRECOM_CPU_CONTEXT* const ctx, uintptr_t base, uint32_t call_esp,
+    uint32_t obj, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+    if (obj == 0u) return 1u;
+    const uint32_t fn0c_va = ov_rd32(base, ov_rd32(base, obj) + 0x0Cu);
+    recomp_func_t fn0c = ov_resolve_pic(&s_c76a60_v0c_s0, &s_c76a60_v0c_s1, fn0c_va);
+    if (__builtin_expect(fn0c != NULL, 1)) {
+        ov_wr32(base, call_esp, 0xDEAD0000u);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = obj;
+        OV_CALL_AOT(fn0c);
+    } else {
+        skyrecom_fatal_unresolved_target(fn0c_va, 0x00C76A60u, 1, "sub_00C76A60: v0C");
+    }
+    const uint32_t node = SKYRECOM_REG_EAX(ctx);
+    if (node == 0u || ov_rd32(base, obj + 0x94u) == 0u || (ov_rd8(base, obj + 0x98u) & 1u) != 0u) {
+        return 0u;
+    }
+
+    const uint32_t fn10_va = ov_rd32(base, ov_rd32(base, node) + 0x10u);
+    recomp_func_t fn10 = ov_resolve_pic(&s_c76a60_v10_s0, &s_c76a60_v10_s1, fn10_va);
+    if (__builtin_expect(fn10 != NULL, 1)) {
+        ov_wr32(base, call_esp, 0xDEAD0000u);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = node;
+        OV_CALL_AOT(fn10);
+    } else {
+        skyrecom_fatal_unresolved_target(fn10_va, 0x00C76A60u, 1, "sub_00C76A60: v10");
+    }
+    if (SKYRECOM_REG_EAX(ctx) != 0u) {
+        ov_wr32(base, call_esp, 0xDEAD0000u);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = SKYRECOM_REG_EAX(ctx);
+        OV_CALL_AOT(sub_00C7A920);
+        const uint32_t sub_obj = SKYRECOM_REG_EAX(ctx);
+        if (sub_obj == 0u) return 1u;
+        return (uint8_t)(ov_c76a60_rec(ctx, base, call_esp - 24u, sub_obj, a1, a2, a3) & 1u);
+    }
+
+    uint8_t acc = 1u;
+    uint32_t cnt = (uint32_t)ov_rd16(base, node + 0xB2u);
+    for (uint32_t i = 0u; i < cnt; ++i) {
+        const uint32_t child = ov_rd32(base, ov_rd32(base, node + 0xACu) + i * 4u);
+        if (child != 0u) {
+            const uint32_t fn1c_va = ov_rd32(base, ov_rd32(base, child) + 0x1Cu);
+            recomp_func_t fn1c = ov_resolve_pic(&s_c76a60_v1c_s0, &s_c76a60_v1c_s1, fn1c_va);
+            if (__builtin_expect(fn1c != NULL, 1)) {
+                ov_wr32(base, call_esp, 0xDEAD0000u);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = child;
+                OV_CALL_AOT(fn1c);
+            } else {
+                skyrecom_fatal_unresolved_target(fn1c_va, 0x00C76A60u, 1, "sub_00C76A60: v1C");
+            }
+            if (SKYRECOM_REG_EAX(ctx) != 0u) {
+                ov_wr32(base, call_esp,       0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u,  child);
+                ov_wr32(base, call_esp + 8u,  a1);
+                ov_wr32(base, call_esp + 12u, a2);
+                ov_wr32(base, call_esp + 16u, a3);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                OV_CALL_AOT(sub_00C76560);
+                acc &= (uint8_t)SKYRECOM_REG_EAX(ctx);
+            } else {
+                acc &= ov_c76a60_rec(ctx, base, call_esp - 24u, child, a1, a2, a3);
+            }
+        }
+        cnt = (uint32_t)ov_rd16(base, node + 0xB2u);
+    }
+    return acc;
+}
+
+static inline void ov_body_sub_00C76A60(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t obj   = ov_rd32(base, esp0 + 4u);
+    const uint32_t a1    = ov_rd32(base, esp0 + 8u);
+    const uint32_t a2    = ov_rd32(base, esp0 + 12u);
+    const uint32_t a3    = ov_rd32(base, esp0 + 16u);
+    const uint8_t  res   = ov_c76a60_rec(ctx, base, esp0 - 24u, obj, a1, a2, a3);
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_EAX(ctx) = (SKYRECOM_REG_EAX(ctx) & 0xFFFFFF00u) | (uint32_t)res;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 107. sub_00B07F40 — BSCullingProcess::Process wrapper + 2 PICs [__thiscall, ret 4] (0.43% Main) */
+static uint64_t s_b07f40_v54_s0 = 0u, s_b07f40_v54_s1 = 0u;
+static uint64_t s_b07f40_v60_s0 = 0u, s_b07f40_v60_s1 = 0u;
+
+static inline void ov_body_sub_00B07F40(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base  = OV_MEM_BASE;
+    const uint32_t esp0   = SKYRECOM_REG_ESP(ctx);
+    const uint32_t this_v = SKYRECOM_REG_ECX(ctx);
+    const uint32_t obj    = ov_rd32(base, esp0 + 4u);
+
+    const uint32_t flags = ov_rd32(base, obj + 0x98u);
+    if (__builtin_expect(ov_rd32(base, obj + 0x94u) == 0u && ((flags >> 11) & 1u) == 0u, 0)) {
+        SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+        return;
+    }
+
+    const uint32_t s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t mode = ov_rd32(base, this_v + 0x134u);
+    const uint32_t call_esp = esp0 - 24u;
+
+    if (mode == 2u) {
+        goto done_b07f40;
+    }
+    if (mode == 1u) {
+        const uint32_t fn54_va = ov_rd32(base, ov_rd32(base, this_v) + 0x54u);
+        recomp_func_t fn54 = ov_resolve_pic(&s_b07f40_v54_s0, &s_b07f40_v54_s1, fn54_va);
+        if (__builtin_expect(fn54 != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, obj);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v;
+            OV_CALL_AOT(fn54);
+        } else {
+            skyrecom_fatal_unresolved_target(fn54_va, 0x00B07F40u, 1, "sub_00B07F40: v54 m1");
+        }
+        goto done_b07f40;
+    }
+
+    if (((flags >> 12) & 1u) != 0u && ov_rd8(base, this_v + 0x10Eu) == 0u && mode != 4u) {
+        if (((flags >> 20) & 1u) != 0u) goto done_b07f40;
+        const uint32_t fn54_va = ov_rd32(base, ov_rd32(base, this_v) + 0x54u);
+        recomp_func_t fn54 = ov_resolve_pic(&s_b07f40_v54_s0, &s_b07f40_v54_s1, fn54_va);
+        if (__builtin_expect(fn54 != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, obj);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v;
+            OV_CALL_AOT(fn54);
+        } else {
+            skyrecom_fatal_unresolved_target(fn54_va, 0x00B07F40u, 1, "sub_00B07F40: v54 f12");
+        }
+        goto done_b07f40;
+    }
+
+    const uint32_t pgraph = ov_rd32(base, this_v + 0x164u);
+    if (pgraph != 0u && ov_rd32(base, pgraph + 0x9Cu) != 0u && mode != 3u) {
+        if (((flags >> 11) & 1u) != 0u) {
+            const uint32_t fn54_va = ov_rd32(base, ov_rd32(base, this_v) + 0x54u);
+            recomp_func_t fn54 = ov_resolve_pic(&s_b07f40_v54_s0, &s_b07f40_v54_s1, fn54_va);
+            if (__builtin_expect(fn54 != NULL, 1)) {
+                ov_wr32(base, call_esp,      0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u, obj);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = this_v;
+                OV_CALL_AOT(fn54);
+            } else {
+                skyrecom_fatal_unresolved_target(fn54_va, 0x00B07F40u, 1, "sub_00B07F40: v54 pg");
+            }
+            goto done_b07f40;
+        }
+        /* PortalGraph save/test/restore (allocates 0x400 guest scratch only when needed!) */
+        const uint32_t buf_va   = esp0 - 0x400u;
+        const uint32_t pg_cesp  = buf_va - 24u;
+        ov_wr32(base, pg_cesp,      0xDEAD0000u);
+        ov_wr32(base, pg_cesp + 4u, buf_va);
+        ov_wr32(base, pg_cesp + 8u, 0x100u);
+        SKYRECOM_REG_ESP(ctx) = pg_cesp;
+        SKYRECOM_REG_ECX(ctx) = pgraph;
+        OV_CALL_AOT(sub_00B19BA0);
+
+        const uint32_t saved_8c = ov_rd32(base, this_v + 0x8Cu);
+        uint8_t vis = 1u;
+        if (ov_rd8(base, ov_rd32(base, this_v + 0x164u) + 0xA4u) == 0u) {
+            const uint32_t fn60_va = ov_rd32(base, ov_rd32(base, this_v) + 0x60u);
+            recomp_func_t fn60 = ov_resolve_pic(&s_b07f40_v60_s0, &s_b07f40_v60_s1, fn60_va);
+            if (__builtin_expect(fn60 != NULL, 1)) {
+                ov_wr32(base, pg_cesp,      0xDEAD0000u);
+                ov_wr32(base, pg_cesp + 4u, obj + 0x88u);
+                SKYRECOM_REG_ESP(ctx) = pg_cesp;
+                SKYRECOM_REG_ECX(ctx) = this_v;
+                OV_CALL_AOT(fn60);
+                vis = (uint8_t)SKYRECOM_REG_EAX(ctx);
+            } else {
+                skyrecom_fatal_unresolved_target(fn60_va, 0x00B07F40u, 1, "sub_00B07F40: v60 pg");
+            }
+        }
+        if (vis != 0u) {
+            ov_wr32(base, pg_cesp,      0xDEAD0000u);
+            ov_wr32(base, pg_cesp + 4u, obj);
+            SKYRECOM_REG_ESP(ctx) = pg_cesp;
+            SKYRECOM_REG_ECX(ctx) = ov_rd32(base, this_v + 0x164u);
+            OV_CALL_AOT(sub_00B19EB0);
+            if ((SKYRECOM_REG_EAX(ctx) & 0xFFu) != 0u) {
+                const uint32_t fn54_va = ov_rd32(base, ov_rd32(base, this_v) + 0x54u);
+                recomp_func_t fn54 = ov_resolve_pic(&s_b07f40_v54_s0, &s_b07f40_v54_s1, fn54_va);
+                if (__builtin_expect(fn54 != NULL, 1)) {
+                    ov_wr32(base, pg_cesp,      0xDEAD0000u);
+                    ov_wr32(base, pg_cesp + 4u, obj);
+                    SKYRECOM_REG_ESP(ctx) = pg_cesp;
+                    SKYRECOM_REG_ECX(ctx) = this_v;
+                    OV_CALL_AOT(fn54);
+                } else {
+                    skyrecom_fatal_unresolved_target(fn54_va, 0x00B07F40u, 1, "sub_00B07F40: v54 pg2");
+                }
+            }
+        }
+        ov_wr32(base, pg_cesp,      0xDEAD0000u);
+        ov_wr32(base, pg_cesp + 4u, buf_va);
+        ov_wr32(base, pg_cesp + 8u, 0x100u);
+        SKYRECOM_REG_ESP(ctx) = pg_cesp;
+        SKYRECOM_REG_ECX(ctx) = ov_rd32(base, this_v + 0x164u);
+        OV_CALL_AOT(sub_00B19BE0);
+        ov_wr32(base, this_v + 0x8Cu, saved_8c);
+        goto done_b07f40;
+    }
+
+    if (((flags >> 11) & 1u) == 0u && ov_rd32(base, this_v + 0x8Cu) != 0u) {
+        const uint32_t fn60_va = ov_rd32(base, ov_rd32(base, this_v) + 0x60u);
+        recomp_func_t fn60 = ov_resolve_pic(&s_b07f40_v60_s0, &s_b07f40_v60_s1, fn60_va);
+        if (__builtin_expect(fn60 != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, obj + 0x88u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v;
+            OV_CALL_AOT(fn60);
+        } else {
+            skyrecom_fatal_unresolved_target(fn60_va, 0x00B07F40u, 1, "sub_00B07F40: v60");
+        }
+        if ((SKYRECOM_REG_EAX(ctx) & 0xFFu) == 0u) goto done_b07f40;
+    }
+
+    {
+        const uint32_t fn54_va = ov_rd32(base, ov_rd32(base, this_v) + 0x54u);
+        recomp_func_t fn54 = ov_resolve_pic(&s_b07f40_v54_s0, &s_b07f40_v54_s1, fn54_va);
+        if (__builtin_expect(fn54 != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, obj);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v;
+            OV_CALL_AOT(fn54);
+        } else {
+            skyrecom_fatal_unresolved_target(fn54_va, 0x00B07F40u, 1, "sub_00B07F40: v54");
+        }
+    }
+
+done_b07f40:
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 108. sub_00AB53E0 — Tail vtable[0x88] dispatch + 2-slot PIC [__thiscall, ret 4] (0.55% Workers) */
+static uint64_t s_ab53e0_s0 = 0u, s_ab53e0_s1 = 0u;
+
+static inline void ov_body_sub_00AB53E0(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t self  = SKYRECOM_REG_ECX(ctx);
+    const uint32_t obj   = ov_rd32(base, self + 0x1Cu);
+    if (__builtin_expect(obj != 0u, 1)) {
+        const uint32_t fn_va = ov_rd32(base, ov_rd32(base, obj) + 0x88u);
+        recomp_func_t fn = ov_resolve_pic(&s_ab53e0_s0, &s_ab53e0_s1, fn_va);
+        if (__builtin_expect(fn != NULL, 1)) {
+            SKYRECOM_REG_ECX(ctx) = obj;
+            SKYRECOM_REG_EAX(ctx) = obj;
+            OV_CALL_AOT(fn);
+            return;
+        }
+        skyrecom_fatal_unresolved_target(fn_va, 0x00AB53E0u, 1, "sub_00AB53E0: v88");
+    }
+    const uint32_t call_esp = esp0 - 12u;
+    ov_wr32(base, call_esp, 0xDEAD0000u);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = self;
+    OV_CALL_AOT(sub_00AB5370);
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 109. sub_00406580 — BSTScatterTable insert loop [__thiscall, ret 0xC] (0.46% Workers) */
+static inline void ov_body_sub_00406580(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base  = OV_MEM_BASE;
+    const uint32_t esp0   = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx  = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t this_v = SKYRECOM_REG_ECX(ctx);
+    const uint32_t key_va = ov_rd32(base, esp0 + 4u);
+    const uint32_t arg2   = ov_rd32(base, esp0 + 8u);
+    const uint32_t arg3   = ov_rd32(base, esp0 + 12u);
+
+    const uint32_t hash_slot = esp0 - 8u;
+    const uint32_t call_esp  = esp0 - 36u;
+    ov_wr32(base, call_esp,       0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u,  hash_slot);
+    ov_wr32(base, call_esp + 8u,  ov_rd32(base, key_va));
+    ov_wr32(base, call_esp + 12u, ov_rd32(base, key_va + 4u));
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    OV_CALL_AOT(sub_00A4A5D0);
+    const uint32_t hash = ov_rd32(base, hash_slot);
+
+    for (;;) {
+        ov_wr32(base, call_esp,       0xDEAD0000u);
+        ov_wr32(base, call_esp + 4u,  ov_rd32(base, this_v + 0x18u));
+        ov_wr32(base, call_esp + 8u,  hash);
+        ov_wr32(base, call_esp + 12u, key_va);
+        ov_wr32(base, call_esp + 16u, arg2);
+        ov_wr32(base, call_esp + 20u, arg3);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = this_v;
+        OV_CALL_AOT(sub_00406430);
+        if ((SKYRECOM_REG_EAX(ctx) & 0xFFu) != 0u) break;
+        ov_wr32(base, call_esp, 0xDEAD0000u);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = this_v;
+        OV_CALL_AOT(sub_00406380);
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 16u;
+}
+
+/* 110. sub_004A9180 — BSPointerHandle::GetPtr lookup + atomic dec + PIC [__cdecl, ret 0] (0.83% Workers) */
+static uint64_t s_4a9180_s0 = 0u, s_4a9180_s1 = 0u;
+
+static inline void ov_body_sub_004A9180(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base     = OV_MEM_BASE;
+    const uint32_t esp0      = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx     = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t h_ptr     = ov_rd32(base, esp0 + 4u);
+    const uint32_t out_ptr   = ov_rd32(base, esp0 + 8u);
+    const uint32_t call_esp  = esp0 - 16u;
+    const uint32_t h         = ov_rd32(base, h_ptr);
+
+    if (h != 0u) {
+        const uint32_t gen = h & 0x03F00000u;
+        const uint32_t idx = h & 0x000FFFFFu;
+        const uint32_t raw = ov_rd32(base, idx * 8u + 0x0131063Cu);
+        const uint32_t obj = (raw != 0u) ? (raw - 0x14u) : 0u;
+
+        ov_wr32(base, call_esp,      0xDEAD0000u);
+        ov_wr32(base, call_esp + 4u, obj);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = out_ptr;
+        OV_CALL_AOT(sub_004A81B0);
+
+        const uint32_t entry = ov_rd32(base, idx * 8u + 0x01310638u);
+        if (__builtin_expect((entry & 0x04000000u) != 0u && (entry & 0x03F00000u) == gen, 1)) {
+            const uint32_t cur = ov_rd32(base, out_ptr);
+            if (__builtin_expect((ov_rd32(base, cur + 0x18u) >> 11) == idx, 1)) {
+                SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+                SKYRECOM_REG_EAX(ctx) = (cur != 0u) ? 1u : 0u;
+                SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+                return;
+            }
+        }
+        ov_wr32(base, h_ptr, 0u);
+    }
+
+    const uint32_t cur = ov_rd32(base, out_ptr);
+    if (cur != 0u) {
+        const uint32_t ref_obj = cur + 0x14u;
+        uint32_t* refp = (uint32_t*)(base + (uintptr_t)(ref_obj + 4u));
+        const uint32_t new_val = __atomic_sub_fetch(refp, 1u, __ATOMIC_SEQ_CST);
+        if ((new_val & 0x3FFu) == 0u) {
+            const uint32_t fn_va = ov_rd32(base, ov_rd32(base, ref_obj) + 4u);
+            recomp_func_t fn = ov_resolve_pic(&s_4a9180_s0, &s_4a9180_s1, fn_va);
+            if (__builtin_expect(fn != NULL, 1)) {
+                ov_wr32(base, call_esp, 0xDEAD0000u);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = ref_obj;
+                OV_CALL_AOT(fn);
+            } else {
+                skyrecom_fatal_unresolved_target(fn_va, 0x004A9180u, 1, "sub_004A9180: dtor");
+            }
+        }
+        ov_wr32(base, out_ptr, 0u);
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_EAX(ctx) = (ov_rd32(base, out_ptr) != 0u) ? 1u : 0u;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 111. sub_004C2C80 — Visibility/bound check + PIC + native float [__cdecl, ret 0] (0.72% Workers) */
+static uint64_t s_4c2c80_s0 = 0u, s_4c2c80_s1 = 0u;
+
+static inline void ov_body_sub_004C2C80(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base = OV_MEM_BASE;
+    const uint32_t esp0  = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t obj   = ov_rd32(base, esp0 + 4u);
+    const uint32_t scratch = esp0 - 16u;
+    const uint32_t call_esp = esp0 - 32u;
+
+    const uint32_t fn_va = ov_rd32(base, ov_rd32(base, obj) + 0x14u);
+    recomp_func_t fn = ov_resolve_pic(&s_4c2c80_s0, &s_4c2c80_s1, fn_va);
+    if (__builtin_expect(fn != NULL, 1)) {
+        ov_wr32(base, call_esp, 0xDEAD0000u);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = obj;
+        OV_CALL_AOT(fn);
+    } else {
+        skyrecom_fatal_unresolved_target(fn_va, 0x004C2C80u, 1, "sub_004C2C80: v14");
+    }
+
+    const uint32_t node = SKYRECOM_REG_EAX(ctx);
+    uint8_t res = 0u;
+    if (node != 0u && (ov_rd8(base, node + 0xA5u) & 0x24u) != 0u) {
+        res = 1u;
+    } else {
+        const uint32_t flags = ov_rd32(base, obj + 0x98u);
+        if ((flags & (1u << 26)) != 0u) {
+            if (node == 0u) {
+                res = 1u;
+            } else {
+                float v;
+                memcpy(&v, (const void*)(base + (uintptr_t)(node + 0xC0u)), 4u);
+                res = (v > 0.0f) ? 1u : 0u;
+            }
+        } else if ((flags & (1u << 29)) == 0u) {
+            if (node == 0u || ov_rd32(base, node + 0x94u) == 0u) {
+                res = 1u;
+            } else {
+                ov_wr32(base, call_esp, 0xDEAD0000u);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                OV_CALL_AOT(sub_00691B30);
+                const uint32_t cam = SKYRECOM_REG_EAX(ctx);
+
+                ov_wr32(base, call_esp,      0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u, cam);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = scratch;
+                OV_CALL_AOT(sub_004C1610);
+
+                ov_wr32(base, call_esp,      0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u, ov_rd32(base, node + 0x9Cu));
+                ov_wr32(base, call_esp + 8u, scratch);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = node;
+                OV_CALL_AOT(sub_00C6C5A0);
+
+                float v;
+                memcpy(&v, (const void*)(base + (uintptr_t)(node + 0xC0u)), 4u);
+                res = (v > 0.0f) ? 1u : 0u;
+            }
+        } else {
+            res = (node != 0u && ov_rd32(base, node + 0x94u) == 0u) ? 1u : 0u;
+        }
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_EAX(ctx) = (SKYRECOM_REG_EAX(ctx) & 0xFFFFFF00u) | (uint32_t)res;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* 112. sub_00AADD00 — NiNode::UpdateWorldBound + 2 PICs + 16B copy [__thiscall, ret 4] (0.94% Workers) */
+static uint64_t s_aadd00_vb4_s0 = 0u, s_aadd00_vb4_s1 = 0u;
+static uint64_t s_aadd00_vb8_s0 = 0u, s_aadd00_vb8_s1 = 0u;
+
+static inline void ov_body_sub_00AADD00(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base  = OV_MEM_BASE;
+    const uint32_t esp0   = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx  = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t this_v = SKYRECOM_REG_ECX(ctx);
+    const uint32_t arg    = ov_rd32(base, esp0 + 4u);
+    const uint32_t call_esp = esp0 - 16u;
+
+    if ((ov_rd32(base, this_v + 0x98u) & 4u) != 0u) {
+        const uint32_t fn_va = ov_rd32(base, ov_rd32(base, this_v) + 0xB4u);
+        recomp_func_t fn = ov_resolve_pic(&s_aadd00_vb4_s0, &s_aadd00_vb4_s1, fn_va);
+        if (__builtin_expect(fn != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, arg);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v;
+            OV_CALL_AOT(fn);
+        } else {
+            skyrecom_fatal_unresolved_target(fn_va, 0x00AADD00u, 1, "sub_00AADD00: vB4");
+        }
+    }
+
+    const uint32_t cnt = (uint32_t)ov_rd16(base, this_v + 0xB2u);
+    uint32_t i = 0u;
+    if ((ov_rd32(base, this_v + 0x98u) & 0x2000u) == 0u) {
+        ov_wr32(base, this_v + 0x94u, 0u);
+        for (; i < cnt; ++i) {
+            const uint32_t child = ov_rd32(base, ov_rd32(base, this_v + 0xACu) + i * 4u);
+            if (child == 0u) continue;
+            const uint32_t fn_va = ov_rd32(base, ov_rd32(base, child) + 0xB8u);
+            recomp_func_t fn = ov_resolve_pic(&s_aadd00_vb8_s0, &s_aadd00_vb8_s1, fn_va);
+            if (__builtin_expect(fn != NULL, 1)) {
+                ov_wr32(base, call_esp,      0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u, arg);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = child;
+                OV_CALL_AOT(fn);
+            } else {
+                skyrecom_fatal_unresolved_target(fn_va, 0x00AADD00u, 1, "sub_00AADD00: vB8a");
+            }
+            if (ov_rd32(base, child + 0x94u) != 0u) {
+                memcpy((void*)(base + (uintptr_t)(this_v + 0x88u)),
+                       (const void*)(base + (uintptr_t)(child + 0x88u)), 16u);
+                ++i;
+                break;
+            }
+        }
+    }
+
+    for (; i < cnt; ++i) {
+        const uint32_t child = ov_rd32(base, ov_rd32(base, this_v + 0xACu) + i * 4u);
+        if (child == 0u) continue;
+        const uint32_t fn_va = ov_rd32(base, ov_rd32(base, child) + 0xB8u);
+        recomp_func_t fn = ov_resolve_pic(&s_aadd00_vb8_s0, &s_aadd00_vb8_s1, fn_va);
+        if (__builtin_expect(fn != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, arg);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = child;
+            OV_CALL_AOT(fn);
+        } else {
+            skyrecom_fatal_unresolved_target(fn_va, 0x00AADD00u, 1, "sub_00AADD00: vB8b");
+        }
+        if ((ov_rd32(base, this_v + 0x98u) & 0x2000u) == 0u && ov_rd32(base, child + 0x94u) != 0u) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, child + 0x88u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v + 0x88u;
+            OV_CALL_AOT(sub_00AC4970);
+        }
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 8u;
+}
+
+/* 113. sub_00AADB00 — NiNode::UpdateSelectedDownwardPass + 3 PICs [__thiscall, ret 8] (1.09% Workers) */
+static uint64_t s_aadb00_v8c_s0 = 0u, s_aadb00_v8c_s1 = 0u;
+static uint64_t s_aadb00_vb4_s0 = 0u, s_aadb00_vb4_s1 = 0u;
+static uint64_t s_aadb00_vac_s0 = 0u, s_aadb00_vac_s1 = 0u;
+
+static inline void ov_body_sub_00AADB00(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base  = OV_MEM_BASE;
+    const uint32_t esp0   = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx  = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t this_v = SKYRECOM_REG_ECX(ctx);
+    const uint32_t udata  = ov_rd32(base, esp0 + 4u);
+    uint32_t       uflags = ov_rd32(base, esp0 + 8u);
+    const uint32_t call_esp = esp0 - 20u;
+
+    const uint8_t saved_bit0 = (uint8_t)(ov_rd8(base, udata + 4u) & 1u);
+    if ((ov_rd32(base, this_v + 0x98u) & 8u) != 0u) {
+        ov_wr32(base, udata + 4u, ov_rd32(base, udata + 4u) | 1u);
+    } else {
+        ov_wr32(base, udata + 4u, ov_rd32(base, udata + 4u) & ~1u);
+    }
+
+    if ((ov_rd8(base, udata + 4u) & 1u) != 0u) {
+        uint32_t ctrl = ov_rd32(base, this_v + 0x0Cu);
+        while (ctrl != 0u) {
+            const uint32_t fn_va = ov_rd32(base, ov_rd32(base, ctrl) + 0x8Cu);
+            recomp_func_t fn = ov_resolve_pic(&s_aadb00_v8c_s0, &s_aadb00_v8c_s1, fn_va);
+            if (__builtin_expect(fn != NULL, 1)) {
+                ov_wr32(base, call_esp,      0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u, udata);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = ctrl;
+                OV_CALL_AOT(fn);
+            } else {
+                skyrecom_fatal_unresolved_target(fn_va, 0x00AADB00u, 1, "sub_00AADB00: v8C");
+            }
+            ctrl = ov_rd32(base, ctrl + 0x30u);
+        }
+    }
+
+    if (saved_bit0 != 0u) {
+        ov_wr32(base, udata + 4u, ov_rd32(base, udata + 4u) | 1u);
+    } else {
+        ov_wr32(base, udata + 4u, ov_rd32(base, udata + 4u) & ~1u);
+    }
+
+    const uint8_t do_bound = (uint8_t)(((~ov_rd32(base, udata + 4u)) >> 1) & 1u);
+    if ((ov_rd32(base, this_v + 0x98u) & 4u) != 0u && do_bound != 0u) {
+        const uint32_t fn_va = ov_rd32(base, ov_rd32(base, this_v) + 0xB4u);
+        recomp_func_t fn = ov_resolve_pic(&s_aadb00_vb4_s0, &s_aadb00_vb4_s1, fn_va);
+        if (__builtin_expect(fn != NULL, 1)) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, udata);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v;
+            OV_CALL_AOT(fn);
+        } else {
+            skyrecom_fatal_unresolved_target(fn_va, 0x00AADB00u, 1, "sub_00AADB00: vB4");
+        }
+    }
+
+    if ((ov_rd8(base, this_v + 0x98u) & 1u) != 0u) {
+        uflags |= 1u;
+    }
+
+    const uint32_t cnt = (uint32_t)ov_rd16(base, this_v + 0xB2u);
+    uint32_t i = 0u;
+    if ((ov_rd32(base, this_v + 0x98u) & 0x2000u) == 0u) {
+        if (do_bound != 0u) ov_wr32(base, this_v + 0x94u, 0u);
+        for (; i < cnt; ++i) {
+            const uint32_t child = ov_rd32(base, ov_rd32(base, this_v + 0xACu) + i * 4u);
+            if (child == 0u) continue;
+            const uint32_t cflags = ov_rd32(base, child + 0x98u);
+            if ((cflags & 2u) != 0u) {
+                const uint32_t voff = ((cflags & 0x10u) != 0u) ? 0xACu : 0xA8u;
+                const uint32_t fn_va = ov_rd32(base, ov_rd32(base, child) + voff);
+                recomp_func_t fn = ov_resolve_pic(&s_aadb00_vac_s0, &s_aadb00_vac_s1, fn_va);
+                if (__builtin_expect(fn != NULL, 1)) {
+                    ov_wr32(base, call_esp,      0xDEAD0000u);
+                    ov_wr32(base, call_esp + 4u, udata);
+                    ov_wr32(base, call_esp + 8u, uflags);
+                    SKYRECOM_REG_ESP(ctx) = call_esp;
+                    SKYRECOM_REG_ECX(ctx) = child;
+                    OV_CALL_AOT(fn);
+                } else {
+                    skyrecom_fatal_unresolved_target(fn_va, 0x00AADB00u, 1, "sub_00AADB00: vA8/ACa");
+                }
+            }
+            if (ov_rd32(base, child + 0x94u) != 0u && do_bound != 0u) {
+                memcpy((void*)(base + (uintptr_t)(this_v + 0x88u)),
+                       (const void*)(base + (uintptr_t)(child + 0x88u)), 16u);
+                ++i;
+                break;
+            }
+        }
+    }
+
+    for (; i < cnt; ++i) {
+        const uint32_t child = ov_rd32(base, ov_rd32(base, this_v + 0xACu) + i * 4u);
+        if (child == 0u) continue;
+        const uint32_t cflags = ov_rd32(base, child + 0x98u);
+        if ((cflags & 2u) != 0u) {
+            const uint32_t voff = ((cflags & 0x10u) != 0u) ? 0xACu : 0xA8u;
+            const uint32_t fn_va = ov_rd32(base, ov_rd32(base, child) + voff);
+            recomp_func_t fn = ov_resolve_pic(&s_aadb00_vac_s0, &s_aadb00_vac_s1, fn_va);
+            if (__builtin_expect(fn != NULL, 1)) {
+                ov_wr32(base, call_esp,      0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u, udata);
+                ov_wr32(base, call_esp + 8u, uflags);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = child;
+                OV_CALL_AOT(fn);
+            } else {
+                skyrecom_fatal_unresolved_target(fn_va, 0x00AADB00u, 1, "sub_00AADB00: vA8/ACb");
+            }
+        }
+        if ((ov_rd32(base, this_v + 0x98u) & 0x2000u) == 0u && ov_rd32(base, child + 0x94u) != 0u) {
+            ov_wr32(base, call_esp,      0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u, child + 0x88u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = this_v + 0x88u;
+            OV_CALL_AOT(sub_00AC4970);
+        }
+    }
+
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 12u;
+}
+
+/* 114. sub_0074FFC0 — AI ProcessLists update with O(1) hash-set dedup [__thiscall, ret 0] (1.68% Workers, REDEFINE) */
+static inline void ov_body_sub_0074FFC0(void) {
+    SKYRECOM_CPU_CONTEXT* const ctx = skyrecom_cpu_ctx();
+    const uintptr_t base  = OV_MEM_BASE;
+    if (__builtin_expect((ov_rd8(base, 0x01B39E0Cu) & 1u) == 0u, 0)) {
+        OV_CALL_AOT(sub_0074FFC0_orig);
+        return;
+    }
+
+    const uint32_t esp0   = SKYRECOM_REG_ESP(ctx);
+    const uint32_t s_ebx  = SKYRECOM_REG_EBX(ctx), s_esi = SKYRECOM_REG_ESI(ctx), s_edi = SKYRECOM_REG_EDI(ctx), s_ebp = ctx->r_ebp;
+    const uint32_t this_v = SKYRECOM_REG_ECX(ctx);
+
+    /* Save/set TLS profiler tag */
+    const uint32_t tls_idx = ov_rd32(base, 0x01BBEB54u);
+    const uint32_t tls_arr = ov_rd32(base, ctx->fs_base + 0x2Cu);
+    const uint32_t tls_obj = ov_rd32(base, tls_arr + tls_idx * 4u);
+    const uint32_t old_tag = ov_rd32(base, tls_obj + 0x4ACu);
+    ov_wr32(base, tls_obj + 0x4ACu, 0x66u);
+
+    /* Guest stack scratch layout (128B below esp0, 8B-aligned) */
+    const uint32_t frame     = (esp0 - 0x80u) & ~7u;
+    const uint32_t arr_va    = frame + 0x00u; /* 16B outer ScrapHeap BSTArray */
+    const uint32_t inner_va  = frame + 0x10u; /* 16B inner ScrapHeap BSTArray */
+    const uint32_t pair_va   = frame + 0x20u; /* 8B pair (key) */
+    const uint32_t tmp_va    = frame + 0x28u; /* 8B allocator proxy */
+    const uint32_t hash_va   = frame + 0x30u; /* 4B hash out */
+    const uint32_t actor_va  = frame + 0x34u; /* 4B actor key */
+    const uint32_t obj_va    = frame + 0x38u; /* 4B new obj ptr */
+    const uint32_t bool1_va  = frame + 0x3Cu; /* 1B out flag */
+    const uint32_t bool2_va  = frame + 0x3Du; /* 1B out flag */
+    const uint32_t bool3_va  = frame + 0x3Eu; /* 1B out flag */
+    const uint32_t call_esp  = frame - 32u;
+
+    /* Acquire ProcessLists BSSpinLock at this_v + 0x238 */
+    const uint32_t lock_va = this_v + 0x238u;
+    ov_wr32(base, call_esp,      0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u, 0u);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = lock_va;
+    OV_CALL_AOT(sub_00401710);
+
+    /* Init outer ScrapHeap array with capacity 0x80 */
+    ov_wr32(base, arr_va,      0u);
+    ov_wr32(base, arr_va + 4u, 0u);
+    ov_wr32(base, arr_va + 8u, 0u);
+    ov_wr32(base, call_esp, 0xDEAD0000u);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = arr_va + 0x0Cu;
+    OV_CALL_AOT(sub_00A49B40);
+
+    ov_wr32(base, tmp_va,         0x0107A47Cu);
+    ov_wr32(base, tmp_va + 4u,    arr_va);
+    ov_wr32(base, call_esp,       0xDEAD0000u);
+    ov_wr32(base, call_esp + 4u,  tmp_va);
+    ov_wr32(base, call_esp + 8u,  0x80u);
+    ov_wr32(base, call_esp + 12u, 4u);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = arr_va + 0x0Cu;
+    OV_CALL_AOT(sub_00A49B60);
+
+    /* Clear static scatter table 0x01B39DF0 */
+    const uint32_t st_buf = ov_rd32(base, 0x01B39E08u);
+    uint32_t st_cap = 0u;
+    if (st_buf != 0u) {
+        st_cap = ov_rd32(base, 0x01B39DF4u);
+        uint32_t* p = (uint32_t*)(base + (uintptr_t)(st_buf + 8u));
+        for (uint32_t k = 0u; k < st_cap; ++k, p += 4) {
+            if (*p != 0u) *p = 0u;
+        }
+    } else {
+        ov_wr32(base, 0x01B39DF4u, 0u);
+    }
+    ov_wr32(base, 0x01B39DF8u, st_cap);
+    ov_wr32(base, 0x01B39DFCu, st_cap);
+
+    /* Native O(1) open-addressing hash set for actor deduplication (replaces O(N^2) linear scan!) */
+    uint32_t ht[1024];
+    memset(ht, 0, sizeof(ht));
+    int ht_overflow = 0;
+
+    uint32_t cur_va = (ov_rd32(base, this_v + 0x340u) != 0u) ? ov_rd32(base, this_v + 0x338u) : 0u;
+    for (;;) {
+        const uint32_t n_ent  = ov_rd32(base, this_v + 0x340u);
+        const uint32_t end_va = (n_ent != 0u) ? (ov_rd32(base, this_v + 0x338u) + n_ent * 12u) : 0u;
+        if (cur_va == end_va) break;
+
+        const uint32_t p0    = ov_rd32(base, cur_va);
+        const uint32_t actor = ov_rd32(base, p0 + 4u);
+        if (actor != 0u) {
+            int seen = 0;
+            if (__builtin_expect(!ht_overflow, 1)) {
+                uint32_t slot = (actor * 2654435761u) >> 22;
+                for (;;) {
+                    const uint32_t v = ht[slot];
+                    if (v == actor) { seen = 1; break; }
+                    if (v == 0u) {
+                        ht[slot] = actor;
+                        break;
+                    }
+                    slot = (slot + 1u) & 1023u;
+                }
+            } else {
+                const uint32_t cnt = ov_rd32(base, arr_va + 0x0Cu);
+                const uint32_t* dp = (const uint32_t*)(base + (uintptr_t)ov_rd32(base, arr_va + 4u));
+                for (uint32_t k = 0u; k < cnt; ++k) {
+                    if (dp[k] == actor) { seen = 1; break; }
+                }
+            }
+            if (!seen) {
+                const uint32_t cap = ov_rd32(base, arr_va + 8u);
+                const uint32_t cnt = ov_rd32(base, arr_va + 0x0Cu);
+                if (cnt >= 512u) ht_overflow = 1;
+                uint32_t idx;
+                if (__builtin_expect(cnt < cap, 1)) {
+                    ov_wr32(base, arr_va + 0x0Cu, cnt + 1u);
+                    idx = cnt;
+                } else {
+                    ov_wr32(base, tmp_va,         0x0107A47Cu);
+                    ov_wr32(base, tmp_va + 4u,    arr_va);
+                    ov_wr32(base, call_esp,       0xDEAD0000u);
+                    ov_wr32(base, call_esp + 4u,  tmp_va);
+                    ov_wr32(base, call_esp + 8u,  cap);
+                    ov_wr32(base, call_esp + 12u, 4u);
+                    SKYRECOM_REG_ESP(ctx) = call_esp;
+                    SKYRECOM_REG_ECX(ctx) = arr_va + 0x0Cu;
+                    OV_CALL_AOT(sub_00A49B80);
+                    idx = SKYRECOM_REG_EAX(ctx);
+                }
+                if (idx != 0xFFFFFFFFu) {
+                    const uint32_t slot_va = ov_rd32(base, arr_va + 4u) + idx * 4u;
+                    if (slot_va != 0u) ov_wr32(base, slot_va, actor);
+                }
+            }
+        }
+
+        ov_wr32(base, pair_va,      ov_rd32(base, cur_va));
+        ov_wr32(base, pair_va + 4u, ov_rd32(base, cur_va + 4u));
+        ov_wr32(base, call_esp,       0xDEAD0000u);
+        ov_wr32(base, call_esp + 4u,  pair_va);
+        ov_wr32(base, call_esp + 8u,  pair_va);
+        ov_wr32(base, call_esp + 12u, bool1_va);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = 0x01B39DF0u;
+        OV_CALL_AOT(sub_00406580);
+
+        cur_va += 12u;
+    }
+
+    /* Second pass: update per-actor entries in scatter table this_v + 0x348 */
+    const uint32_t map_va = this_v + 0x348u;
+    for (uint32_t idx = 0u; idx < ov_rd32(base, arr_va + 0x0Cu); ++idx) {
+        const uint32_t actor = ov_rd32(base, ov_rd32(base, arr_va + 4u) + idx * 4u);
+        ov_wr32(base, actor_va, actor);
+        ov_wr32(base, call_esp,      0xDEAD0000u);
+        ov_wr32(base, call_esp + 4u, hash_va);
+        ov_wr32(base, call_esp + 8u, actor);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        OV_CALL_AOT(sub_00A4A570);
+        const uint32_t hval = ov_rd32(base, hash_va);
+
+        uint32_t found_entry = 0u;
+        const uint32_t tbl = ov_rd32(base, map_va + 0x18u);
+        if (tbl != 0u) {
+            const uint32_t mask = ov_rd32(base, map_va + 4u) - 1u;
+            uint32_t cur = tbl + (hval & mask) * 12u;
+            if (ov_rd32(base, cur + 8u) != 0u) {
+                const uint32_t sent = ov_rd32(base, map_va + 0x10u);
+                for (;;) {
+                    if (ov_rd32(base, cur) == actor) { found_entry = cur; break; }
+                    cur = ov_rd32(base, cur + 8u);
+                    if (cur == sent) break;
+                }
+            }
+        }
+
+        if (found_entry != 0u) {
+            const uint32_t list_obj = ov_rd32(base, found_entry + 4u);
+            const uint32_t flag7 = (uint32_t)(ov_rd8(base, this_v + 0x724u) >> 7);
+            ov_wr32(base, call_esp,       0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u,  list_obj);
+            ov_wr32(base, call_esp + 8u,  0x01B39DECu);
+            ov_wr32(base, call_esp + 12u, flag7);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = actor;
+            OV_CALL_AOT(sub_00571370);
+
+            if (ov_rd32(base, list_obj + 8u) == 0u) {
+                ov_wr32(base, call_esp,      0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u, hash_va);
+                ov_wr32(base, call_esp + 8u, actor);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                OV_CALL_AOT(sub_00A4A570);
+
+                ov_wr32(base, call_esp,       0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u,  ov_rd32(base, map_va + 0x18u));
+                ov_wr32(base, call_esp + 8u,  ov_rd32(base, hash_va));
+                ov_wr32(base, call_esp + 12u, actor_va);
+                ov_wr32(base, call_esp + 16u, bool2_va);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = map_va;
+                OV_CALL_AOT(sub_00630070);
+
+                if (ov_rd32(base, list_obj) != 0u) {
+                    ov_wr32(base, call_esp, 0xDEAD0000u);
+                    SKYRECOM_REG_ESP(ctx) = call_esp;
+                    SKYRECOM_REG_ECX(ctx) = list_obj;
+                    OV_CALL_AOT(sub_00A49D90);
+                    ov_wr32(base, list_obj + 8u, 0u);
+                }
+                ov_wr32(base, call_esp, 0xDEAD0000u);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = list_obj + 8u;
+                OV_CALL_AOT(sub_00A49B50);
+
+                ov_wr32(base, call_esp, 0xDEAD0000u);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = list_obj;
+                OV_CALL_AOT(sub_00A49AE0);
+
+                ov_wr32(base, call_esp,      0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u, list_obj);
+                ov_wr32(base, call_esp + 8u, 0u);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = 0x01B418B0u;
+                OV_CALL_AOT(sub_00A487B0);
+            }
+        } else {
+            ov_wr32(base, inner_va,      0u);
+            ov_wr32(base, inner_va + 4u, 0u);
+            ov_wr32(base, inner_va + 8u, 0u);
+            ov_wr32(base, call_esp, 0xDEAD0000u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = inner_va + 0x0Cu;
+            OV_CALL_AOT(sub_00A49B40);
+
+            ov_wr32(base, tmp_va,         0x0107A47Cu);
+            ov_wr32(base, tmp_va + 4u,    inner_va);
+            ov_wr32(base, call_esp,       0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u,  tmp_va);
+            ov_wr32(base, call_esp + 8u,  0x10u);
+            ov_wr32(base, call_esp + 12u, 4u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = inner_va + 0x0Cu;
+            OV_CALL_AOT(sub_00A49B60);
+
+            ov_wr32(base, call_esp,       0xDEAD0000u);
+            ov_wr32(base, call_esp + 4u,  inner_va);
+            ov_wr32(base, call_esp + 8u,  0x01B39DECu);
+            ov_wr32(base, call_esp + 12u, 0u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = actor;
+            OV_CALL_AOT(sub_00571340);
+
+            if (ov_rd32(base, inner_va + 0x0Cu) != 0u) {
+                ov_wr32(base, call_esp,       0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u,  0x0Cu);
+                ov_wr32(base, call_esp + 8u,  0u);
+                ov_wr32(base, call_esp + 12u, 0u);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = 0x01B418B0u;
+                OV_CALL_AOT(sub_00A48D60);
+                uint32_t new_obj = SKYRECOM_REG_EAX(ctx);
+                if (new_obj != 0u) {
+                    ov_wr32(base, call_esp,      0xDEAD0000u);
+                    ov_wr32(base, call_esp + 4u, inner_va);
+                    SKYRECOM_REG_ESP(ctx) = call_esp;
+                    SKYRECOM_REG_ECX(ctx) = new_obj;
+                    OV_CALL_AOT(sub_008299E0);
+                    new_obj = SKYRECOM_REG_EAX(ctx);
+                }
+                ov_wr32(base, obj_va, new_obj);
+                ov_wr32(base, call_esp,       0xDEAD0000u);
+                ov_wr32(base, call_esp + 4u,  actor_va);
+                ov_wr32(base, call_esp + 8u,  obj_va);
+                ov_wr32(base, call_esp + 12u, bool3_va);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = map_va;
+                OV_CALL_AOT(sub_007B0480);
+            }
+
+            if (ov_rd32(base, inner_va + 4u) != 0u) {
+                ov_wr32(base, call_esp, 0xDEAD0000u);
+                SKYRECOM_REG_ESP(ctx) = call_esp;
+                SKYRECOM_REG_ECX(ctx) = inner_va;
+                OV_CALL_AOT(sub_00A49AF0);
+                ov_wr32(base, inner_va + 0x0Cu, 0u);
+            }
+            ov_wr32(base, call_esp, 0xDEAD0000u);
+            SKYRECOM_REG_ESP(ctx) = call_esp;
+            SKYRECOM_REG_ECX(ctx) = inner_va + 0x0Cu;
+            OV_CALL_AOT(sub_00A49B50);
+        }
+    }
+
+    ov_wr8(base, this_v + 0x724u, (uint8_t)(ov_rd8(base, this_v + 0x724u) & 0x7Fu));
+    if (ov_rd32(base, arr_va + 4u) != 0u) {
+        ov_wr32(base, call_esp, 0xDEAD0000u);
+        SKYRECOM_REG_ESP(ctx) = call_esp;
+        SKYRECOM_REG_ECX(ctx) = arr_va;
+        OV_CALL_AOT(sub_00A49AF0);
+        ov_wr32(base, arr_va + 0x0Cu, 0u);
+    }
+    ov_wr32(base, call_esp, 0xDEAD0000u);
+    SKYRECOM_REG_ESP(ctx) = call_esp;
+    SKYRECOM_REG_ECX(ctx) = arr_va + 0x0Cu;
+    OV_CALL_AOT(sub_00A49B50);
+
+    /* Release BSSpinLock at lock_va */
+    const uint32_t rc = ov_rd32(base, lock_va + 4u) - 1u;
+    ov_wr32(base, lock_va + 4u, rc);
+    if (rc == 0u) {
+        uint32_t* lock_p = (uint32_t*)(base + (uintptr_t)lock_va);
+        uint32_t expected = __atomic_load_n(lock_p, __ATOMIC_RELAXED);
+        __atomic_compare_exchange_n(lock_p, &expected, 0u, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    }
+
+    ov_wr32(base, tls_obj + 0x4ACu, old_tag);
+    SKYRECOM_REG_EBX(ctx) = s_ebx; SKYRECOM_REG_ESI(ctx) = s_esi; SKYRECOM_REG_EDI(ctx) = s_edi; ctx->r_ebp = s_ebp;
+    SKYRECOM_REG_ESP(ctx) = esp0 + 4u;
+}
+
+/* Wave 19 exports */
+OV_DEFINE_EXPORT(sub_00C6EF20)
+OV_DEFINE_EXPORT(sub_00AAE1D0)
+OV_DEFINE_EXPORT(sub_00C92D40)
+OV_DEFINE_EXPORT(sub_00B1F9B0)
+OV_DEFINE_EXPORT(sub_00C76A60)
+OV_DEFINE_EXPORT(sub_00B07F40)
+OV_DEFINE_EXPORT(sub_00AB53E0)
+OV_DEFINE_EXPORT(sub_00406580)
+OV_DEFINE_EXPORT(sub_004A9180)
+OV_DEFINE_EXPORT(sub_004C2C80)
+OV_DEFINE_EXPORT(sub_00AADD00)
+OV_DEFINE_EXPORT(sub_00AADB00)
+OV_DEFINE_EXPORT(sub_0074FFC0)

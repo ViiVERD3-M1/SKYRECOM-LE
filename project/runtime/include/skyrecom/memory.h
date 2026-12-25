@@ -97,6 +97,9 @@ size_t skyrecom_memory_get_reserved_bytes(void);
 int    skyrecom_memory_describe_va_lockfree(skyrecom_gva_t va, uint32_t* out_base,
                                             uint32_t* out_size, uint32_t* out_prot,
                                             int* out_committed);
+/* Lock-free O(1) 8-page-wide scan of s_page_perm[] for fast VirtualQuery() */
+uint32_t skyrecom_memory_query_perm_span(skyrecom_gva_t page_va, uint32_t max_bytes,
+                                         int* out_r, int* out_w);
 
 #ifdef __cplusplus
 }

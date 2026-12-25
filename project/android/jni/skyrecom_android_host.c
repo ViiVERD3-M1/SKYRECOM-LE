@@ -159,6 +159,32 @@ static const char* classify_fault_source(const char* dso_path, const char* sym, 
 
 static void skyrecom_session_crash_handler(int sig, siginfo_t* info, void* uctx_raw) {
     ucontext_t* uc = (ucontext_t*)uctx_raw;
+#if defined(__aarch64__)
+    /* Async-signal-safe Win32 SEH hardware Access Violation recovery for PE32-JIT:
+     * When guest x86 code inside __try/__except (e.g. Themis_OAR Mem::SafeRead) faults on an
+     * invalid guest address, redirect PC to s_exit_stub_w returning SKYRECOM_JIT_FAULT_SENTINEL
+     * so vm_run_core dispatches STATUS_ACCESS_VIOLATION (0xC0000005) cleanly on the normal stack. */
+    if (sig == SIGSEGV && uc != NULL) {
+        uintptr_t gbase = (uintptr_t)g_mem_base;
+        uintptr_t faddr = info ? (uintptr_t)info->si_addr : 0u;
+        uintptr_t exit_pc = skyrecom_jit_get_fault_exit_pc((uintptr_t)uc->uc_mcontext.pc);
+        if (exit_pc != 0u && gbase != 0u && faddr >= gbase && faddr < (gbase + (uintptr_t)0x100000000ULL)) {
+            SKYRECOM_CPU_CONTEXT* fctx = (SKYRECOM_CPU_CONTEXT*)(uintptr_t)uc->uc_mcontext.regs[27];
+            uint32_t teb_va = fctx ? (fctx->fs_base ? fctx->fs_base : fctx->teb_va) : 0u;
+            if (teb_va >= SKYRECOM_MIN_VALID_VA && skyrecom_memory_is_readable(teb_va, 4u)) {
+                uint32_t seh_head = *(const uint32_t*)(gbase + (uintptr_t)teb_va);
+                if (seh_head >= SKYRECOM_MIN_VALID_VA && seh_head != 0xFFFFFFFFu) {
+                    uint32_t blk_eip = 0u, blk_off = 0u;
+                    skyrecom_jit_find_eip_for_pc((uintptr_t)uc->uc_mcontext.pc, &blk_eip, &blk_off);
+                    skyrecom_jit_record_fault(fctx, blk_eip, (uint32_t)(faddr - gbase));
+                    uc->uc_mcontext.regs[0] = (uint64_t)SKYRECOM_JIT_FAULT_SENTINEL;
+                    uc->uc_mcontext.pc      = (uint64_t)exit_pc;
+                    return;
+                }
+            }
+        }
+    }
+#endif
     uintptr_t pc = 0, lr = 0, sp = 0;
 #if defined(__aarch64__)
     if (uc) {
@@ -304,8 +330,11 @@ static void install_session_crash_handlers(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = skyrecom_session_crash_handler;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    /* Keep SIGSEGV persistent (no SA_RESETHAND) so repeated Win32 __try/__except probes in PE32-JIT
+     * can recover cleanly; fatal unrecovered faults still restore s_prev_sigsegv_act before raise(). */
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGSEGV, &sa, &s_prev_sigsegv_act);
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
     sigaction(SIGABRT, &sa, &s_prev_sigabrt_act);
     sigaction(SIGBUS,  &sa, &s_prev_sigbus_act);
     sigaction(SIGILL,  &sa, &s_prev_sigill_act);

@@ -206,6 +206,19 @@ def patch_overrides_in_pgo_use():
     weaken = set(ns["WEAKEN"])
     redefine = set(ns["REDEFINE"])
     target_syms = weaken | redefine
+    # Ensure any non-profiled ELF chunk containing an override (e.g. recomp_0540.o for zlib) is staged
+    # into PGO_USE_AOT before patching so MASS_OBJ remains untouched and overrides always win at link time.
+    known_files = ns.get("KNOWN_FILES", {})
+    for sym in target_syms:
+        kfn = known_files.get(sym)
+        if not kfn:
+            continue
+        dst_obj = os.path.join(PGO_USE_AOT, kfn)
+        src_obj = os.path.join(MASS_OBJ, kfn)
+        if not os.path.isfile(dst_obj) and os.path.isfile(src_obj):
+            with open(src_obj, "rb") as _f:
+                if _f.read(4) == b"\x7fELF":
+                    shutil.copy2(src_obj, dst_obj)
 
     patched = 0
     for obj_fn in sorted(os.listdir(PGO_USE_AOT)):
@@ -323,7 +336,7 @@ def main():
         f"-Wl,--thinlto-cache-dir={thinlto_cache}",
         f"-Wl,--symbol-ordering-file={ORDER_FILE}",
         "-Wl,--no-warn-symbol-ordering",
-        "-lm", "-lc", "-ldl",
+        "-lm", "-lc", "-ldl", "-lz",
     ]
     t_l0 = time.time()
     r = subprocess.run(cmd_link, capture_output=True, text=True)

@@ -554,10 +554,58 @@ public final class LauncherI18n {
         add("Licença", "License", "Licencia", "Лицензия");
         add("Aviso Legal", "Legal Notice", "Aviso Legal", "Правовая информация");
         add("Abrir GitHub", "Open GitHub", "Abrir GitHub", "Открыть GitHub");
-        add("Este projeto (SKYRECOM LE, MALVYR 9 e MALVYR Texture Engine) é software livre distribuído sob a licença GNU General Public License v3.0 (GPLv3). O código original pode ser estudado, modificado e redistribuído nos termos da GPLv3, preservando os avisos de licença e os créditos das bibliotecas de código aberto utilizadas (PCRecomp, SDL3, FAudio, FFmpeg, libadrenotools, libarchive, zlib e demais componentes open-source).",
-            "This project (SKYRECOM LE, MALVYR 9, and MALVYR Texture Engine) is free software distributed under the GNU General Public License v3.0 (GPLv3). The original source code may be studied, modified, and redistributed under the terms of GPLv3, preserving license notices and credits for all open-source libraries used (PCRecomp, SDL3, FAudio, FFmpeg, libadrenotools, libarchive, zlib, and other open-source components).",
-            "Este proyecto (SKYRECOM LE, MALVYR 9 y MALVYR Texture Engine) es software libre distribuido bajo la licencia GNU General Public License v3.0 (GPLv3). El código original puede estudiarse, modificarse y redistribuirse bajo los términos de la GPLv3, conservando los avisos de licencia y créditos de las bibliotecas de código abierto utilizadas (PCRecomp, SDL3, FAudio, FFmpeg, libadrenotools, libarchive, zlib y demás componentes open-source).",
-            "Этот проект (SKYRECOM LE, MALVYR 9 и MALVYR Texture Engine) является свободным программным обеспечением и распространяется под лицензией GNU General Public License v3.0 (GPLv3). Исходный код можно изучать, изменять и распространять на условиях GPLv3 с сохранением уведомлений о лицензии и упоминания всех используемых библиотек с открытым исходным кодом (PCRecomp, SDL3, FAudio, FFmpeg, libadrenotools, libarchive, zlib и других компонентов).");
+        add("Este projeto (SKYRECOM LE, MALVYR 9 e MALVYR Texture Engine) é software livre distribuído sob a licença GNU General Public License v3.0 (GPLv3). O código original pode ser estudado, modificado e redistribuído nos termos da GPLv3, preservando os avisos de licença e os créditos dos componentes de código aberto utilizados.",
+            "This project (SKYRECOM LE, MALVYR 9, and MALVYR Texture Engine) is free software distributed under the GNU General Public License v3.0 (GPLv3). The original source code may be studied, modified, and redistributed under the terms of GPLv3, preserving license notices and credits for all open-source components used.",
+            "Este proyecto (SKYRECOM LE, MALVYR 9 y MALVYR Texture Engine) es software libre distribuido bajo la licencia GNU General Public License v3.0 (GPLv3). El código original puede estudiarse, modificarse y redistribuirse bajo los términos de la GPLv3, conservando los avisos de licencia y créditos de los componentes open-source utilizados.",
+            "Этот проект (SKYRECOM LE, MALVYR 9 и MALVYR Texture Engine) является свободным программным обеспечением и распространяется под лицензией GNU General Public License v3.0 (GPLv3). Исходный код можно изучать, изменять и распространять на условиях GPLv3 с сохранением уведомлений о лицензии и упоминания всех используемых open-source компонентов.");
+        add("Componentes Open-Source de Terceiros (Sem Afiliação)",
+            "Third-Party Open-Source Components (No Affiliation)",
+            "Componentes Open-Source de Terceros (Sin Afiliación)",
+            "Сторонние Open-Source компоненты (без аффилированности)");
+        add("Os projetos abaixo são obras independentes de seus respectivos autores, usados apenas conforme suas licenças open-source — seus autores não participaram, não patrocinam e não endossam o SKYRECOM LE:\n\n"
+            + "• PCRecomp (sp00nz — MIT; blast/zlib por Mark Adler)\n"
+            + "• SDL3 (Sam Lantinga e contribuidores — zlib)\n"
+            + "• FAudio (Ethan Lee, Luigi Auriemma & FNA-XNA — zlib)\n"
+            + "• FFmpeg (LGPLv2.1+)\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws — BSD-2-Clause)\n"
+            + "• libarchive (BSD-2-Clause), XZ Utils / liblzma (0BSD) & zlib (zlib)\n"
+            + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT)\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz e contribuidores — GNU GPLv3)\n"
+            + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) & Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)",
+            "The projects below are independent works by their respective authors, used solely under their open-source licenses — their authors did not participate in, sponsor, or endorse SKYRECOM LE:\n\n"
+            + "• PCRecomp (sp00nz — MIT; blast/zlib by Mark Adler)\n"
+            + "• SDL3 (Sam Lantinga and contributors — zlib)\n"
+            + "• FAudio (Ethan Lee, Luigi Auriemma & FNA-XNA — zlib)\n"
+            + "• FFmpeg (LGPLv2.1+)\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws — BSD-2-Clause)\n"
+            + "• libarchive (BSD-2-Clause), XZ Utils / liblzma (0BSD) & zlib (zlib)\n"
+            + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT)\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz and contributors — GNU GPLv3)\n"
+            + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) & Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)",
+            "Los proyectos siguientes son obras independientes de sus respectivos autores, utilizados únicamente conforme a sus licencias open-source — sus autores no participaron, no patrocinan ni respaldan a SKYRECOM LE:\n\n"
+            + "• PCRecomp (sp00nz — MIT; blast/zlib de Mark Adler)\n"
+            + "• SDL3 (Sam Lantinga y colaboradores — zlib)\n"
+            + "• FAudio (Ethan Lee, Luigi Auriemma & FNA-XNA — zlib)\n"
+            + "• FFmpeg (LGPLv2.1+)\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws — BSD-2-Clause)\n"
+            + "• libarchive (BSD-2-Clause), XZ Utils / liblzma (0BSD) & zlib (zlib)\n"
+            + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT)\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz y colaboradores — GNU GPLv3)\n"
+            + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) & Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)",
+            "Указанные ниже проекты являются независимыми разработками их авторов и используются исключительно в рамках их open-source лицензий — их авторы не участвовали в разработке, не спонсируют и не одобряют SKYRECOM LE:\n\n"
+            + "• PCRecomp (sp00nz — MIT; blast/zlib от Марка Адлера)\n"
+            + "• SDL3 (Сэм Лантинга и участники — zlib)\n"
+            + "• FAudio (Итан Ли, Луиджи Ауриемма и FNA-XNA — zlib)\n"
+            + "• FFmpeg (LGPLv2.1+)\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws — BSD-2-Clause)\n"
+            + "• libarchive (BSD-2-Clause), XZ Utils / liblzma (0BSD) и zlib (zlib)\n"
+            + "• Zydis (Zyantific / Флориан Бернд и Йоэль Хёнер — MIT)\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz и участники — GNU GPLv3)\n"
+            + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) и Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)");
         add("Projeto independente, comunitário e sem fins comerciais. Este aplicativo NÃO inclui, NÃO embute e NÃO distribui nenhum arquivo, executável, textura, som ou dado original de The Elder Scrolls V: Skyrim — o usuário deve fornecer sua própria cópia legítima do jogo.\n\nThe Elder Scrolls V: Skyrim, Bethesda e demais marcas citadas pertencem à Bethesda Softworks LLC / ZeniMax Media Inc. Sem afiliação, patrocínio ou endosso oficial.",
             "Independent, community-driven, non-commercial project. This application does NOT include, embed, or distribute any original files, executables, textures, audio, or data from The Elder Scrolls V: Skyrim — the user must provide their own legally owned copy of the game.\n\nThe Elder Scrolls V: Skyrim, Bethesda, and all related trademarks belong to Bethesda Softworks LLC / ZeniMax Media Inc. No official affiliation, sponsorship, or endorsement.",
             "Proyecto independiente, comunitario y sin fines comerciales. Esta aplicación NO incluye, NO integra y NO distribuye ningún archivo, ejecutable, textura, sonido o dato original de The Elder Scrolls V: Skyrim — el usuario debe aportar su propia copia legítima del juego.\n\nThe Elder Scrolls V: Skyrim, Bethesda y demás marcas citadas pertenecen a Bethesda Softworks LLC / ZeniMax Media Inc. Sin afiliación, patrocinio ni respaldo oficial.",
@@ -936,10 +984,10 @@ public final class LauncherI18n {
             + "• Licencia del proyecto SKYRECOM LE: GNU General Public License v3.0 (GPLv3) — aplicable al código original del proyecto.",
             "• ViiVERD3 — Идея, проект SKYRECOM LE, статическая рекомпиляция, лаунчер Android, интеграция рантайма и сенсорный интерфейс (https://github.com/ViiVERD3-M1).\n"
             + "• Лицензия проекта SKYRECOM LE: GNU General Public License v3.0 (GPLv3) — распространяется на оригинальный код проекта.");
-        add("Bibliotecas e Repositórios Utilizados",
-            "Libraries & Repositories Used",
-            "Bibliotecas y Repositorios Utilizados",
-            "Используемые библиотеки и репозитории");
+        add("Bibliotecas e Projetos Open-Source de Terceiros",
+            "Third-Party Open-Source Libraries & Projects",
+            "Bibliotecas y Proyectos Open-Source de Terceros",
+            "Сторонние Open-Source библиотеки и проекты");
         add("Repositórios e Ferramentas de Estudo Técnico",
             "Technical Study Repositories & Tools",
             "Repositorios y Herramientas de Estudio Técnico",
@@ -1490,52 +1538,65 @@ public final class LauncherI18n {
             "Позволяет открывать и закрывать боковое меню в игре кнопкой Home / PS физического геймпада");
 
         /* Updated Credits Modal Blocks (synced with MALVYR 9 / Zydis / PE32-JIT / ModSanity) */
-        add("• PCRecomp (sp00nz) — Base de ferramentas para recompilação estática (Licença MIT; inclui blast / zlib por Mark Adler).\n"
+        add("Aviso: os componentes abaixo são projetos independentes de seus respectivos autores, utilizados exclusivamente sob suas licenças open-source. Seus autores não participaram, não patrocinam e não endossam o SKYRECOM LE.\n\n"
+            + "• PCRecomp (sp00nz) — Base de ferramentas para recompilação estática (Licença MIT; inclui blast / zlib por Mark Adler).\n"
             + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Motor gráfico nativo Vulkan para Android/Mali TBDR, compilação paralela M9Async e transcodificação direta BCn → ASTC 4x4.\n"
             + "• SDL3 (Simple DirectMedia Layer 3 — Sam Lantinga e contribuidores) — Gerenciamento de janela, entrada e áudio no Android (Licença zlib).\n"
             + "• FAudio (Ethan Lee, Luigi Auriemma & MonoGame Team / FNA-XNA) — Reimplementação de XAudio2 / X3DAudio (Licença zlib).\n"
             + "• FFmpeg — Decodificação de áudio WMAv1/WMAv2/WMAPro via biblioteca dinâmica (Licença LGPLv2.1+, sem código GPL).\n"
             + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Suporte a drivers Vulkan customizados em GPUs Adreno (Licença BSD-2-Clause).\n"
             + "• libarchive (Tim Kientzle e contribuidores — Licença BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — Licença 0BSD) & zlib (Licença zlib) — Extração clean-room de mods (.zip, .7z, .rar).\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz e contribuidores — Licença GNU GPLv3) — Motor nativo ARM64 de compilação de animações e behaviors Nemesis / FNIS / Pandora para Skyrim LE.\n"
+            + "• serde-hkx (SARDONYX — Licenças MIT / Apache-2.0) — Serialização e conversão nativa de arquivos Havok HKX 32-bit LE.\n"
             + "• Android NDK (libc++_shared) — Biblioteca padrão C++ no Android (Licença Apache-2.0 com LLVM Exception).\n"
             + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Licenças Apache-2.0 / MIT).\n"
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — Licença MIT) — Decodificador x86-32 utilizado pelo SKYRECOM-PE32-JIT.\n"
             + "• Carregador Clean-Room PE32 & SKYRECOM-PE32-JIT ARM64 (SKYRECOM LE — Licença GPLv3, zero arquivos SKSE/Skyrim embutidos): executa a DLL oficial skse_1_9_32.dll e plugins .dll fornecidos pelo próprio usuário em sua pasta do jogo.",
-            "• PCRecomp (sp00nz) — Static recompilation tooling foundation (MIT License; includes blast / zlib by Mark Adler).\n"
+            "Notice: the components below are independent projects by their respective authors, used solely under their open-source licenses. Their authors did not participate in, sponsor, or endorse SKYRECOM LE.\n\n"
+            + "• PCRecomp (sp00nz) — Static recompilation tooling foundation (MIT License; includes blast / zlib by Mark Adler).\n"
             + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Native Vulkan graphics engine for Android/Mali TBDR, parallel M9Async compilation, and direct BCn → ASTC 4x4 transcoding.\n"
             + "• SDL3 (Simple DirectMedia Layer 3 — Sam Lantinga and contributors) — Android window, input, and audio management (zlib License).\n"
             + "• FAudio (Ethan Lee, Luigi Auriemma & MonoGame Team / FNA-XNA) — XAudio2 / X3DAudio reimplementation (zlib License).\n"
             + "• FFmpeg — WMAv1/WMAv2/WMAPro audio decoding via dynamic library (LGPLv2.1+ License, no GPL code).\n"
             + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Custom Vulkan driver support on Adreno GPUs (BSD-2-Clause License).\n"
             + "• libarchive (Tim Kientzle and contributors — BSD-2-Clause License), XZ Utils / liblzma (Tukaani Project — 0BSD License) & zlib (zlib License) — Clean-room mod extraction (.zip, .7z, .rar).\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz and contributors — GNU GPLv3 License) — Native ARM64 Nemesis / FNIS / Pandora behavior & animation compiler for Skyrim LE.\n"
+            + "• serde-hkx (SARDONYX — MIT / Apache-2.0 Licenses) — Native 32-bit LE Havok HKX serialization and conversion.\n"
             + "• Android NDK (libc++_shared) — C++ standard library on Android (Apache-2.0 License with LLVM Exception).\n"
             + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Apache-2.0 / MIT Licenses).\n"
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT License) — x86-32 instruction decoder used by SKYRECOM-PE32-JIT.\n"
             + "• Clean-Room PE32 Loader & SKYRECOM-PE32-JIT ARM64 (SKYRECOM LE — GPLv3 License, zero embedded SKSE/Skyrim files): executes user-provided official skse_1_9_32.dll and .dll plugins from their game folder.",
-            "• PCRecomp (sp00nz) — Base de herramientas para recompilación estática (Licencia MIT; incluye blast / zlib de Mark Adler).\n"
+            "Aviso: los componentes siguientes son proyectos independientes de sus respectivos autores, utilizados únicamente bajo sus licencias open-source. Sus autores no participaron, no patrocinan ni respaldan a SKYRECOM LE.\n\n"
+            + "• PCRecomp (sp00nz) — Base de herramientas para recompilación estática (Licencia MIT; incluye blast / zlib de Mark Adler).\n"
             + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Motor gráfico nativo Vulkan para Android/Mali TBDR, compilación paralela M9Async y transcodificación directa BCn → ASTC 4x4.\n"
             + "• SDL3 (Simple DirectMedia Layer 3 — Sam Lantinga y colaboradores) — Gestión de ventana, entrada y audio en Android (Licencia zlib).\n"
             + "• FAudio (Ethan Lee, Luigi Auriemma & MonoGame Team / FNA-XNA) — Reimplementación de XAudio2 / X3DAudio (Licencia zlib).\n"
             + "• FFmpeg — Decodificación de audio WMAv1/WMAv2/WMAPro mediante biblioteca dinámica (Licencia LGPLv2.1+, sin código GPL).\n"
             + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Soporte de controladores Vulkan personalizados en GPUs Adreno (Licencia BSD-2-Clause).\n"
             + "• libarchive (Tim Kientzle y colaboradores — Licencia BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — Licencia 0BSD) & zlib (Licencia zlib) — Extracción clean-room de mods (.zip, .7z, .rar).\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz y colaboradores — Licencia GNU GPLv3) — Motor nativo ARM64 de compilación de animaciones y behaviors Nemesis / FNIS / Pandora para Skyrim LE.\n"
+            + "• serde-hkx (SARDONYX — Licencias MIT / Apache-2.0) — Serialización y conversión nativa de archivos Havok HKX 32-bit LE.\n"
             + "• Android NDK (libc++_shared) — Biblioteca estándar C++ en Android (Licencia Apache-2.0 con LLVM Exception).\n"
             + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Licencias Apache-2.0 / MIT).\n"
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — Licencia MIT) — Decodificador x86-32 utilizado por SKYRECOM-PE32-JIT.\n"
             + "• Cargador Clean-Room PE32 y SKYRECOM-PE32-JIT ARM64 (SKYRECOM LE — Licencia GPLv3, cero archivos SKSE/Skyrim incluidos): ejecuta la DLL oficial skse_1_9_32.dll y plugins .dll proporcionados por el propio usuario en su carpeta del juego.",
-            "• PCRecomp (sp00nz) — Инструментарий для статической рекомпиляции (лицензия MIT; включает blast / zlib от Марка Адлера).\n"
+            "Примечание: перечисленные ниже компоненты являются независимыми проектами их авторов и используются исключительно под их open-source лицензиями. Их авторы не участвовали, не спонсируют и не одобряют SKYRECOM LE.\n\n"
+            + "• PCRecomp (sp00nz) — Инструментарий для статической рекомпиляции (лицензия MIT; включает blast / zlib от Марка Адлера).\n"
             + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Нативный Vulkan-движок для Android/Mali TBDR, параллельная компиляция M9Async и прямое перекодирование BCn → ASTC 4x4.\n"
             + "• SDL3 (Simple DirectMedia Layer 3 — Сэм Лантинга и участники) — Управление окном, вводом и звуком на Android (лицензия zlib).\n"
             + "• FAudio (Итан Ли, Луиджи Ауриемма и MonoGame Team / FNA-XNA) — Реализация XAudio2 / X3DAudio (лицензия zlib).\n"
             + "• FFmpeg — Декодирование звука WMAv1/WMAv2/WMAPro через динамическую библиотеку (лицензия LGPLv2.1+, без GPL-кода).\n"
             + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Поддержка сторонних Vulkan-драйверов на GPU Adreno (лицензия BSD-2-Clause).\n"
             + "• libarchive (Тим Кинтцле и участники — BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — 0BSD) и zlib (zlib) — Clean-room распаковка модов (.zip, .7z, .rar).\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz и участники — GNU GPLv3) — Нативный ARM64-компилятор анимаций и behaviors Nemesis / FNIS / Pandora для Skyrim LE.\n"
+            + "• serde-hkx (SARDONYX — MIT / Apache-2.0) — Нативная сериализация и конвертация 32-bit LE Havok HKX.\n"
             + "• Android NDK (libc++_shared) — Стандартная библиотека C++ на Android (Apache-2.0 с LLVM Exception).\n"
             + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — лицензии Apache-2.0 / MIT).\n"
             + "• Zydis (Zyantific / Флориан Бернд и Йоэль Хёнер — лицензия MIT) — Декодер x86-32 для SKYRECOM-PE32-JIT.\n"
             + "• Clean-Room загрузчик PE32 и SKYRECOM-PE32-JIT ARM64 (SKYRECOM LE — GPLv3, без встроенных файлов SKSE/Skyrim): запускает официальную skse_1_9_32.dll и .dll плагины пользователя из папки игры.");
 
-        add("• sc2-android-recomp (elkir0/sc2-android-recomp) — Referência de estudo para recompilação estática no Android.\n"
+        add("Referências públicas independentes estudadas durante a pesquisa técnica (sem participação ou afiliação de seus autores):\n\n"
+            + "• sc2-android-recomp (elkir0/sc2-android-recomp) — Referência de estudo para recompilação estática no Android.\n"
             + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Referência de estudo sobre limitações e correções de pipeline no PCRecomp.\n"
             + "• Xenia Canary — Referência de estudo para recompilação estática, pipeline de shaders e pós-processamento.\n"
             + "• Winlator Mali (Fcharan/WinMali-Dev) — Referência de estudo para GPUs Arm Mali, BCN e controles virtuais.\n"
@@ -1543,7 +1604,8 @@ public final class LauncherI18n {
             + "• ModSanity — Referência de estudo conceitual (clean-room, sem código copiado) para arquitetura de gerenciador de mods do Skyrim e instalador FOMOD (ModuleConfig.xml / info.xml).\n"
             + "• SKSE 1.7.3 (Ian Patterson, Stephen Abel e equipe SKSE) & SkyUI (schlangster) — Referência de especificação ABI/Scaleform/Papyrus para camada de compatibilidade clean-room.\n"
             + "• Ferramentas de análise e build no host (fora do APK): Ghidra (NSA), LLVM/Clang/Android NDK, Slang, Capstone, Unicorn Engine (apenas testes diferenciais no PC), pefile e pyelftools.",
-            "• sc2-android-recomp (elkir0/sc2-android-recomp) — Study reference for static recompilation on Android.\n"
+            "Independent public references studied during technical research (no participation or affiliation by their authors):\n\n"
+            + "• sc2-android-recomp (elkir0/sc2-android-recomp) — Study reference for static recompilation on Android.\n"
             + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Study reference on PCRecomp pipeline limitations and fixes.\n"
             + "• Xenia Canary — Study reference for static recompilation, shader pipelines, and post-processing.\n"
             + "• Winlator Mali (Fcharan/WinMali-Dev) — Study reference for Arm Mali GPUs, BCN, and virtual controls.\n"
@@ -1551,7 +1613,8 @@ public final class LauncherI18n {
             + "• ModSanity — Conceptual study reference (clean-room, no copied code) for Skyrim mod manager architecture and FOMOD installer (ModuleConfig.xml / info.xml).\n"
             + "• SKSE 1.7.3 (Ian Patterson, Stephen Abel, and SKSE team) & SkyUI (schlangster) — ABI/Scaleform/Papyrus specification reference for the clean-room compatibility layer.\n"
             + "• Host-side analysis & build tools (outside APK): Ghidra (NSA), LLVM/Clang/Android NDK, Slang, Capstone, Unicorn Engine (PC differential testing only), pefile, and pyelftools.",
-            "• sc2-android-recomp (elkir0/sc2-android-recomp) — Referencia de estudio para recompilación estática en Android.\n"
+            "Referencias públicas independientes estudiadas durante la investigación técnica (sin participación ni afiliación de sus autores):\n\n"
+            + "• sc2-android-recomp (elkir0/sc2-android-recomp) — Referencia de estudio para recompilación estática en Android.\n"
             + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Referencia de estudio sobre limitaciones y correcciones de pipeline en PCRecomp.\n"
             + "• Xenia Canary — Referencia de estudio para recompilación estática, pipeline de shaders y posprocesado.\n"
             + "• Winlator Mali (Fcharan/WinMali-Dev) — Referencia de estudio para GPUs Arm Mali, BCN y controles virtuales.\n"
@@ -1559,7 +1622,8 @@ public final class LauncherI18n {
             + "• ModSanity — Referencia de estudio conceptual (clean-room, sin código copiado) para arquitectura de gestor de mods de Skyrim e instalador FOMOD (ModuleConfig.xml / info.xml).\n"
             + "• SKSE 1.7.3 (Ian Patterson, Stephen Abel y equipo SKSE) y SkyUI (schlangster) — Referencia de especificación ABI/Scaleform/Papyrus para la capa de compatibilidad clean-room.\n"
             + "• Herramientas de análisis y compilación en host (fuera del APK): Ghidra (NSA), LLVM/Clang/Android NDK, Slang, Capstone, Unicorn Engine (solo pruebas diferenciales en PC), pefile y pyelftools.",
-            "• sc2-android-recomp (elkir0/sc2-android-recomp) — Исследовательский ориентир по статической рекомпиляции на Android.\n"
+            "Независимые публичные источники, изученные в ходе технического исследования (без участия и аффилированности их авторов):\n\n"
+            + "• sc2-android-recomp (elkir0/sc2-android-recomp) — Исследовательский ориентир по статической рекомпиляции на Android.\n"
             + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Исследовательский ориентир по ограничениям и исправлениям конвейера PCRecomp.\n"
             + "• Xenia Canary — Исследовательский ориентир по статической рекомпиляции, шейдерным конвейерам и постобработке.\n"
             + "• Winlator Mali (Fcharan/WinMali-Dev) — Исследовательский ориентир для GPU Arm Mali, BCN и виртуального управления.\n"
@@ -1637,6 +1701,155 @@ public final class LauncherI18n {
             "Keeps the virtual Console (~) button visible on screen even when a physical controller is connected",
             "Mantiene el botón virtual de Consola (~) siempre visible en pantalla incluso con mando físico conectado",
             "Оставляет виртуальную кнопку Консоли (~) видимой на экране даже при подключённом физическом геймпаде");
+
+        /* ==================== BEHAVIOR ENGINE / ANIMATIONS TAB ==================== */
+        add("Animações", "Animations", "Animaciones", "Анимации");
+        add("Gerar Animações", "Generate Animations", "Generar Animaciones", "Сгенерировать анимации");
+        add("⚡ Gerar Animações", "⚡ Generate Animations", "⚡ Generar Animaciones", "⚡ Сгенерировать");
+        add("Gerando...", "Generating...", "Generando...", "Генерация...");
+        add("Re-escanear", "Rescan", "Reescanear", "Пересканировать");
+        add("Motor nativo indisponível", "Native engine unavailable", "Motor nativo no disponible", "Нативный движок недоступен");
+        add("Compilando Animações LE 32-bit...", "Compiling LE 32-bit Animations...", "Compilando Animaciones LE 32-bit...", "Компиляция анимаций LE 32-bit...");
+        add("Última geração falhou", "Last generation failed", "Última generación fallida", "Последняя генерация не удалась");
+        add("Atualização de animações pendente", "Animation update pending", "Actualización de animaciones pendiente", "Требуется обновление анимаций");
+        add("Mods de animação foram alterados. Toque em Gerar Animações para compilar os behaviors LE.",
+            "Animation mods changed. Tap Generate Animations to compile LE behaviors.",
+            "Los mods de animación cambiaron. Toca Generar Animaciones para compilar los behaviors LE.",
+            "Моды анимаций изменились. Нажмите «Сгенерировать анимации» для компиляции behaviors LE.");
+        add("Animações atualizadas e ativas", "Animations up to date & active", "Animaciones actualizadas y activas", "Анимации актуальны и активны");
+        add("Gerador Nativo (Nemesis + FNIS + Pandora)", "Native Generator (Nemesis + FNIS + Pandora)", "Generador Nativo (Nemesis + FNIS + Pandora)", "Нативный генератор (Nemesis + FNIS + Pandora)");
+        add("Compila comportamentos 100% no celular em formato Skyrim LE 32-bit.",
+            "Compiles behaviors 100% on-device in Skyrim LE 32-bit format.",
+            "Compila comportamientos 100% en el dispositivo en formato Skyrim LE 32-bit.",
+            "Компилирует поведения 100% на устройстве в формате Skyrim LE 32-bit.");
+        add("PATCHES INSTALADOS (NEMESIS / PANDORA)", "INSTALLED PATCHES (NEMESIS / PANDORA)", "PARCHES INSTALADOS (NEMESIS / PANDORA)", "УСТАНОВЛЕННЫЕ ПАТЧИ (NEMESIS / PANDORA)");
+        add("LISTAS FNIS DETECTADAS (AUTOMÁTICO)", "DETECTED FNIS LISTS (AUTOMATIC)", "LISTAS FNIS DETECTADAS (AUTOMÁTICO)", "НАЙДЕННЫЕ СПИСКИ FNIS (АВТО)");
+        add("PATCHES BASE DO MOTOR", "CORE ENGINE PATCHES", "PARCHES BASE DEL MOTOR", "БАЗОВЫЕ ПАТЧИ ДВИЖКА");
+        add("PATCHES OPCIONAIS DO MOTOR", "OPTIONAL ENGINE PATCHES", "PARCHES OPCIONALES DEL MOTOR", "ДОПОЛНИТЕЛЬНЫЕ ПАТЧИ ДВИЖКА");
+        add("● PENDENTE", "● PENDING", "● PENDIENTE", "● ОЖИДАЕТ");
+        add("Opcional • Para TK Dodge, Ultimate Combat ou Coeus",
+            "Optional • For TK Dodge, Ultimate Combat or Coeus",
+            "Opcional • Para TK Dodge, Ultimate Combat o Coeus",
+            "Необязательно • Для TK Dodge, Ultimate Combat или Coeus");
+        add("Opcional • Patch de compatibilidade do motor",
+            "Optional • Engine compatibility patch",
+            "Opcional • Parche de compatibilidad del motor",
+            "Необязательно • Патч совместимости движка");
+        add("Novo / alterado • Pendente de geração",
+            "New / changed • Pending generation",
+            "Nuevo / cambiado • Pendiente de generación",
+            "Новый / изменён • Требуется генерация");
+        add("Pronto • Compilado na última geração",
+            "Ready • Compiled in last run",
+            "Listo • Compilado en la última generación",
+            "Готово • Скомпилировано при последнем запуске");
+        add(" • Obrigatório", " • Required", " • Obligatorio", " • Обязательно");
+        add("Nenhum mod de animação (Nemesis/FNIS/Pandora) detectado em Data/ ainda.\nInstale mods como MCO, TK Dodge, FNIS Spells ou Rhea normalmente pela aba Mods — eles aparecerão aqui automaticamente.",
+            "No animation mods (Nemesis/FNIS/Pandora) detected in Data/ yet.\nInstall mods like MCO, TK Dodge, FNIS Spells or Rhea normally via the Mods tab — they will appear here automatically.",
+            "Aún no se detectaron mods de animación (Nemesis/FNIS/Pandora) en Data/.\nInstala mods como MCO, TK Dodge, FNIS Spells o Rhea normalmente en la pestaña Mods — aparecerán aquí automáticamente.",
+            "Моды анимаций (Nemesis/FNIS/Pandora) в Data/ пока не найдены.\nУстановите моды вроде MCO, TK Dodge, FNIS Spells или Rhea во вкладке «Моды» — они появятся здесь автоматически.");
+        add("Mod de animações instalado: ", "Animation mod installed: ", "Mod de animaciones instalado: ", "Установлен мод анимаций: ");
+        add(" — abra a aba Animações e toque em Gerar!", " — open the Animations tab and tap Generate!", " — abre la pestaña Animaciones y toca Generar!", " — откройте вкладку «Анимации» и нажмите «Сгенерировать»!");
+        add("Motor nativo de animações indisponível neste APK.",
+            "Native animation engine unavailable in this APK.",
+            "Motor nativo de animaciones no disponible en este APK.",
+            "Нативный движок анимаций недоступен в этом APK.");
+        add("Iniciando motor nativo Epimetheus LE...",
+            "Starting native Epimetheus LE engine...",
+            "Iniciando motor nativo Epimetheus LE...",
+            "Запуск нативного движка Epimetheus LE...");
+        add("Animações geradas com sucesso!",
+            "Animations generated successfully!",
+            "¡Animaciones generadas con éxito!",
+            "Анимации успешно сгенерированы!");
+        add("Animações compiladas! ",
+            "Animations compiled! ",
+            "¡Animaciones compiladas! ",
+            "Анимации скомпилированы! ");
+        add(" arquivos .hkx LE instalados.",
+            " LE .hkx files installed.",
+            " archivos .hkx LE instalados.",
+            " файлов .hkx LE установлено.");
+        add("Erro desconhecido.",
+            "Unknown error.",
+            "Error desconocido.",
+            "Неизвестная ошибка.");
+        add("Falha ao gerar animações: ",
+            "Failed to generate animations: ",
+            "Error al generar animaciones: ",
+            "Ошибка генерации анимаций: ");
+        add("Configure primeiro uma pasta válida do Skyrim LE para gerenciar animações (Nemesis / FNIS / Pandora).",
+            "Configure a valid Skyrim LE folder first to manage animations (Nemesis / FNIS / Pandora).",
+            "Configura primero una carpeta válida de Skyrim LE para gestionar animaciones (Nemesis / FNIS / Pandora).",
+            "Сначала выберите корректную папку Skyrim LE для управления анимациями (Nemesis / FNIS / Pandora).");
+        add("Os binários ARM64 do Epimetheus não foram encontrados neste APK.",
+            "Epimetheus ARM64 binaries were not found in this APK.",
+            "Los binarios ARM64 de Epimetheus no se encontraron en este APK.",
+            "Бинарные файлы Epimetheus ARM64 не найдены в этом APK.");
+        add(" arquivos .hkx LE compilados • ",
+            " LE .hkx files compiled • ",
+            " archivos .hkx LE compilados • ",
+            " файлов .hkx LE скомпилировано • ");
+        add(" • Epimetheus Output ativo no final da lista",
+            " • Epimetheus Output active at bottom of load order",
+            " • Epimetheus Output activo al final de la lista",
+            " • Epimetheus Output активен в конце списка");
+        add("Escaneando patches Nemesis, Pandora e listas FNIS em Data/...",
+            "Scanning Nemesis, Pandora patches and FNIS lists in Data/...",
+            "Escaneando parches Nemesis, Pandora y listas FNIS en Data/...",
+            "Сканирование патчей Nemesis, Pandora и списков FNIS в Data/...");
+        add("Erro ao escanear: ",
+            "Scan error: ",
+            "Error al escanear: ",
+            "Ошибка сканирования: ");
+        add("Extraindo templates base de comportamento (1ª execução)...",
+            "Extracting base behavior templates (first run)...",
+            "Extrayendo plantillas base de comportamiento (1ª ejecución)...",
+            "Распаковка базовых шаблонов поведения (первый запуск)...");
+        add("Preparando templates de animação a partir dos BSAs do seu Skyrim LE...",
+            "Preparing animation templates from your Skyrim LE BSAs...",
+            "Preparando plantillas de animación desde los BSA de tu Skyrim LE...",
+            "Подготовка шаблонов анимаций из BSA вашей копии Skyrim LE...");
+        add("Pasta do Skyrim LE não configurada.",
+            "Skyrim LE folder not configured.",
+            "Carpeta de Skyrim LE no configurada.",
+            "Папка Skyrim LE не настроена.");
+        add("Binários nativos do Gerador de Animações não encontrados neste APK.",
+            "Native Animation Generator binaries not found in this APK.",
+            "Binarios nativos del Generador de Animaciones no encontrados en este APK.",
+            "Нативные бинарные файлы генератора анимаций не найдены в этом APK.");
+        add("Binários nativos do Gerador de Animações não encontrados.",
+            "Native Animation Generator binaries not found.",
+            "Binarios nativos del Generador de Animaciones no encontrados.",
+            "Нативные бинарные файлы генератора анимаций не найдены.");
+        add("Preparando Data/ (removendo saída anterior)...",
+            "Preparing Data/ (removing previous output)...",
+            "Preparando Data/ (eliminando salida anterior)...",
+            "Подготовка Data/ (удаление предыдущего вывода)...");
+        add("Instalando saída compilada no Gerenciador de Mods...",
+            "Installing compiled output into Mod Manager...",
+            "Instalando salida compilada en el Gestor de Mods...",
+            "Установка скомпилированного вывода в Менеджер модов...");
+        add("Aplicando: ",
+            "Applying: ",
+            "Aplicando: ",
+            "Применение: ");
+        add("Concluído! ",
+            "Done! ",
+            "¡Listo! ",
+            "Готово! ");
+        add(" arquivos .hkx gerados.",
+            " .hkx files generated.",
+            " archivos .hkx generados.",
+            " файлов .hkx сгенерировано.");
+        add("Erro desconhecido durante a geração de animações.",
+            "Unknown error during animation generation.",
+            "Error desconocido durante la generación de animaciones.",
+            "Неизвестная ошибка при генерации анимаций.");
+        add("Diretório READY-TO-TEST não encontrado após compilação.",
+            "READY-TO-TEST directory not found after compilation.",
+            "Directorio READY-TO-TEST no encontrado tras la compilación.",
+            "Каталог READY-TO-TEST не найден после компиляции.");
     }
 
     private static void add(String pt, String en, String es, String ru) {

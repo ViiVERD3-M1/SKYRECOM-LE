@@ -59,6 +59,7 @@ int  skyrecom_x86_vm_call_thiscall(uint32_t fn_va, uint32_t this_va, uint32_t ar
 int  skyrecom_x86_vm_seh_raise(uint32_t code, uint32_t flags, uint32_t argc, uint32_t argv_va);
 void skyrecom_x86_vm_seh_unwind(uint32_t target_frame, uint32_t target_ip,
                                 uint32_t exrec_va, uint32_t ret_val, uint32_t caller_ret);
+void skyrecom_vm_redirect_eip(uint32_t target_ip);
 
 /* Dispatcher fallback resolver (registered with skyrecom_dispatcher_set_vm_resolver) */
 recomp_func_t skyrecom_x86_vm_resolve_va(uint32_t va);

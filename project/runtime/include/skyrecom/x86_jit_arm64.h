@@ -12,6 +12,10 @@ extern "C" {
  * so the interpreter skips redundant JIT compile attempts for that EIP. */
 #define SKYRECOM_JIT_INTERP_ONLY ((void*)(uintptr_t)1u)
 
+/* Sentinel returned in w0 by s_exit_stub_w when a guest Access Violation (SIGSEGV)
+ * inside JIT code is redirected cleanly back to vm_run_core for Win32 SEH dispatch. */
+#define SKYRECOM_JIT_FAULT_SENTINEL 0xFA17C0DEu
+
 typedef struct {
     int      available;       /* 1 if executable JIT arena is active, 0 if interpreter-only */
     int      alloc_mode;      /* 1=memfd-dual-WX, 2=anon-rwx, 3=sealed-wx-slabs, 0=none */
@@ -54,6 +58,14 @@ void skyrecom_jit_get_stats(skyrecom_jit_stats_t* out_stats);
 /* Lock-free crash-handler helper: resolve an ARM64 PC inside the JIT arena to its guest block EIP.
  * Returns 1 if `pc` lies within the active JIT RX arena, 0 otherwise. */
 int  skyrecom_jit_find_eip_for_pc(uintptr_t pc, uint32_t* out_block_eip, uint32_t* out_block_off_bytes);
+
+/* Async-signal-safe JIT hardware SEH recovery helpers (Win32 __try/__except Access Violation):
+ *   - skyrecom_jit_get_fault_exit_pc(pc): if `pc` is inside compiled JIT block code (>= rx_base+256),
+ *     returns executable address of s_exit_stub_w; otherwise 0.
+ *   - skyrecom_jit_record_fault / consume_fault: lock-free per-ctx fault EIP + guest VA handoff. */
+uintptr_t skyrecom_jit_get_fault_exit_pc(uintptr_t pc);
+void      skyrecom_jit_record_fault(const SKYRECOM_CPU_CONTEXT* ctx, uint32_t fault_eip, uint32_t fault_va);
+int       skyrecom_jit_consume_fault(const SKYRECOM_CPU_CONTEXT* ctx, uint32_t* out_eip, uint32_t* out_va);
 
 #ifdef __cplusplus
 }

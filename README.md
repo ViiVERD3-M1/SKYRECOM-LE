@@ -1,6 +1,6 @@
 # SKYRECOM LE
 
-![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.1-blue)
+![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.3-blue)
 ![Plataforma](https://img.shields.io/badge/Android-ARM64%20(API%2028%2B)-3DDC84)
 ![Foco GPU](https://img.shields.io/badge/Foco%20Principal-ARM%20Mali%20(Vulkan%201.1)-0091BD)
 ![Renderizador](https://img.shields.io/badge/MALVYR%209%20%2B%20MTE-Vulkan%201.1-AC162C)
@@ -25,8 +25,9 @@ Enquanto soluções tradicionais de emulação costumam sofrer em GPUs Mali por 
   - **MALVYR Texture Engine (MTE):** transcodificação nativa em tempo real de texturas BC1/BC2/BC3 → **ASTC 4x4** (CPU/NEON e Vulkan Compute), eliminando gargalos de memória e largura de banda típicos de GPUs Mali.
   - **Shaders sob medida para Mali:** sombras suaves anti-zebra (28/28 shaders do jogo), promoção FP16 nativa por canal, bilinear tap-folding, descarte eficiente de tile TBDR e cache persistente de shaders/pipelines.
 - **Execução AOT Pura em ARM64:** paralelismo multicore real por thread (`SKYRECOM_CPU_CONTEXT`, TEB e TLS isolados), acelerações nativas NEON e gerenciamento térmico/de afinidade pensado para SoCs mobile.
-- **Suporte a Mods e SKSE Oficial (1.7.3):**
-  - Carregador universal de DLLs Win32 PE32 (32 bits) + VM x86-32 (Zydis MIT) + compilador **JIT nativo ARM64/NEON** para executar o `skse_1_9_32.dll` oficial e plugins SKSE fornecidos pelo usuário.
+- **Suporte a Mods, SKSE Oficial (1.7.3) e Animações Nativas (FNIS / Nemesis / Pandora):**
+  - Carregador universal de DLLs Win32 PE32 (32 bits) + VM x86-32 (Zydis MIT) + compilador **JIT nativo ARM64/NEON** (com atômicos nativos LL/SC, `x87 FPU`, `SEH` por hardware e `SKSE Plugin Preloader`) para executar o `skse_1_9_32.dll` oficial e plugins SKSE modernos fornecidos pelo usuário.
+  - **Motor de Animações Nativo no Android:** compilação on-device de mods **FNIS**, **Nemesis** e **Pandora** diretamente para `.hkx` 32-bit de Skyrim LE usando **Epimetheus / Pandora LE** + **serde-hkx** integrados à aba **Animações** (sem precisar de PC e sem distribuir arquivos do jogo).
   - **Gerenciador de Mods integrado:** instalação de pacotes `.zip`, `.7z` e `.rar`, assistente interativo **FOMOD**, gerenciamento de ordem de carga de plugins (`plugins.txt`) e verificação de dependências de saves.
 - **Controles Completos (Touch e Controle Físico):**
   - Controles virtuais personalizáveis com perfis automáticos (*Gameplay, Inventário, Forja e Gazua rotativa*), câmera na tela com proteção anti-palma e teclas extras mapeáveis para mods (`B, G, H, K, O, U, V`, etc.).
@@ -92,7 +93,7 @@ Enquanto soluções tradicionais de emulação costumam sofrer em GPUs Mali por 
 
 ## Status Atual e Limitações Conhecidas
 
-- O projeto está em desenvolvimento ativo (**`v1.1`**).
+- O projeto está em desenvolvimento ativo (**`v1.3`**).
 - **Apenas mods de Skyrim Legendary Edition (32-bit / `1.9.32.0`):** plugins SKSE compilados para 64-bit (*Special Edition / Anniversary Edition*) são rejeitados automaticamente.
 - **Wrappers gráficos de PC (ENB / ReShade):** não são suportados (os efeitos de pós-processamento, nitidez, anti-aliasing e perfil de cor são nativos do renderizador **MALVYR 9**).
 - Mods muito pesados que adicionam passagens 3D extras por frame (como minimapas 3D em tempo real ou física pesada) têm impacto natural de GPU/CPU semelhante ao PC.
@@ -112,6 +113,7 @@ O **SKYRECOM LE** é resultado de estudo técnico contínuo em recompilação es
 
 ### Bibliotecas e Componentes Open-Source Integrados
 - **MALVYR 9 & MALVYR Texture Engine (MTE):** renderizador gráfico nativo Direct3D 9 → Vulkan 1.1 e transcodificador BC1/BC2/BC3 → ASTC 4x4 (NEON + Vulkan Compute) desenvolvidos sob medida para o projeto.
+- **Epimetheus / Pandora Behaviour Engine+ (GPLv3) e serde-hkx (MIT / Apache-2.0):** motor nativo ARM64 de geração de animações/behaviors (FNIS / Nemesis / Pandora) e serializador `.hkx` 32-bit de Skyrim LE embarcados no launcher (projetos open-source independentes — sem afiliação ou participação direta de seus autores no SKYRECOM LE).
 - **Zydis (MIT):** decodificador x86-32 utilizado pela VM PE32 e pelo compilador JIT nativo ARM64/NEON para execução do SKSE 1.7.3 oficial e plugins fornecidos pelo usuário.
 - **shaderc, glslang, SPIRV-Tools, volk e astc-encoder:** compilação SPIR-V em tempo de execução, carregamento dinâmico de Vulkan 1.1 e codificação ASTC 4x4.
 - **SDL3, FAudio e FFmpeg (LGPL-2.1+):** camada de janela/entrada Android, áudio posicional XAudio2/X3DAudio e decodificação dinâmica de WMA.
@@ -126,4 +128,4 @@ Copyright (C) 2026 **ViiVERD3** — Colaboradores do SKYRECOM LE.
 
 O código-fonte original do **SKYRECOM LE** é licenciado sob a **GNU General Public License v3.0 (GPLv3)** — veja [`LICENSE`](LICENSE).
 
-Todas as bibliotecas de terceiros vinculadas mantêm suas respectivas licenças open-source compatíveis com a GPLv3 — consulte [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) para a lista completa (`MALVYR 9`, `MTE`, `Zydis`, `astc-encoder`, `volk`, `shaderc`, `PCRecomp`, `SDL3`, `FAudio`, `FFmpeg LGPL-2.1+`, `libarchive`, `XZ/liblzma`, `libadrenotools`, `zlib`, `libc++_shared`).
+Todas as bibliotecas de terceiros vinculadas mantêm suas respectivas licenças open-source compatíveis com a GPLv3 — consulte [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) para a lista completa (`MALVYR 9`, `MTE`, `Epimetheus / Pandora Behaviour Engine+`, `serde-hkx`, `Zydis`, `astc-encoder`, `volk`, `shaderc`, `PCRecomp`, `SDL3`, `FAudio`, `FFmpeg LGPL-2.1+`, `libarchive`, `XZ/liblzma`, `libadrenotools`, `zlib`, `libc++_shared`). Os autores desses projetos de terceiros não são afiliados ao SKYRECOM LE nem participam diretamente do seu desenvolvimento.

@@ -12,7 +12,8 @@ Engine) is licensed under the **GNU General Public License v3.0 (GPLv3)** — se
   or AOT-translated game outputs (`recomp_*.c`, `libTESV.so`) are included in this repository.
 - Users must supply their own legally owned copy of *The Elder Scrolls V: Skyrim — Legendary Edition* (`1.9.32.0`).
 - SKYRECOM LE is an independent open-source project and is not affiliated with or endorsed by
-  Bethesda Game Studios, ZeniMax Media Inc., Valve Corporation / Steam, or the SKSE team.
+  Bethesda Game Studios, ZeniMax Media Inc., Valve Corporation / Steam, the SKSE team,
+  the Pandora Behaviour Engine+ / Epimetheus authors, or any upstream third-party project listed below.
 
 ## Third-Party Components (All GPLv3-Compatible)
 
@@ -26,6 +27,9 @@ licenses, each of which is compatible with GNU GPL v3.0:
 | **astc-encoder** (Arm Limited) | ASTC 4x4 texture encoder (`third_party/astcenc`) | Apache-2.0 | Compatible with GPLv3 |
 | **volk** (Arseny Kapoulkine) | Meta-loader for Vulkan (`VK_NO_PROTOTYPES`) | MIT | Compatible with GPLv3 |
 | **shaderc / glslang / SPIRV-Tools / Vulkan-Headers** (Google / Khronos) | Runtime SPIR-V compilation and Vulkan API headers | Apache-2.0 / BSD-3-Clause / MIT | Compatible with GPLv3 |
+| **Epimetheus / Pandora Behaviour Engine+** (Pandora & Epimetheus Contributors) | Native on-device Android ARM64 behavior patcher (`libskyrecom_epimetheus.so`) + upstream Pandora/Epimetheus MetaPackFile templates (`behavior_templates.7z`) for FNIS, Nemesis & Pandora animation mods | GNU GPL v3.0 | Same license |
+| **serde-hkx** (SARDONYX-sard / contributors) | Havok HKX 32-bit LE binary serializer (`libskyrecom_hkxc.so`, Rust) | MIT / Apache-2.0 | Compatible with GPLv3 |
+| **Zydis** (Zyantific) | x86-32 instruction decoder for PE32 VM & ARM64 JIT (`SKSE` plugin support) | MIT | Compatible with GPLv3 |
 | **PCRecomp** (sp00nz) | Static recompilation toolchain headers (`tools/pcrecomp`, unmodified upstream) | MIT / zlib (`blast`) | Compatible with GPLv3 |
 | **SDL3** (Sam Lantinga & contributors) | Android windowing, gamepad/input, and audio backend | zlib | Compatible with GPLv3 |
 | **FAudio** (Ethan Lee & FNA-XNA contributors) | XAudio2 / X3DAudio reimplementation | zlib | Compatible with GPLv3 |

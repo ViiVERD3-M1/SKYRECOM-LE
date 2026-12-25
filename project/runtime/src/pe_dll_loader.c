@@ -73,10 +73,12 @@ static inline void pe_unlock(void) { pthread_mutex_unlock(&s_pe_mutex); }
 static skyrecom_guest_dll_t s_dlls[SKYRECOM_MAX_GUEST_DLLS];
 static uint32_t             s_dll_hiwater = 0u;
 
-/* Lock-free flat array of executable VA ranges for fast skyrecom_pe_dll_is_exec_va() */
+/* Lock-free flat arrays of executable & image VA ranges for O(1) JIT and VirtualQuery checks */
 #define MAX_FLAT_EXEC_RANGES (SKYRECOM_MAX_GUEST_DLLS * SKYRECOM_MAX_DLL_EXEC_SECS)
 static skyrecom_va_range_t s_exec_ranges[MAX_FLAT_EXEC_RANGES];
 static uint32_t            s_exec_range_count = 0u;
+static skyrecom_va_range_t s_img_ranges[SKYRECOM_MAX_GUEST_DLLS];
+static uint32_t            s_img_range_count = 0u;
 
 static skyrecom_pe_exec_stdcall_t s_exec_cb = NULL;
 
@@ -146,6 +148,8 @@ int skyrecom_pe_dll_system_init(void) {
     s_dll_hiwater = 0u;
     memset(s_exec_ranges, 0, sizeof(s_exec_ranges));
     __atomic_store_n(&s_exec_range_count, 0u, __ATOMIC_RELEASE);
+    memset(s_img_ranges, 0, sizeof(s_img_ranges));
+    __atomic_store_n(&s_img_range_count, 0u, __ATOMIC_RELEASE);
     pe_unlock();
     return 0;
 }
@@ -160,6 +164,7 @@ void skyrecom_pe_dll_system_cleanup(void) {
     memset(s_dlls, 0, sizeof(s_dlls));
     s_dll_hiwater = 0u;
     __atomic_store_n(&s_exec_range_count, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_img_range_count, 0u, __ATOMIC_RELEASE);
     s_exec_cb = NULL;
     pe_unlock();
 }
@@ -174,13 +179,20 @@ skyrecom_pe_exec_stdcall_t skyrecom_pe_dll_get_exec_callback(void) {
 
 static void rebuild_exec_ranges_locked(void) {
     uint32_t cnt = 0u;
+    uint32_t icnt = 0u;
     for (uint32_t i = 0u; i < s_dll_hiwater; ++i) {
         if (!s_dlls[i].active) continue;
+        if (icnt < SKYRECOM_MAX_GUEST_DLLS && s_dlls[i].base_va != 0u && s_dlls[i].image_size != 0u) {
+            s_img_ranges[icnt].start_va = s_dlls[i].base_va;
+            s_img_ranges[icnt].end_va   = s_dlls[i].base_va + s_dlls[i].image_size;
+            icnt++;
+        }
         for (uint32_t r = 0u; r < s_dlls[i].exec_range_count && cnt < MAX_FLAT_EXEC_RANGES; ++r) {
             s_exec_ranges[cnt++] = s_dlls[i].exec_ranges[r];
         }
     }
     __atomic_store_n(&s_exec_range_count, cnt, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_img_range_count, icnt, __ATOMIC_RELEASE);
 }
 
 int skyrecom_pe_dll_is_exec_va(uint32_t va) {
@@ -191,6 +203,34 @@ int skyrecom_pe_dll_is_exec_va(uint32_t va) {
         }
     }
     return 0;
+}
+
+int skyrecom_pe_dll_exec_span_fast(uint32_t va, uint32_t* out_next_boundary) {
+    uint32_t cnt = __atomic_load_n(&s_exec_range_count, __ATOMIC_ACQUIRE);
+    uint32_t next_start = 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < cnt; ++i) {
+        uint32_t s = s_exec_ranges[i].start_va;
+        uint32_t e = s_exec_ranges[i].end_va;
+        if (va >= s && va < e) {
+            if (out_next_boundary) *out_next_boundary = e;
+            return 1;
+        }
+        if (s > va && s < next_start) {
+            next_start = s;
+        }
+    }
+    if (out_next_boundary) *out_next_boundary = next_start;
+    return 0;
+}
+
+uint32_t skyrecom_pe_dll_find_image_base_fast(uint32_t va) {
+    uint32_t cnt = __atomic_load_n(&s_img_range_count, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0u; i < cnt; ++i) {
+        if (va >= s_img_ranges[i].start_va && va < s_img_ranges[i].end_va) {
+            return s_img_ranges[i].start_va;
+        }
+    }
+    return 0u;
 }
 
 static skyrecom_guest_dll_t* find_dll_by_base_locked(uint32_t base_va) {
@@ -1044,6 +1084,37 @@ int skyrecom_pe_dll_free(uint32_t base_va) {
     return 0;
 }
 
+static void preload_skse_plugins_before_skse(const char* game_root) {
+#if !defined(_WIN32)
+    char plug_dir[512];
+    snprintf(plug_dir, sizeof(plug_dir), "%s/Data/SKSE/Plugins", game_root);
+    DIR* d = opendir(plug_dir);
+    if (!d) return;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char* name = ent->d_name;
+        size_t len = strlen(name);
+        if (len <= 12u) continue;
+        if (ci_strcmp(name + len - 12u, "_preload.txt") != 0) continue;
+        char dll_name[260];
+        size_t stem = len - 12u;
+        if (stem + 5u >= sizeof(dll_name)) continue;
+        memcpy(dll_name, name, stem);
+        memcpy(dll_name + stem, ".dll", 5u);
+        char dll_host[512];
+        if (find_in_dir_ci(plug_dir, dll_name, dll_host, sizeof(dll_host))) {
+            uint32_t pre_base = 0u;
+            fprintf(stderr, "[SKYRECOM:PE32] SKSE Plugin Preloader: preloading '%s' before skse_1_9_32.dll...\n", dll_host);
+            int prc = skyrecom_pe_dll_load(dll_host, SKYRECOM_PE_LOAD_DEFAULT, &pre_base);
+            fprintf(stderr, "[SKYRECOM:PE32] SKSE Plugin Preloader: '%s' rc=%d base=0x%08X\n", dll_name, prc, pre_base);
+        }
+    }
+    closedir(d);
+#else
+    (void)game_root;
+#endif
+}
+
 int skyrecom_pe_boot_skse_dll(const char* game_root) {
     if (!game_root || !*game_root) return -1;
 
@@ -1052,6 +1123,9 @@ int skyrecom_pe_boot_skse_dll(const char* game_root) {
         fprintf(stderr, "[SKYRECOM:PE32] Official skse_1_9_32.dll not found in '%s' (SKSE disabled)\n", game_root);
         return 1; /* Not present — clean vanilla boot */
     }
+
+    /* Native SKSE Plugin Preloader (d3dx9_42.dll parity): preload any *_preload.txt DLL before skse_1_9_32.dll! */
+    preload_skse_plugins_before_skse(game_root);
 
     fprintf(stderr, "[SKYRECOM:PE32] Found user-provided official SKSE DLL: %s\n", skse_host);
     uint32_t skse_base = 0u;

@@ -135,10 +135,10 @@ static void fpu_write_mem_int(x86_vm_state_t* s, const ZydisDecodedOperand* op, 
 }
 
 static void fpu_set_cmp_sw(x86_vm_state_t* s, double a, double b) {
-    s->fpu_sw &= (uint16_t)~(FPU_C0 | FPU_C2 | FPU_C3);
-    if (isnan(a) || isnan(b)) s->fpu_sw |= (FPU_C0 | FPU_C2 | FPU_C3);
-    else if (a < b)           s->fpu_sw |= FPU_C0;
-    else if (a == b)          s->fpu_sw |= FPU_C3;
+    s->ctx->fpu_sw &= (uint16_t)~(FPU_C0 | FPU_C2 | FPU_C3);
+    if (isnan(a) || isnan(b)) s->ctx->fpu_sw |= (FPU_C0 | FPU_C2 | FPU_C3);
+    else if (a < b)           s->ctx->fpu_sw |= FPU_C0;
+    else if (a == b)          s->ctx->fpu_sw |= FPU_C3;
 }
 
 static void fpu_set_cmp_eflags(x86_vm_state_t* s, double a, double b) {
@@ -361,21 +361,21 @@ int x86_vm_exec_fpu_sse(x86_vm_state_t* s, const ZydisDecodedInstruction* insn,
         case ZYDIS_MNEMONIC_FPREM1:
             fpu_set(s, 0, (m == ZYDIS_MNEMONIC_FPREM1) ? remainder(fpu_get(s, 0), fpu_get(s, 1))
                                                        : fmod(fpu_get(s, 0), fpu_get(s, 1)));
-            s->fpu_sw &= (uint16_t)~FPU_C2;
+            s->ctx->fpu_sw &= (uint16_t)~FPU_C2;
             return 1;
-        case ZYDIS_MNEMONIC_FSIN:   fpu_set(s, 0, sin(fpu_get(s, 0))); s->fpu_sw &= (uint16_t)~FPU_C2; return 1;
-        case ZYDIS_MNEMONIC_FCOS:   fpu_set(s, 0, cos(fpu_get(s, 0))); s->fpu_sw &= (uint16_t)~FPU_C2; return 1;
+        case ZYDIS_MNEMONIC_FSIN:   fpu_set(s, 0, sin(fpu_get(s, 0))); s->ctx->fpu_sw &= (uint16_t)~FPU_C2; return 1;
+        case ZYDIS_MNEMONIC_FCOS:   fpu_set(s, 0, cos(fpu_get(s, 0))); s->ctx->fpu_sw &= (uint16_t)~FPU_C2; return 1;
         case ZYDIS_MNEMONIC_FSINCOS: {
             double v = fpu_get(s, 0);
             fpu_set(s, 0, sin(v));
             fpu_push(s, cos(v));
-            s->fpu_sw &= (uint16_t)~FPU_C2;
+            s->ctx->fpu_sw &= (uint16_t)~FPU_C2;
             return 1;
         }
         case ZYDIS_MNEMONIC_FPTAN:
             fpu_set(s, 0, tan(fpu_get(s, 0)));
             fpu_push(s, 1.0);
-            s->fpu_sw &= (uint16_t)~FPU_C2;
+            s->ctx->fpu_sw &= (uint16_t)~FPU_C2;
             return 1;
         case ZYDIS_MNEMONIC_FPATAN: {
             double x = fpu_pop(s);
@@ -420,12 +420,12 @@ int x86_vm_exec_fpu_sse(x86_vm_state_t* s, const ZydisDecodedInstruction* insn,
         case ZYDIS_MNEMONIC_FTST: fpu_set_cmp_sw(s, fpu_get(s, 0), 0.0); return 1;
         case ZYDIS_MNEMONIC_FXAM: {
             double v = fpu_get(s, 0);
-            s->fpu_sw &= (uint16_t)~(FPU_C0 | FPU_C1 | FPU_C2 | FPU_C3);
-            if (signbit(v)) s->fpu_sw |= FPU_C1;
-            if (isnan(v))       s->fpu_sw |= FPU_C0;
-            else if (isinf(v))  s->fpu_sw |= (FPU_C0 | FPU_C2);
-            else if (v == 0.0)  s->fpu_sw |= FPU_C3;
-            else                s->fpu_sw |= FPU_C2; /* Normal finite */
+            s->ctx->fpu_sw &= (uint16_t)~(FPU_C0 | FPU_C1 | FPU_C2 | FPU_C3);
+            if (signbit(v)) s->ctx->fpu_sw |= FPU_C1;
+            if (isnan(v))       s->ctx->fpu_sw |= FPU_C0;
+            else if (isinf(v))  s->ctx->fpu_sw |= (FPU_C0 | FPU_C2);
+            else if (v == 0.0)  s->ctx->fpu_sw |= FPU_C3;
+            else                s->ctx->fpu_sw |= FPU_C2; /* Normal finite */
             return 1;
         }
         case ZYDIS_MNEMONIC_FXTRACT: {
@@ -445,7 +445,7 @@ int x86_vm_exec_fpu_sse(x86_vm_state_t* s, const ZydisDecodedInstruction* insn,
         }
         case ZYDIS_MNEMONIC_FNSTENV: {
             uint32_t ea = vm_calc_ea(s, &ops[0], 1);
-            uint16_t sw = (uint16_t)((s->fpu_sw & ~0x3800u) | ((uint16_t)(s->ctx->fp_top & 7) << 11));
+            uint16_t sw = (uint16_t)((s->ctx->fpu_sw & ~0x3800u) | ((uint16_t)(s->ctx->fp_top & 7) << 11));
             vm_wr32(s, ea + 0u,  (uint32_t)s->ctx->fpu_cw);
             vm_wr32(s, ea + 4u,  (uint32_t)sw);
             vm_wr32(s, ea + 8u,  0x0000FFFFu);
@@ -458,7 +458,7 @@ int x86_vm_exec_fpu_sse(x86_vm_state_t* s, const ZydisDecodedInstruction* insn,
         case ZYDIS_MNEMONIC_FLDENV: {
             uint32_t ea = vm_calc_ea(s, &ops[0], 1);
             s->ctx->fpu_cw = (uint16_t)vm_rd32(s, ea + 0u);
-            s->fpu_sw      = (uint16_t)vm_rd32(s, ea + 4u);
+            s->ctx->fpu_sw      = (uint16_t)vm_rd32(s, ea + 4u);
             return 1;
         }
         case ZYDIS_MNEMONIC_FXSAVE: {
@@ -467,7 +467,7 @@ int x86_vm_exec_fpu_sse(x86_vm_state_t* s, const ZydisDecodedInstruction* insn,
             if (p) {
                 memset(p, 0, 512u);
                 vm_wr16(s, ea + 0u, s->ctx->fpu_cw);
-                vm_wr16(s, ea + 2u, s->fpu_sw);
+                vm_wr16(s, ea + 2u, s->ctx->fpu_sw);
                 vm_wr32(s, ea + 24u, s->ctx->mxcsr);
                 vm_wr32(s, ea + 28u, 0x0000FFFFu);
                 for (int i = 0; i < 8; ++i) vm_wr128(s, ea + 160u + (uint32_t)i * 16u, &s->ctx->xmm[i]);
@@ -477,7 +477,7 @@ int x86_vm_exec_fpu_sse(x86_vm_state_t* s, const ZydisDecodedInstruction* insn,
         case ZYDIS_MNEMONIC_FXRSTOR: {
             uint32_t ea = vm_calc_ea(s, &ops[0], 1);
             s->ctx->fpu_cw = vm_rd16(s, ea + 0u);
-            s->fpu_sw      = vm_rd16(s, ea + 2u);
+            s->ctx->fpu_sw      = vm_rd16(s, ea + 2u);
             s->ctx->mxcsr  = vm_rd32(s, ea + 24u);
             for (int i = 0; i < 8; ++i) vm_rd128(s, ea + 160u + (uint32_t)i * 16u, &s->ctx->xmm[i]);
             return 1;
@@ -506,14 +506,14 @@ int x86_vm_exec_fpu_sse(x86_vm_state_t* s, const ZydisDecodedInstruction* insn,
         case ZYDIS_MNEMONIC_FCMOVNBE: if (!(s->eflags & (X86_CF | X86_ZF))) fpu_set(s, 0, fpu_get(s, reg_to_st(ops[1].reg.value))); return 1;
         case ZYDIS_MNEMONIC_FCMOVNU:  if (!(s->eflags & X86_PF)) fpu_set(s, 0, fpu_get(s, reg_to_st(ops[1].reg.value))); return 1;
         case ZYDIS_MNEMONIC_FNSTSW: {
-            uint16_t sw = (uint16_t)((s->fpu_sw & ~0x3800u) | ((uint16_t)(s->ctx->fp_top & 7) << 11));
+            uint16_t sw = (uint16_t)((s->ctx->fpu_sw & ~0x3800u) | ((uint16_t)(s->ctx->fp_top & 7) << 11));
             vm_write_op(s, &ops[0], sw, 16u);
             return 1;
         }
         case ZYDIS_MNEMONIC_FNSTCW:  vm_write_op(s, &ops[0], s->ctx->fpu_cw, 16u); return 1;
         case ZYDIS_MNEMONIC_FLDCW:   s->ctx->fpu_cw = (uint16_t)vm_read_op(s, &ops[0], 16u); return 1;
-        case ZYDIS_MNEMONIC_FNINIT:  s->ctx->fpu_cw = 0x037Fu; s->fpu_sw = 0u; s->ctx->fp_top = 0; return 1;
-        case ZYDIS_MNEMONIC_FNCLEX:  s->fpu_sw &= 0x7F00u; return 1;
+        case ZYDIS_MNEMONIC_FNINIT:  s->ctx->fpu_cw = 0x037Fu; s->ctx->fpu_sw = 0u; s->ctx->fp_top = 0; return 1;
+        case ZYDIS_MNEMONIC_FNCLEX:  s->ctx->fpu_sw &= 0x7F00u; return 1;
         case ZYDIS_MNEMONIC_FDECSTP: s->ctx->fp_top = (s->ctx->fp_top - 1) & 7; return 1;
         case ZYDIS_MNEMONIC_FINCSTP: s->ctx->fp_top = (s->ctx->fp_top + 1) & 7; return 1;
         case ZYDIS_MNEMONIC_FFREEP:  fpu_pop(s); return 1;

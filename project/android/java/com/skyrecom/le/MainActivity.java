@@ -207,7 +207,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private String currentModal = null; /* "load" | "mods" | "options" | "credits" | "onboarding_1" | "onboarding_2" | "onboarding_3" */
     private boolean onboardingShadersRunning = false;
-    private String activeModsTab = "mods"; /* "mods" | "plugins" */
+    private String activeModsTab = "mods"; /* "mods" | "plugins" | "animations" */
     private String activeOptTab = "graficos"; /* "graficos" | "controles" | "na_tela" | "geral" | "ini" */
     private String activeGfxSubTab = "graficos"; /* "graficos" | "imagem" | "desempenho" */
     private String activeIniSubTab = "skyrim"; /* "skyrim" | "prefs" */
@@ -242,6 +242,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private Bitmap cachedFallbackThumb = null;
     private String cachedFallbackThumbKey = "";
     private volatile boolean cachedSkseAvailable = false;
+    private volatile boolean cachedAnimPending = false;
+    private volatile BehaviorEngineManager.ScanResult cachedBehaviorScan = null;
+    private volatile boolean behaviorScanLoading = false;
+    private volatile boolean behaviorGenRunning = false;
+    private volatile int behaviorGenPercent = 0;
+    private volatile String behaviorGenStatus = "";
+    private volatile String behaviorGenLastError = "";
+    private final List<String> behaviorGenLogs = new ArrayList<>();
+    private final Map<String, Boolean> behaviorPatchSelection = new LinkedHashMap<>();
+    private ProgressBar behaviorProgressBarRef = null;
+    private TextView behaviorProgressLabelRef = null;
+    private TextView behaviorConsoleLogRef = null;
+    private ScrollView behaviorConsoleScrollRef = null;
     private String lastModalScrollKey = "";
     private Dialog physMapperDialog = null;
     private Runnable physMapperRebuild = null;
@@ -1799,14 +1812,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 + "• Licença do projeto SKYRECOM LE: GNU General Public License v3.0 (GPLv3) — aplicável ao código original do projeto."
             },
             {
-                "Bibliotecas e Repositórios Utilizados",
-                "• PCRecomp (sp00nz) — Base de ferramentas para recompilação estática (Licença MIT; inclui blast / zlib por Mark Adler).\n"
+                "Bibliotecas e Projetos Open-Source de Terceiros",
+                "Aviso: os componentes abaixo são projetos independentes de seus respectivos autores, utilizados exclusivamente sob suas licenças open-source. Seus autores não participaram, não patrocinam e não endossam o SKYRECOM LE.\n\n"
+                + "• PCRecomp (sp00nz) — Base de ferramentas para recompilação estática (Licença MIT; inclui blast / zlib por Mark Adler).\n"
                 + "• MALVYR 9 & MALVYR Texture Engine (MTE) — Motor gráfico nativo Vulkan para Android/Mali TBDR, compilação paralela M9Async e transcodificação direta BCn → ASTC 4x4.\n"
                 + "• SDL3 (Simple DirectMedia Layer 3 — Sam Lantinga e contribuidores) — Gerenciamento de janela, entrada e áudio no Android (Licença zlib).\n"
                 + "• FAudio (Ethan Lee, Luigi Auriemma & MonoGame Team / FNA-XNA) — Reimplementação de XAudio2 / X3DAudio (Licença zlib).\n"
                 + "• FFmpeg — Decodificação de áudio WMAv1/WMAv2/WMAPro via biblioteca dinâmica (Licença LGPLv2.1+, sem código GPL).\n"
                 + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws) — Suporte a drivers Vulkan customizados em GPUs Adreno (Licença BSD-2-Clause).\n"
                 + "• libarchive (Tim Kientzle e contribuidores — Licença BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — Licença 0BSD) & zlib (Licença zlib) — Extração clean-room de mods (.zip, .7z, .rar).\n"
+                + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz e contribuidores — Licença GNU GPLv3) — Motor nativo ARM64 de compilação de animações e behaviors Nemesis / FNIS / Pandora para Skyrim LE.\n"
+                + "• serde-hkx (SARDONYX — Licenças MIT / Apache-2.0) — Serialização e conversão nativa de arquivos Havok HKX 32-bit LE.\n"
                 + "• Android NDK (libc++_shared) — Biblioteca padrão C++ no Android (Licença Apache-2.0 com LLVM Exception).\n"
                 + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Licenças Apache-2.0 / MIT).\n"
                 + "• Zydis (Zyantific / Florian Bernd & Joel Höner — Licença MIT) — Decodificador x86-32 utilizado pelo SKYRECOM-PE32-JIT.\n"
@@ -1814,7 +1830,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             },
             {
                 "Repositórios e Ferramentas de Estudo Técnico",
-                "• sc2-android-recomp (elkir0/sc2-android-recomp) — Referência de estudo para recompilação estática no Android.\n"
+                "Referências públicas independentes estudadas durante a pesquisa técnica (sem participação ou afiliação de seus autores):\n\n"
+                + "• sc2-android-recomp (elkir0/sc2-android-recomp) — Referência de estudo para recompilação estática no Android.\n"
                 + "• nfsu2-recompiled (codepdbh/nfsu2-recompiled) — Referência de estudo sobre limitações e correções de pipeline no PCRecomp.\n"
                 + "• Xenia Canary — Referência de estudo para recompilação estática, pipeline de shaders e pós-processamento.\n"
                 + "• Winlator Mali (Fcharan/WinMali-Dev) — Referência de estudo para GPUs Arm Mali, BCN e controles virtuais.\n"
@@ -2151,6 +2168,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         cachedMods = mm.loadMods();
         cachedPlugins = mm.loadPlugins();
         cachedSkseAvailable = hasSkse173Installed(gameRoot);
+        cachedAnimPending = BehaviorEngineManager.quickHasPendingAnimations(gameRoot, cachedMods);
+        cachedBehaviorScan = null;
     }
 
     private void renderModsModal() {
@@ -2196,11 +2215,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
         }
 
-        /* Exclusive 2-tab bar: Mods | Plugins  +  [Search]  +  [Multiseleção]  +  [↻ Atualizar] */
+        /* Exclusive 3-tab bar: Mods | Plugins | Animações  +  [Search (Mods only)]  +  [Multiseleção]  +  [↻ Atualizar] */
         Button tMods = theme.makeTabButton(this, "Mods", "mods".equals(activeModsTab));
         Button tPlg  = theme.makeTabButton(this, "Plugins", "plugins".equals(activeModsTab));
+        Button tAnim = theme.makeTabButton(this, "Animações", "animations".equals(activeModsTab));
+        if (cachedAnimPending) {
+            tAnim.setAllCaps(false);
+            String animCap = tr("Animações").toUpperCase(Locale.getDefault());
+            android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder(animCap + " ●");
+            int dotStart = ssb.length() - 1;
+            ssb.setSpan(new android.text.style.ForegroundColorSpan(0xFFF59E0B),
+                dotStart, ssb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ssb.setSpan(new android.text.style.RelativeSizeSpan(1.45f),
+                dotStart, ssb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            tAnim.setText(ssb);
+        }
         tMods.setFocusable(false);
         tPlg.setFocusable(false);
+        tAnim.setFocusable(false);
         tMods.setOnClickListener(v -> { activeModsTab = "mods"; renderModal(); });
         tPlg.setOnClickListener(v -> {
             activeModsTab = "plugins";
@@ -2208,7 +2240,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             multiModIds.clear();
             renderModal();
         });
-        addTabButtons(tMods, tPlg);
+        tAnim.setOnClickListener(v -> {
+            activeModsTab = "animations";
+            modsMultiSelect = false;
+            multiModIds.clear();
+            if (cachedBehaviorScan == null && !behaviorScanLoading) {
+                triggerBehaviorScanAsync();
+            }
+            renderModal();
+        });
+        addTabButtons(tMods, tPlg, tAnim);
 
         if ("mods".equals(activeModsTab)) {
             /* Lightweight top-bar search box (filters modRows in-place in <0.1ms with zero modal rebuild) */
@@ -2353,7 +2394,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     cachedMods = fm;
                     cachedPlugins = fp;
                     cachedSkseAvailable = fSkse;
-                    if ("mods".equals(currentModal)) renderModal();
+                    cachedAnimPending = BehaviorEngineManager.quickHasPendingAnimations(rootSnap, fm);
+                    cachedBehaviorScan = null;
+                    if ("mods".equals(currentModal)) {
+                        if ("animations".equals(activeModsTab)) {
+                            triggerBehaviorScanAsync();
+                        }
+                        renderModal();
+                    }
                     Toast.makeText(this, tr("Lista de mods e plugins atualizada."), Toast.LENGTH_SHORT).show();
                 });
             });
@@ -2364,6 +2412,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         if ("mods".equals(activeModsTab)) {
             renderModsTabBody();
+        } else if ("animations".equals(activeModsTab)) {
+            renderAnimationsTabBody();
         } else {
             renderPluginsTabBody();
         }
@@ -3071,6 +3121,538 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         addFooterButtonsWithLeft(btnModList, btnBack);
     }
 
+    /* =========================================================================
+     * Gerador Nativo de Animações (Epimetheus / Pandora LE + skyrecom_hkxc)
+     * ========================================================================= */
+
+    private void triggerBehaviorScanAsync() {
+        if (!installValid || gameRoot.isEmpty() || behaviorScanLoading) return;
+        behaviorScanLoading = true;
+        final String rootSnap = gameRoot;
+        launcherIoExecutor.execute(() -> {
+            final BehaviorEngineManager.ScanResult sr = BehaviorEngineManager.scan(MainActivity.this, rootSnap);
+            runOnUiThread(() -> {
+                behaviorScanLoading = false;
+                cachedBehaviorScan = sr;
+                if (sr != null && sr.ok) {
+                    cachedAnimPending = sr.needsGeneration;
+                    Set<String> presentKeys = new HashSet<>();
+                    for (BehaviorEngineManager.BehaviorPatch bp : sr.patches) {
+                        String key = bp.code.toLowerCase(Locale.ROOT);
+                        presentKeys.add(key);
+                        if (!behaviorPatchSelection.containsKey(key)) {
+                            behaviorPatchSelection.put(key, bp.enabled);
+                        } else if (bp.isPandora) {
+                            behaviorPatchSelection.put(key, true);
+                        }
+                    }
+                    /* Drop stale keys from uninstalled mods so reinstalling re-enables them cleanly */
+                    behaviorPatchSelection.keySet().retainAll(presentKeys);
+                }
+                if ("mods".equals(currentModal) && "animations".equals(activeModsTab)) {
+                    renderModal();
+                }
+            });
+        });
+    }
+
+    private void startBehaviorGenerationAsync() {
+        if (!installValid || gameRoot.isEmpty()) {
+            Toast.makeText(this, tr("Configure primeiro uma pasta válida do Skyrim LE."), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (behaviorGenRunning) return;
+        if (!BehaviorEngineManager.isEngineAvailable(this)) {
+            Toast.makeText(this, tr("Motor nativo de animações indisponível neste APK."), Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        final List<String> enabledCodes = new ArrayList<>();
+        final List<String> disabledCodes = new ArrayList<>();
+        boolean hasPandora = false;
+        if (cachedBehaviorScan != null && cachedBehaviorScan.ok) {
+            for (BehaviorEngineManager.BehaviorPatch bp : cachedBehaviorScan.patches) {
+                Boolean sel = behaviorPatchSelection.get(bp.code.toLowerCase(Locale.ROOT));
+                boolean active = bp.isPandora || (sel != null ? sel : bp.enabled);
+                if (active) {
+                    enabledCodes.add(bp.code);
+                    if (bp.isPandora || "pandora".equalsIgnoreCase(bp.code)) hasPandora = true;
+                } else if (!bp.isCore) {
+                    disabledCodes.add(bp.code);
+                }
+            }
+        }
+        if (!hasPandora) enabledCodes.add("pandora");
+
+        behaviorGenRunning = true;
+        behaviorGenPercent = 2;
+        behaviorGenStatus = tr("Iniciando motor nativo Epimetheus LE...");
+        behaviorGenLastError = "";
+        behaviorGenLogs.clear();
+        behaviorGenLogs.add("[INFO] Iniciando compilação nativa ARM64 (Skyrim LE 32-bit)...");
+        renderModal();
+
+        final String rootSnap = gameRoot;
+        new Thread(() -> {
+            final BehaviorEngineManager.RunResult rr = BehaviorEngineManager.generate(
+                MainActivity.this,
+                rootSnap,
+                enabledCodes,
+                disabledCodes,
+                new BehaviorEngineManager.RunCallback() {
+                    @Override
+                    public void onProgress(final int percent, final String statusText) {
+                        runOnUiThread(() -> {
+                            behaviorGenPercent = percent;
+                            behaviorGenStatus = statusText;
+                            if (behaviorProgressBarRef != null) behaviorProgressBarRef.setProgress(percent);
+                            if (behaviorProgressLabelRef != null) {
+                                behaviorProgressLabelRef.setText(percent + "% — " + statusText);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onLogLine(final String level, final String line) {
+                        runOnUiThread(() -> {
+                            String entry = "[" + level + "] " + line;
+                            behaviorGenLogs.add(entry);
+                            if (behaviorGenLogs.size() > 140) behaviorGenLogs.remove(0);
+                            if (behaviorConsoleLogRef != null) {
+                                StringBuilder sb = new StringBuilder();
+                                for (String s : behaviorGenLogs) sb.append(s).append('\n');
+                                behaviorConsoleLogRef.setText(sb.toString());
+                                if (behaviorConsoleScrollRef != null) {
+                                    behaviorConsoleScrollRef.post(() -> behaviorConsoleScrollRef.fullScroll(View.FOCUS_DOWN));
+                                }
+                            }
+                        });
+                    }
+                }
+            );
+
+            runOnUiThread(() -> {
+                behaviorGenRunning = false;
+                if (rr.ok) {
+                    behaviorGenPercent = 100;
+                    behaviorGenStatus = tr("Animações geradas com sucesso!") + " (" + rr.hkxCount + " .hkx LE)";
+                    behaviorGenLastError = "";
+                    rescanModsAndPlugins();
+                    cachedAnimPending = false;
+                    triggerBehaviorScanAsync();
+                    Toast.makeText(MainActivity.this,
+                        tr("Animações compiladas! ") + rr.hkxCount + tr(" arquivos .hkx LE instalados."),
+                        Toast.LENGTH_LONG).show();
+                } else {
+                    behaviorGenLastError = rr.error != null ? rr.error : tr("Erro desconhecido.");
+                    behaviorGenLogs.add("[ERRO] " + behaviorGenLastError);
+                    Toast.makeText(MainActivity.this,
+                        tr("Falha ao gerar animações: ") + behaviorGenLastError,
+                        Toast.LENGTH_LONG).show();
+                }
+                if ("mods".equals(currentModal)) renderModal();
+            });
+        }, "SKYRECOM-BehaviorGen").start();
+    }
+
+    private void renderAnimationsTabBody() {
+        behaviorProgressBarRef = null;
+        behaviorProgressLabelRef = null;
+        behaviorConsoleLogRef = null;
+        behaviorConsoleScrollRef = null;
+
+        if (!installValid) {
+            TextView tv = new TextView(this);
+            tv.setText(tr("Configure primeiro uma pasta válida do Skyrim LE para gerenciar animações (Nemesis / FNIS / Pandora)."));
+            tv.setTextColor(theme.muted);
+            tv.setTextSize(13f);
+            tv.setPadding(dp(4), dp(14), dp(4), dp(14));
+            modalBodyContainer.addView(tv);
+            Button btnBack = theme.makeFooterButton(this, "Voltar", false);
+            btnBack.setOnClickListener(v -> closeModal());
+            activeFooterBackBtn = btnBack;
+            addFooterButtons(btnBack);
+            return;
+        }
+
+        final BehaviorEngineManager.ScanResult sr = cachedBehaviorScan;
+        final boolean engineOk = BehaviorEngineManager.isEngineAvailable(this);
+
+        /* 1. Top Status & Primary Action Banner */
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable bannerBg = new GradientDrawable();
+        bannerBg.setCornerRadius(dp(6));
+        int accentCol;
+        String statusTitle;
+        String statusSub;
+        if (!engineOk) {
+            accentCol = 0xFFEF4444;
+            bannerBg.setColor(0x22DC2626);
+            statusTitle = tr("Motor nativo indisponível");
+            statusSub = tr("Os binários ARM64 do Epimetheus não foram encontrados neste APK.");
+        } else if (behaviorGenRunning) {
+            accentCol = theme.frost;
+            bannerBg.setColor(0x2238BDF8);
+            statusTitle = tr("Compilando Animações LE 32-bit...");
+            statusSub = behaviorGenStatus;
+        } else if (!behaviorGenLastError.isEmpty()) {
+            accentCol = 0xFFEF4444;
+            bannerBg.setColor(0x22DC2626);
+            statusTitle = tr("Última geração falhou");
+            statusSub = behaviorGenLastError;
+        } else if (sr != null && sr.ok && sr.needsGeneration) {
+            accentCol = 0xFFF59E0B;
+            bannerBg.setColor(0x22F59E0B);
+            statusTitle = tr("Atualização de animações pendente");
+            statusSub = tr("Mods de animação foram alterados. Toque em Gerar Animações para compilar os behaviors LE.");
+        } else if (sr != null && sr.ok && sr.outputModInstalled && sr.lastState.generatedAtMs > 0L) {
+            accentCol = 0xFF22C55E;
+            bannerBg.setColor(0x2216A34A);
+            statusTitle = tr("Animações atualizadas e ativas");
+            statusSub = sr.lastState.hkxCount + tr(" arquivos .hkx LE compilados • ")
+                + String.format(Locale.US, "%.1fs", sr.lastState.durationMs / 1000.0)
+                + tr(" • Epimetheus Output ativo no final da lista");
+        } else {
+            accentCol = theme.frost;
+            bannerBg.setColor(theme.panelBg);
+            statusTitle = tr("Gerador Nativo (Nemesis + FNIS + Pandora)");
+            statusSub = tr("Compila comportamentos 100% no celular em formato Skyrim LE 32-bit.");
+        }
+        bannerBg.setStroke(dp(1.2f), accentCol);
+        banner.setBackground(bannerBg);
+
+        LinearLayout bannerTextCol = new LinearLayout(this);
+        bannerTextCol.setOrientation(LinearLayout.VERTICAL);
+        TextView btTitle = new TextView(this);
+        btTitle.setText(statusTitle);
+        btTitle.setTextColor(theme.text);
+        btTitle.setTextSize(13.5f);
+        btTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        bannerTextCol.addView(btTitle);
+
+        TextView btSub = new TextView(this);
+        btSub.setText(statusSub);
+        btSub.setTextColor(theme.muted);
+        btSub.setTextSize(11f);
+        btSub.setMaxLines(3);
+        btSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bsLp.topMargin = dp(2);
+        bannerTextCol.addView(btSub, bsLp);
+        banner.addView(bannerTextCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button btnGenTop = theme.makeActionButton(
+            this,
+            behaviorGenRunning ? tr("Gerando...") : tr("⚡ Gerar Animações"),
+            true,
+            !engineOk || behaviorGenRunning
+        );
+        btnGenTop.setMinHeight(dp(34));
+        btnGenTop.setMinimumHeight(dp(34));
+        btnGenTop.setTextSize(11.5f);
+        btnGenTop.setPadding(dp(12), dp(4), dp(12), dp(4));
+        btnGenTop.setOnClickListener(v -> startBehaviorGenerationAsync());
+        LinearLayout.LayoutParams bgLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bgLp.leftMargin = dp(10);
+        banner.addView(btnGenTop, bgLp);
+
+        LinearLayout.LayoutParams banLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        banLp.bottomMargin = dp(8);
+        modalBodyContainer.addView(banner, banLp);
+
+        /* 2. Progress & Live Console Box (shown during run or when log lines exist) */
+        if (behaviorGenRunning || !behaviorGenLogs.isEmpty()) {
+            LinearLayout consoleCard = new LinearLayout(this);
+            consoleCard.setOrientation(LinearLayout.VERTICAL);
+            consoleCard.setPadding(dp(10), dp(8), dp(10), dp(8));
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setColor(0xFF0A0F17);
+            cbg.setStroke(dp(1), theme.rowBorder);
+            cbg.setCornerRadius(dp(6));
+            consoleCard.setBackground(cbg);
+
+            TextView progLbl = new TextView(this);
+            progLbl.setText(behaviorGenPercent + "% — " + behaviorGenStatus);
+            progLbl.setTextColor(theme.frost);
+            progLbl.setTextSize(11f);
+            progLbl.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            consoleCard.addView(progLbl);
+            behaviorProgressLabelRef = progLbl;
+
+            ProgressBar pbar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            pbar.setMax(100);
+            pbar.setProgress(behaviorGenPercent);
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+            pbLp.topMargin = dp(4);
+            pbLp.bottomMargin = dp(6);
+            consoleCard.addView(pbar, pbLp);
+            behaviorProgressBarRef = pbar;
+
+            ScrollView logScroll = new ScrollView(this);
+            TextView logTv = new TextView(this);
+            StringBuilder sb = new StringBuilder();
+            for (String s : behaviorGenLogs) sb.append(s).append('\n');
+            logTv.setText(sb.toString());
+            logTv.setTextColor(0xFFCBD5E1);
+            logTv.setTextSize(10f);
+            logTv.setTypeface(Typeface.MONOSPACE);
+            logScroll.addView(logTv);
+            consoleCard.addView(logScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, behaviorGenRunning ? dp(110) : dp(76)));
+            behaviorConsoleLogRef = logTv;
+            behaviorConsoleScrollRef = logScroll;
+
+            LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ccLp.bottomMargin = dp(8);
+            modalBodyContainer.addView(consoleCard, ccLp);
+        }
+
+        /* 3. Scanning indicator or error */
+        if (behaviorScanLoading && sr == null) {
+            TextView loadTv = new TextView(this);
+            loadTv.setText(tr("Escaneando patches Nemesis, Pandora e listas FNIS em Data/..."));
+            loadTv.setTextColor(theme.muted);
+            loadTv.setTextSize(12f);
+            loadTv.setPadding(dp(4), dp(10), dp(4), dp(10));
+            modalBodyContainer.addView(loadTv);
+        } else if (sr != null && !sr.ok) {
+            TextView errTv = new TextView(this);
+            errTv.setText(tr("Erro ao escanear: ") + sr.error);
+            errTv.setTextColor(0xFFFCA5A5);
+            errTv.setTextSize(12f);
+            errTv.setPadding(dp(4), dp(8), dp(4), dp(8));
+            modalBodyContainer.addView(errTv);
+        } else if (sr != null && sr.ok) {
+            List<BehaviorEngineManager.BehaviorPatch> userPatches = new ArrayList<>();
+            List<BehaviorEngineManager.BehaviorPatch> corePatches = new ArrayList<>();
+            for (BehaviorEngineManager.BehaviorPatch bp : sr.patches) {
+                if (bp.isPandora) continue; /* Always active internally; hidden from UI to avoid clutter */
+                if (bp.isCore) corePatches.add(bp);
+                else userPatches.add(bp);
+            }
+
+            /* User-installed Nemesis / Pandora patches */
+            TextView hdrUser = new TextView(this);
+            hdrUser.setText(tr("PATCHES INSTALADOS (NEMESIS / PANDORA)") + " (" + userPatches.size() + ")");
+            hdrUser.setTextColor(theme.frost);
+            hdrUser.setTextSize(11f);
+            hdrUser.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            hdrUser.setPadding(dp(2), dp(2), dp(2), dp(5));
+            modalBodyContainer.addView(hdrUser);
+
+            if (userPatches.isEmpty() && sr.fnisLists.isEmpty()) {
+                LinearLayout tipCard = new LinearLayout(this);
+                tipCard.setOrientation(LinearLayout.VERTICAL);
+                tipCard.setBackground(theme.rowCardBg(this, false));
+                tipCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+                TextView tipTv = new TextView(this);
+                tipTv.setText(tr("Nenhum mod de animação (Nemesis/FNIS/Pandora) detectado em Data/ ainda.\nInstale mods como MCO, TK Dodge, FNIS Spells ou Rhea normalmente pela aba Mods — eles aparecerão aqui automaticamente."));
+                tipTv.setTextColor(theme.muted);
+                tipTv.setTextSize(11.5f);
+                tipCard.addView(tipTv);
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                tlp.bottomMargin = dp(8);
+                modalBodyContainer.addView(tipCard, tlp);
+            } else {
+                for (BehaviorEngineManager.BehaviorPatch bp : userPatches) {
+                    modalBodyContainer.addView(makeBehaviorPatchRow(bp));
+                }
+            }
+
+            /* Detected FNIS animation lists (handled automatically) */
+            if (!sr.fnisLists.isEmpty()) {
+                TextView hdrFnis = new TextView(this);
+                hdrFnis.setText(tr("LISTAS FNIS DETECTADAS (AUTOMÁTICO)") + " (" + sr.fnisLists.size() + ")");
+                hdrFnis.setTextColor(0xFF4ADE80);
+                hdrFnis.setTextSize(11f);
+                hdrFnis.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                hdrFnis.setPadding(dp(2), dp(6), dp(2), dp(5));
+                modalBodyContainer.addView(hdrFnis);
+
+                for (BehaviorEngineManager.FnisAnimList fl : sr.fnisLists) {
+                    LinearLayout fRow = new LinearLayout(this);
+                    fRow.setOrientation(LinearLayout.HORIZONTAL);
+                    fRow.setGravity(Gravity.CENTER_VERTICAL);
+                    if (fl.pending) {
+                        GradientDrawable pBg = new GradientDrawable();
+                        pBg.setColor(0x1CF59E0B);
+                        pBg.setStroke(dp(1.2f), 0xFFF59E0B);
+                        pBg.setCornerRadius(dp(6));
+                        fRow.setBackground(pBg);
+                    } else {
+                        fRow.setBackground(theme.rowCardBg(this, false));
+                    }
+                    fRow.setPadding(dp(10), dp(7), dp(10), dp(7));
+
+                    LinearLayout col = new LinearLayout(this);
+                    col.setOrientation(LinearLayout.VERTICAL);
+                    TextView nTv = new TextView(this);
+                    nTv.setText(fl.name);
+                    nTv.setTextColor(fl.pending ? 0xFFFDE68A : theme.text);
+                    nTv.setTextSize(12.5f);
+                    nTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                    col.addView(nTv);
+
+                    TextView pTv = new TextView(this);
+                    pTv.setText(fl.pending
+                        ? tr("Novo / alterado • Pendente de geração")
+                        : ("Actor: " + fl.actor + "  •  " + fl.path));
+                    pTv.setTextColor(fl.pending ? 0xFFFBBF24 : theme.muted);
+                    pTv.setTextSize(10f);
+                    pTv.setSingleLine(true);
+                    pTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                    col.addView(pTv);
+                    fRow.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    if (fl.pending) {
+                        TextView pendBadge = makeStatusBadge(tr("● PENDENTE"), 0x33F59E0B, 0xFFF59E0B, 0xFFFCD34D);
+                        pendBadge.setTextSize(9.5f);
+                        pendBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
+                        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        pbLp.rightMargin = dp(5);
+                        fRow.addView(pendBadge, pbLp);
+                    }
+
+                    TextView badge = makeStatusBadge("FNIS AUTO", 0x3316A34A, 0xFF22C55E, 0xFF4ADE80);
+                    badge.setTextSize(9.5f);
+                    badge.setPadding(dp(6), dp(2), dp(6), dp(2));
+                    fRow.addView(badge);
+
+                    LinearLayout.LayoutParams frLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    frLp.bottomMargin = dp(5);
+                    modalBodyContainer.addView(fRow, frLp);
+                }
+            }
+
+            /* Optional engine compatibility patches */
+            if (!corePatches.isEmpty()) {
+                TextView hdrCore = new TextView(this);
+                hdrCore.setText(tr("PATCHES OPCIONAIS DO MOTOR") + " (" + corePatches.size() + ")");
+                hdrCore.setTextColor(theme.muted);
+                hdrCore.setTextSize(10.5f);
+                hdrCore.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                hdrCore.setPadding(dp(2), dp(8), dp(2), dp(5));
+                modalBodyContainer.addView(hdrCore);
+
+                for (BehaviorEngineManager.BehaviorPatch bp : corePatches) {
+                    modalBodyContainer.addView(makeBehaviorPatchRow(bp));
+                }
+            }
+        }
+
+        /* Footer: [Re-escanear] <spacer> [Voltar] (single primary Generate CTA stays in the top banner) */
+        Button btnRescan = theme.makeFooterButton(this, "Re-escanear", false);
+        btnRescan.setEnabled(!behaviorScanLoading && !behaviorGenRunning);
+        btnRescan.setOnClickListener(v -> {
+            cachedBehaviorScan = null;
+            triggerBehaviorScanAsync();
+            renderModal();
+        });
+
+        Button btnBack = theme.makeFooterButton(this, "Voltar", false);
+        btnBack.setOnClickListener(v -> closeModal());
+
+        activeFooterApplyBtn = btnGenTop;
+        activeFooterBackBtn = btnBack;
+        addFooterButtonsWithLeft(btnRescan, btnBack);
+    }
+
+    private View makeBehaviorPatchRow(final BehaviorEngineManager.BehaviorPatch bp) {
+        final String key = bp.code.toLowerCase(Locale.ROOT);
+        Boolean sel = behaviorPatchSelection.get(key);
+        final boolean checked = bp.isPandora || (sel != null ? sel : bp.enabled);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        if (bp.pending) {
+            GradientDrawable pBg = new GradientDrawable();
+            pBg.setColor(0x1CF59E0B);
+            pBg.setStroke(dp(1.2f), 0xFFF59E0B);
+            pBg.setCornerRadius(dp(6));
+            row.setBackground(pBg);
+        } else {
+            row.setBackground(theme.rowCardBg(this, false));
+        }
+        row.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        CheckBox cb = new CheckBox(this);
+        cb.setChecked(checked);
+        cb.setEnabled(!bp.isPandora && !behaviorGenRunning);
+        cb.setFocusable(false);
+        cb.setOnCheckedChangeListener((buttonView, isChecked) -> behaviorPatchSelection.put(key, isChecked));
+        row.addView(cb);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView nameTv = new TextView(this);
+        nameTv.setText(bp.name);
+        nameTv.setTextColor(bp.pending ? 0xFFFDE68A : theme.text);
+        nameTv.setTextSize(12.5f);
+        nameTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        col.addView(nameTv);
+
+        String meta;
+        if ("tkuc".equalsIgnoreCase(bp.code)) {
+            meta = tr("Opcional • Para TK Dodge, Ultimate Combat ou Coeus");
+        } else if (bp.isCore) {
+            meta = tr("Opcional • Patch de compatibilidade do motor");
+        } else {
+            meta = bp.pending
+                ? tr("Novo / alterado • Pendente de geração")
+                : tr("Pronto • Compilado na última geração");
+        }
+        TextView metaTv = new TextView(this);
+        metaTv.setText(meta);
+        metaTv.setTextColor(bp.pending ? 0xFFFBBF24 : theme.muted);
+        metaTv.setTextSize(10.5f);
+        col.addView(metaTv);
+
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.leftMargin = dp(6);
+        row.addView(col, cLp);
+
+        if (bp.pending) {
+            TextView pendBadge = makeStatusBadge(tr("● PENDENTE"), 0x33F59E0B, 0xFFF59E0B, 0xFFFCD34D);
+            pendBadge.setTextSize(9.5f);
+            pendBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            pbLp.rightMargin = dp(5);
+            row.addView(pendBadge, pbLp);
+        }
+
+        TextView fmtBadge = "Pandora".equalsIgnoreCase(bp.format)
+            ? makeStatusBadge("PANDORA", 0x3338BDF8, 0xFF38BDF8, 0xFF7DD3FC)
+            : makeStatusBadge("NEMESIS", 0x33A855F7, 0xFFA855F7, 0xFFD8B4FE);
+        fmtBadge.setTextSize(9.5f);
+        fmtBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
+        row.addView(fmtBadge);
+
+        row.setOnClickListener(v -> {
+            if (!bp.isPandora && !behaviorGenRunning) {
+                cb.setChecked(!cb.isChecked());
+            }
+        });
+
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.bottomMargin = dp(5);
+        row.setLayoutParams(rlp);
+        return row;
+    }
+
     private void showModListMenuDialog() {
         if (!installValid) {
             Toast.makeText(this, tr("Configure primeiro uma pasta válida do Skyrim LE."), Toast.LENGTH_SHORT).show();
@@ -3712,9 +4294,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     pd.dismiss();
                     rescanModsAndPlugins();
                     renderModal();
-                    Toast.makeText(MainActivity.this,
-                        tr("Mod instalado: ") + installed.name + " (" + installed.files.size() + tr(" arquivos)"),
-                        Toast.LENGTH_SHORT).show();
+                    if (ModManager.containsBehaviorOrFnisFiles(installed)) {
+                        Toast.makeText(MainActivity.this,
+                            tr("Mod de animações instalado: ") + installed.name
+                                + tr(" — abra a aba Animações e toque em Gerar!"),
+                            Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(MainActivity.this,
+                            tr("Mod instalado: ") + installed.name + " (" + installed.files.size() + tr(" arquivos)"),
+                            Toast.LENGTH_SHORT).show();
+                    }
                 });
             } catch (final Exception e) {
                 if (cleanupTmp != null) cleanupTmp.delete();
@@ -5222,11 +5811,39 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         box.addView(licTitle, ltLp);
 
         TextView licBody = new TextView(this);
-        licBody.setText(tr("Este projeto (SKYRECOM LE, MALVYR 9 e MALVYR Texture Engine) é software livre distribuído sob a licença GNU General Public License v3.0 (GPLv3). O código original pode ser estudado, modificado e redistribuído nos termos da GPLv3, preservando os avisos de licença e os créditos das bibliotecas de código aberto utilizadas (PCRecomp, SDL3, FAudio, FFmpeg, libadrenotools, libarchive, zlib e demais componentes open-source)."));
+        licBody.setText(tr("Este projeto (SKYRECOM LE, MALVYR 9 e MALVYR Texture Engine) é software livre distribuído sob a licença GNU General Public License v3.0 (GPLv3). O código original pode ser estudado, modificado e redistribuído nos termos da GPLv3, preservando os avisos de licença e os créditos dos componentes de código aberto utilizados."));
         licBody.setTextColor(theme.muted);
         licBody.setTextSize(11.5f);
         licBody.setLineSpacing(dp(2f), 1.0f);
         box.addView(licBody);
+
+        TextView ossTitle = new TextView(this);
+        ossTitle.setText(tr("Componentes Open-Source de Terceiros (Sem Afiliação)"));
+        ossTitle.setTextColor(theme.text);
+        ossTitle.setTextSize(12.5f);
+        ossTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        LinearLayout.LayoutParams ossLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ossLp.topMargin = dp(12);
+        ossLp.bottomMargin = dp(3);
+        box.addView(ossTitle, ossLp);
+
+        TextView ossBody = new TextView(this);
+        ossBody.setText(tr("Os projetos abaixo são obras independentes de seus respectivos autores, usados apenas conforme suas licenças open-source — seus autores não participaram, não patrocinam e não endossam o SKYRECOM LE:\n\n"
+            + "• PCRecomp (sp00nz — MIT; blast/zlib por Mark Adler)\n"
+            + "• SDL3 (Sam Lantinga e contribuidores — zlib)\n"
+            + "• FAudio (Ethan Lee, Luigi Auriemma & FNA-XNA — zlib)\n"
+            + "• FFmpeg (LGPLv2.1+)\n"
+            + "• libadrenotools & linkernsbypass (Billy Laws / Bylaws — BSD-2-Clause)\n"
+            + "• libarchive (BSD-2-Clause), XZ Utils / liblzma (0BSD) & zlib (zlib)\n"
+            + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT)\n"
+            + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz e contribuidores — GNU GPLv3)\n"
+            + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) & Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)"));
+        ossBody.setTextColor(theme.muted);
+        ossBody.setTextSize(11f);
+        ossBody.setLineSpacing(dp(2f), 1.0f);
+        box.addView(ossBody);
 
         TextView legalTitle = new TextView(this);
         legalTitle.setText(tr("Aviso Legal"));
@@ -6895,7 +7512,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v1.1";
+        return "v1.3";
     }
 
     private boolean isTouchMapEnabled() {
@@ -7280,6 +7897,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             sb.append("   •   LT/RT ").append(tr("Abas"));
                             sb.append("   •   B/○ ").append(tr("Voltar"));
                         }
+                    } else if ("animations".equals(activeModsTab)) {
+                        sb.append("   •   X/□ ").append(tr("Gerar Animações"));
+                        sb.append("   •   L3 ").append(tr("Atualizar"));
+                        sb.append("   •   LT/RT ").append(tr("Abas"));
+                        sb.append("   •   B/○ ").append(tr("Voltar"));
                     } else {
                         sb.append("   •   X/□ ").append(tr("Lista de Mods"));
                         sb.append("   •   L3 ").append(tr("Atualizar"));
@@ -7528,7 +8150,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             renderModal();
             modalBox.post(this::ensureLauncherInitialFocus);
         } else if ("mods".equals(currentModal)) {
-            activeModsTab = "mods".equals(activeModsTab) ? "plugins" : "mods";
+            final String[] tabs = { "mods", "plugins", "animations" };
+            int idx = 0;
+            for (int i = 0; i < tabs.length; i++) if (tabs[i].equals(activeModsTab)) { idx = i; break; }
+            activeModsTab = tabs[(idx + delta + tabs.length) % tabs.length];
+            if (!"mods".equals(activeModsTab)) {
+                modsMultiSelect = false;
+                multiModIds.clear();
+            }
+            if ("animations".equals(activeModsTab) && cachedBehaviorScan == null && !behaviorScanLoading) {
+                triggerBehaviorScanAsync();
+            }
             renderModal();
             modalBox.post(this::ensureLauncherInitialFocus);
         }

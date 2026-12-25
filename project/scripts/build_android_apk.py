@@ -252,6 +252,7 @@ def main():
             "Users must supply their own legally owned copy of Skyrim Legendary Edition (1.9.32.0).\n\n"
             "This application packages clean-room Android ARM64 builds of:\n"
             "- MALVYR 9 Native Vulkan 1.1 Renderer + MALVYR Texture Engine (MTE) (GPLv3)\n"
+            "- Epimetheus / Pandora Behaviour Engine+ (GPLv3) + serde-hkx (MIT / Apache-2.0)\n"
             "- SKYRECOM-PE32-VM x86-32 DLL Execution Engine (GPLv3) + Zydis v4.1.0 Decoder (MIT)\n"
             "- astc-encoder (Apache-2.0), volk (MIT), shaderc / SPIRV-Tools / Vulkan-Headers (Apache-2.0/BSD/MIT)\n"
             "- PCRecomp toolchain runtime headers (MIT)\n"
@@ -310,6 +311,8 @@ def main():
         os.path.join(java_dir, "ButtonIconAssetInjector.java"),
         os.path.join(java_dir, "LargeFontAssetPatcher.java"),
         os.path.join(java_dir, "InGameSettingsDrawer.java"),
+        os.path.join(java_dir, "KhaosMobileUiAdapter.java"),
+        os.path.join(java_dir, "BehaviorEngineManager.java"),
     ]
     if os.path.isfile(r_java):
         java_srcs.append(r_java)

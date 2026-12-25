@@ -116,6 +116,7 @@ def main():
         "-lm",
         "-lc",
         "-ldl",
+        "-lz",
     ]
     if os.path.exists(order_file):
         cmd_link.insert(-3, f"-Wl,--symbol-ordering-file={order_file}")

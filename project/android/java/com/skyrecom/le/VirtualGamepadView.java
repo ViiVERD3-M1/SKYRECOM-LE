@@ -2861,42 +2861,6 @@ public class VirtualGamepadView extends View {
 
         List<ControlItem> items = getCurrentItems();
 
-        /* Draw visual link bridge between LT & RT when linked */
-        if (ltRtLinked[activeProfile]) {
-            int ltIdx = findGamepadBtnIndex(items, ELEM_LT);
-            int rtIdx = findGamepadBtnIndex(items, ELEM_RT);
-            if (ltIdx >= 0 && rtIdx >= 0) {
-                ControlItem lt = items.get(ltIdx);
-                ControlItem rt = items.get(rtIdx);
-                if (editMode || (lt.visible && rt.visible)) {
-                    boolean bothHeld = !editMode
-                        && ltIdx < itemPressed.length && itemPressed[ltIdx]
-                        && rtIdx < itemPressed.length && itemPressed[rtIdx];
-                    float x1 = itemCx(lt), y1 = itemCy(lt);
-                    float x2 = itemCx(rt), y2 = itemCy(rt);
-                    strokePaint.setStyle(Paint.Style.STROKE);
-                    strokePaint.setStrokeWidth(LauncherTheme.dp(getContext(), bothHeld ? 4.0f : 2.2f));
-                    strokePaint.setColor(bothHeld ? 0xEE38BDF8 : (editMode ? 0xAA38BDF8 : 0x557DD3FC));
-                    canvas.drawLine(x1, y1, x2, y2, strokePaint);
-                    if (editMode) {
-                        float mx = (x1 + x2) * 0.5f, my = (y1 + y2) * 0.5f;
-                        float pw = LauncherTheme.dp(getContext(), 22f), ph = LauncherTheme.dp(getContext(), 9f);
-                        fillPaint.setStyle(Paint.Style.FILL);
-                        fillPaint.setColor(0xE00C4A6E);
-                        drawRect.set(mx - pw, my - ph, mx + pw, my + ph);
-                        canvas.drawRoundRect(drawRect, ph, ph, fillPaint);
-                        textPaint.setTextAlign(Paint.Align.CENTER);
-                        textPaint.setTypeface(Typeface.SANS_SERIF);
-                        textPaint.setFakeBoldText(true);
-                        textPaint.setColor(0xFFFFFFFF);
-                        textPaint.setTextSize(LauncherTheme.dp(getContext(), 8.5f));
-                        Paint.FontMetrics fm = textPaint.getFontMetrics();
-                        canvas.drawText("LINK", mx, my - (fm.ascent + fm.descent) * 0.5f, textPaint);
-                    }
-                }
-            }
-        }
-
         for (int i = 0; i < items.size(); i++) {
             ControlItem c = items.get(i);
             if (!editMode && !c.visible) continue;
@@ -2977,6 +2941,128 @@ public class VirtualGamepadView extends View {
                 canvas.drawRoundRect(drawRect, LauncherTheme.dp(getContext(), 10f), LauncherTheme.dp(getContext(), 10f), selStrokePaint);
             }
         }
+
+        /* Draw compact light-gray double-headed link arrow just past the border of LT & RT */
+        drawLtRtLinkArrow(canvas, items);
+    }
+
+    private float itemEdgeDistAlongDir(ControlItem c, float ux, float uy) {
+        float hw = itemHalfW(c);
+        float hh = itemHalfH(c);
+        if (c.shape == 0) {
+            return Math.min(hw, hh);
+        }
+        float ax = Math.abs(ux), ay = Math.abs(uy);
+        float tx = (ax > 1e-4f) ? (hw / ax) : 1e6f;
+        float ty = (ay > 1e-4f) ? (hh / ay) : 1e6f;
+        return Math.min(tx, ty);
+    }
+
+    private void drawLtRtLinkArrow(Canvas canvas, List<ControlItem> items) {
+        if (!ltRtLinked[activeProfile]) return;
+        int ltIdx = findGamepadBtnIndex(items, ELEM_LT);
+        int rtIdx = findGamepadBtnIndex(items, ELEM_RT);
+        if (ltIdx < 0 || rtIdx < 0) return;
+        ControlItem lt = items.get(ltIdx);
+        ControlItem rt = items.get(rtIdx);
+        if (!editMode && (!lt.visible || !rt.visible)) return;
+
+        float x1 = itemCx(lt), y1 = itemCy(lt);
+        float x2 = itemCx(rt), y2 = itemCy(rt);
+        float dx = x2 - x1, dy = y2 - y1;
+        float dist = (float) Math.hypot(dx, dy);
+        if (dist < 1f) return;
+
+        float ux = dx / dist, uy = dy / dist;
+        float px = -uy, py = ux;
+
+        float e1 = itemEdgeDistAlongDir(lt, ux, uy);
+        float e2 = itemEdgeDistAlongDir(rt, ux, uy);
+        /* Enter 60% past each button's border (stops just before the LT/RT center label) */
+        float startOff = e1 * 0.40f;
+        float endOff   = e2 * 0.40f;
+
+        float sx = x1 + ux * startOff;
+        float sy = y1 + uy * startOff;
+        float ex = x2 - ux * endOff;
+        float ey = y2 - uy * endOff;
+
+        /* Ensure a clean minimum arrow length if buttons overlap tightly, without invading centers */
+        float arrowLen = (ex - sx) * ux + (ey - sy) * uy;
+        float minLen = LauncherTheme.dp(getContext(), 14f);
+        if (arrowLen < minLen) {
+            float mx = (x1 + x2) * 0.5f, my = (y1 + y2) * 0.5f;
+            float half = Math.min(minLen * 0.5f, dist * 0.28f);
+            sx = mx - ux * half;
+            sy = my - uy * half;
+            ex = mx + ux * half;
+            ey = my + uy * half;
+            arrowLen = half * 2f;
+        }
+        if (arrowLen < 2f) return;
+
+        boolean bothHeld = !editMode
+            && ltIdx < itemPressed.length && itemPressed[ltIdx]
+            && rtIdx < itemPressed.length && itemPressed[rtIdx];
+
+        float pairOpacity = Math.min(lt.opacity, rt.opacity) * globalOpacity;
+        int alpha;
+        int rgb;
+        if (bothHeld) {
+            alpha = clampInt(Math.round(Math.max(pairOpacity, 0.75f) * 235f), 160, 240);
+            rgb = 0x00E5E7EB;
+        } else if (editMode) {
+            alpha = 215;
+            rgb = 0x00D1D5DB;
+        } else {
+            alpha = clampInt(Math.round(pairOpacity * 175f), 55, 175);
+            rgb = 0x00D1D5DB;
+        }
+
+        float headLen = Math.min(arrowLen * 0.30f, LauncherTheme.dp(getContext(), 6.5f));
+        float headHalfW = headLen * 0.62f;
+
+        Paint.Cap prevCap = strokePaint.getStrokeCap();
+        Paint.Join prevJoin = strokePaint.getStrokeJoin();
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeCap(Paint.Cap.ROUND);
+        strokePaint.setStrokeJoin(Paint.Join.ROUND);
+        strokePaint.setStrokeWidth(LauncherTheme.dp(getContext(), bothHeld ? 2.2f : (editMode ? 1.8f : 1.5f)));
+        strokePaint.setColor((alpha << 24) | rgb);
+
+        /* Shaft */
+        canvas.drawLine(sx, sy, ex, ey, strokePaint);
+
+        /* Left arrowhead (toward LT) */
+        canvas.drawLine(sx, sy, sx + ux * headLen + px * headHalfW, sy + uy * headLen + py * headHalfW, strokePaint);
+        canvas.drawLine(sx, sy, sx + ux * headLen - px * headHalfW, sy + uy * headLen - py * headHalfW, strokePaint);
+
+        /* Right arrowhead (toward RT) */
+        canvas.drawLine(ex, ey, ex - ux * headLen + px * headHalfW, ey - uy * headLen + py * headHalfW, strokePaint);
+        canvas.drawLine(ex, ey, ex - ux * headLen - px * headHalfW, ey - uy * headLen - py * headHalfW, strokePaint);
+
+        if (editMode) {
+            float mx = (sx + ex) * 0.5f;
+            float my = (sy + ey) * 0.5f - LauncherTheme.dp(getContext(), 15f);
+            float pw = LauncherTheme.dp(getContext(), 19f), ph = LauncherTheme.dp(getContext(), 8f);
+            fillPaint.setStyle(Paint.Style.FILL);
+            fillPaint.setColor(0xE01F2937);
+            drawRect.set(mx - pw, my - ph, mx + pw, my + ph);
+            canvas.drawRoundRect(drawRect, ph, ph, fillPaint);
+            strokePaint.setStrokeWidth(LauncherTheme.dp(getContext(), 1.0f));
+            strokePaint.setColor(0x8CD1D5DB);
+            canvas.drawRoundRect(drawRect, ph, ph, strokePaint);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTypeface(Typeface.SANS_SERIF);
+            textPaint.setFakeBoldText(true);
+            textPaint.setColor(0xFFE5E7EB);
+            textPaint.setTextSize(LauncherTheme.dp(getContext(), 8.0f));
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            canvas.drawText("LINK", mx, my - (fm.ascent + fm.descent) * 0.5f, textPaint);
+        }
+
+        strokePaint.setStrokeCap(prevCap);
+        strokePaint.setStrokeJoin(prevJoin);
     }
 
     private static float clamp(float v, float lo, float hi) {

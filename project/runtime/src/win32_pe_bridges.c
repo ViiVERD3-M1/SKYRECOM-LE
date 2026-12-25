@@ -15,7 +15,9 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <ctype.h>
 #include <math.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -589,62 +591,44 @@ static uint32_t vq_fill_mbi(uint32_t addr, uint32_t buf_va, uint32_t len) {
         return 0u;
     }
     uint32_t page = addr & ~0xFFFu;
-    int r = skyrecom_memory_is_readable(page, 0x1000u);
-    int w = skyrecom_memory_is_writable(page, 0x1000u);
-    int x = ((page >= SKYRECOM_TEXT_BASE_VA && page < SKYRECOM_TEXT_END_VA) ||
-             skyrecom_pe_dll_is_exec_va(page)) ? 1 : 0;
+    uint32_t max_region = (k_user_limit - page < 0x04000000u) ? (k_user_limit - page) : 0x04000000u;
 
-    /* Coalesce contiguous pages with identical (r, w, x) state up to 64 MiB so address-space scanners
-     * (e.g. Havok / HDT / CrashFix) complete in microseconds instead of iterating 1M 4 KiB pages. */
-    uint32_t region_size = 0x1000u;
-    const uint32_t max_region = (k_user_limit - page < 0x04000000u) ? (k_user_limit - page) : 0x04000000u;
-    if (!r && !w && !x) {
-        /* Fast coarse stride (64 KiB) across large unmapped gaps, then refine to 4 KiB boundary */
-        while (region_size < max_region) {
-            uint32_t next_va = page + region_size;
-            uint32_t step = ((next_va & 0xFFFFu) == 0u && (max_region - region_size) >= 0x10000u) ? 0x10000u : 0x1000u;
-            int nr = skyrecom_memory_is_readable(next_va, 0x1000u);
-            if (nr) break;
-            if (step == 0x10000u) {
-                /* Verify no 4 KiB page inside this 64 KiB chunk is mapped */
-                int any_mapped = 0;
-                for (uint32_t sub = 0x1000u; sub < 0x10000u; sub += 0x1000u) {
-                    if (skyrecom_memory_is_readable(next_va + sub, 0x1000u)) {
-                        region_size += sub;
-                        any_mapped = 1;
-                        break;
-                    }
-                }
-                if (any_mapped) break;
-            }
-            region_size += step;
-        }
-    } else {
-        while (region_size < max_region) {
-            uint32_t next_va = page + region_size;
-            int nr = skyrecom_memory_is_readable(next_va, 0x1000u);
-            int nw = skyrecom_memory_is_writable(next_va, 0x1000u);
-            int nx = ((next_va >= SKYRECOM_TEXT_BASE_VA && next_va < SKYRECOM_TEXT_END_VA) ||
-                      skyrecom_pe_dll_is_exec_va(next_va)) ? 1 : 0;
-            if (nr != r || nw != w || nx != x) break;
-            region_size += 0x1000u;
-        }
+    /* Lock-free O(1) exec-range boundary computation + 8-page-wide s_page_perm[] scan:
+     * eliminates 16,384-iteration 4 KiB loops & pe_lock() contention in hot SKSE VirtualQuery callers! */
+    int x = 0;
+    uint32_t exec_bound = 0xFFFFFFFFu;
+    if (page >= SKYRECOM_TEXT_BASE_VA && page < SKYRECOM_TEXT_END_VA) {
+        x = 1;
+        exec_bound = SKYRECOM_TEXT_END_VA;
+    } else if (skyrecom_pe_dll_exec_span_fast(page, &exec_bound)) {
+        x = 1;
+    } else if (page < SKYRECOM_TEXT_BASE_VA && SKYRECOM_TEXT_BASE_VA < exec_bound) {
+        exec_bound = SKYRECOM_TEXT_BASE_VA;
     }
+    if (exec_bound > page) {
+        uint32_t exec_span = (exec_bound - page) & ~0xFFFu;
+        if (exec_span < 0x1000u) exec_span = 0x1000u;
+        if (exec_span < max_region) max_region = exec_span;
+    }
+
+    int r = 0, w = 0;
+    uint32_t region_size = skyrecom_memory_query_perm_span(page, max_region, &r, &w);
+    if (region_size == 0u) region_size = 0x1000u;
 
     uint32_t prot = PAGE_NOACCESS;
     if (x)      prot = w ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
     else if (w) prot = PAGE_READWRITE;
     else if (r) prot = PAGE_READONLY;
 
-    const skyrecom_guest_dll_t* mod = skyrecom_pe_dll_find_by_va(page);
-    uint32_t alloc_base = mod ? mod->base_va : ((page >= 0x00400000u && page < 0x01D88000u) ? 0x00400000u : page);
+    uint32_t mod_base = skyrecom_pe_dll_find_image_base_fast(page);
+    uint32_t alloc_base = mod_base ? mod_base : ((page >= 0x00400000u && page < 0x01D88000u) ? 0x00400000u : page);
     mbi[0] = page;                                        /* BaseAddress */
     mbi[1] = r ? alloc_base : 0u;                         /* AllocationBase (0 for MEM_FREE) */
     mbi[2] = r ? prot : 0u;                               /* AllocationProtect */
     mbi[3] = region_size;                                 /* RegionSize */
     mbi[4] = r ? MEM_COMMIT : MEM_FREE;                   /* State */
     mbi[5] = prot;                                        /* Protect */
-    mbi[6] = !r ? 0u : ((mod || alloc_base == 0x00400000u) ? 0x01000000u : 0x00020000u); /* MEM_IMAGE / MEM_PRIVATE */
+    mbi[6] = !r ? 0u : ((mod_base || alloc_base == 0x00400000u) ? 0x01000000u : 0x00020000u); /* MEM_IMAGE / MEM_PRIVATE */
     return 28u;
 }
 
@@ -738,11 +722,18 @@ static void bridge_AcquireSRWLockExclusive(void) {
     if (p) {
         uint32_t expected = 0u, spins = 0u;
         while (!__atomic_compare_exchange_n(p, &expected, 0x80000000u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-            if (++spins == 100000u) {
+            ++spins;
+            if (spins == 100000u) {
                 fprintf(stderr, "[SKYRECOM:SRW:SPIN] AcquireSRWLockExclusive va=0x%08X val=0x%08X\n", va, expected);
                 fflush(stderr);
             }
             expected = 0u;
+            if (spins <= 32u) {
+#if defined(__aarch64__)
+                __asm__ __volatile__("yield" ::: "memory");
+#endif
+                continue;
+            }
 #if defined(_WIN32)
             SwitchToThread();
 #else
@@ -774,9 +765,16 @@ static void bridge_AcquireSRWLockShared(void) {
                 __atomic_compare_exchange_n(p, &cur, cur + 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
                 break;
             }
-            if (++spins == 100000u) {
+            ++spins;
+            if (spins == 100000u) {
                 fprintf(stderr, "[SKYRECOM:SRW:SPIN] AcquireSRWLockShared va=0x%08X val=0x%08X\n", va, cur);
                 fflush(stderr);
+            }
+            if (spins <= 32u) {
+#if defined(__aarch64__)
+                __asm__ __volatile__("yield" ::: "memory");
+#endif
+                continue;
             }
 #if defined(_WIN32)
             SwitchToThread();
@@ -1761,6 +1759,16 @@ static void crt_ftol2(void) {
     SKYRECOM_REG_ESP(ctx) += 4u;
 }
 static uint32_t s_guest_errno_va = 0u;
+static uint32_t s_guest_iob_va = 0u;
+static uint32_t s_guest_mb_cur_max_va = 0u;
+static uint32_t s_guest_pctype_ptr_va = 0u;
+static uint32_t s_guest_locale_va = 0u;
+static uint32_t s_guest_fmode_va = 0u;
+static uint32_t s_guest_commode_va = 0u;
+static uint32_t s_guest_c_str_va = 0u;
+static uint32_t s_guest_dot_va = 0u;
+static uint32_t s_guest_empty_va = 0u;
+static uint32_t s_guest_vcrt_exc_va = 0u;
 static void crt_errno(void) {
     uint32_t va = __atomic_load_n(&s_guest_errno_va, __ATOMIC_ACQUIRE);
     if (va == 0u) {
@@ -3751,6 +3759,1504 @@ static void bridge_ImmSetCandidateWindow(void)   { pe_stdcall_ret(0u, 8u); }
 static void bridge_ImmSetCompositionWindow(void) { pe_stdcall_ret(0u, 8u); }
 static void bridge_ImmReleaseContext(void)       { pe_stdcall_ret(1u, 8u); }
 
+/* ============================================================================
+ * SKSE Plugin Compatibility Wave 5 (Issue #7: MinGW/GCC 32-bit KERNEL32 + msvcrt)
+ *   Fixes LegendaryRevival_SneakCover.dll and all MinGW-w64 SKSE plugins!
+ * ============================================================================ */
+#define SKYRECOM_MAX_VEH_SLOTS 16u
+static uint32_t s_veh_handlers[SKYRECOM_MAX_VEH_SLOTS];
+
+/* PVOID AddVectoredExceptionHandler(ULONG First, PVECTORED_EXCEPTION_HANDLER Handler) */
+static void bridge_AddVectoredExceptionHandler(void) {
+    uint32_t handler_va = pe_arg32(1);
+    if (!handler_va) { pe_stdcall_ret(0u, 8u); return; }
+    uint32_t handle = 0u;
+    br_lock();
+    for (uint32_t i = 0u; i < SKYRECOM_MAX_VEH_SLOTS; ++i) {
+        if (s_veh_handlers[i] == 0u) {
+            s_veh_handlers[i] = handler_va;
+            handle = 0x7E050000u | (i + 1u);
+            break;
+        }
+    }
+    br_unlock();
+    pe_stdcall_ret(handle, 8u);
+}
+
+/* ULONG RemoveVectoredExceptionHandler(PVOID Handle) */
+static void bridge_RemoveVectoredExceptionHandler(void) {
+    uint32_t handle = pe_arg32(0);
+    uint32_t removed = 0u;
+    if ((handle & 0xFFFF0000u) == 0x7E050000u) {
+        uint32_t idx = (handle & 0xFFFFu);
+        if (idx >= 1u && idx <= SKYRECOM_MAX_VEH_SLOTS) {
+            br_lock();
+            if (s_veh_handlers[idx - 1u] != 0u) {
+                s_veh_handlers[idx - 1u] = 0u;
+                removed = 1u;
+            }
+            br_unlock();
+        }
+    }
+    pe_stdcall_ret(removed, 4u);
+}
+
+/* BOOL GetHandleInformation(HANDLE hObject, LPDWORD lpdwFlags) */
+static void bridge_GetHandleInformation(void) {
+    uint32_t h = pe_arg32(0);
+    uint32_t flags_va = pe_arg32(1);
+    if (h == 0u || h == 0xFFFFFFFFu) {
+        skyrecom_set_last_error(6u /* ERROR_INVALID_HANDLE */);
+        pe_stdcall_ret(0u, 8u);
+        return;
+    }
+    if (flags_va) {
+        uint32_t* out = (uint32_t*)guest_to_host_checked(flags_va, 4u, 1);
+        if (out) *out = 0u;
+    }
+    skyrecom_set_last_error(0u);
+    pe_stdcall_ret(1u, 8u);
+}
+
+/* BOOL IsDBCSLeadByteEx(UINT CodePage, BYTE TestChar) */
+static void bridge_IsDBCSLeadByteEx(void) {
+    (void)pe_arg32(0);
+    (void)pe_arg32(1);
+    pe_stdcall_ret(0u, 8u);
+}
+
+static uint32_t s_thread_err_mode = 0u;
+static void bridge_GetThreadErrorMode(void) { pe_stdcall_ret(s_thread_err_mode, 0u); }
+static void bridge_SetThreadErrorMode(void) {
+    uint32_t nw = pe_arg32(0);
+    uint32_t old_va = pe_arg32(1);
+    uint32_t prev = s_thread_err_mode;
+    s_thread_err_mode = nw;
+    if (old_va) {
+        uint32_t* out = (uint32_t*)guest_to_host_checked(old_va, 4u, 1);
+        if (out) *out = prev;
+    }
+    pe_stdcall_ret(1u, 8u);
+}
+
+/* --- msvcrt.dll CRT strings / ctype / stdio / stdlib / math --- */
+static void crt_strncat(void) {
+    uint32_t dv = pe_arg32(0), sv = pe_arg32(1), n = pe_arg32(2);
+    char* d = (char*)guest_to_host_checked(dv, 1u, 1);
+    const char* s = (const char*)guest_to_host_checked(sv, 1u, 0);
+    if (d && s && n > 0u) strncat(d, s, n);
+    pe_cdecl_ret(dv);
+}
+static void crt_strcspn(void) {
+    const char* a = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    const char* b = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    pe_cdecl_ret((a && b) ? (uint32_t)strcspn(a, b) : 0u);
+}
+static void crt_strspn(void) {
+    const char* a = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    const char* b = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    pe_cdecl_ret((a && b) ? (uint32_t)strspn(a, b) : 0u);
+}
+static void crt_strpbrk(void) {
+    uint32_t av = pe_arg32(0);
+    const char* a = (const char*)guest_to_host_checked(av, 1u, 0);
+    const char* b = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    const char* p = (a && b) ? strpbrk(a, b) : NULL;
+    pe_cdecl_ret(p ? (av + (uint32_t)(p - a)) : 0u);
+}
+static void crt_wcscpy(void) {
+    uint32_t dv = pe_arg32(0);
+    uint16_t* d = (uint16_t*)guest_to_host_checked(dv, 2u, 1);
+    const uint16_t* s = (const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0);
+    if (d && s) {
+        size_t i = 0;
+        do { d[i] = s[i]; } while (s[i++] != 0u);
+    }
+    pe_cdecl_ret(dv);
+}
+static void crt_wcsncpy(void) {
+    uint32_t dv = pe_arg32(0), n = pe_arg32(2);
+    uint16_t* d = n ? (uint16_t*)guest_to_host_checked(dv, n * 2u, 1) : NULL;
+    const uint16_t* s = (const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0);
+    if (d && s) {
+        size_t i = 0;
+        while (i < n && s[i] != 0u) { d[i] = s[i]; i++; }
+        while (i < n) { d[i++] = 0u; }
+    }
+    pe_cdecl_ret(dv);
+}
+static void crt_wcscat(void) {
+    uint32_t dv = pe_arg32(0);
+    uint16_t* d = (uint16_t*)guest_to_host_checked(dv, 2u, 1);
+    const uint16_t* s = (const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0);
+    if (d && s) {
+        size_t i = 0; while (d[i] != 0u) i++;
+        size_t j = 0; do { d[i + j] = s[j]; } while (s[j++] != 0u);
+    }
+    pe_cdecl_ret(dv);
+}
+static void crt_wcsncat(void) {
+    uint32_t dv = pe_arg32(0), n = pe_arg32(2);
+    uint16_t* d = (uint16_t*)guest_to_host_checked(dv, 2u, 1);
+    const uint16_t* s = (const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0);
+    if (d && s && n > 0u) {
+        size_t i = 0; while (d[i] != 0u) i++;
+        size_t j = 0; while (j < n && s[j] != 0u) { d[i + j] = s[j]; j++; }
+        d[i + j] = 0u;
+    }
+    pe_cdecl_ret(dv);
+}
+static void crt_wcscmp(void) {
+    const uint16_t* a = (const uint16_t*)guest_to_host_checked(pe_arg32(0), 2u, 0);
+    const uint16_t* b = (const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0);
+    int r = 0;
+    if (a && b) {
+        while (*a && *a == *b) { a++; b++; }
+        r = (int)(*a) - (int)(*b);
+    }
+    pe_cdecl_ret((uint32_t)r);
+}
+static void crt_wcsncmp(void) {
+    const uint16_t* a = (const uint16_t*)guest_to_host_checked(pe_arg32(0), 2u, 0);
+    const uint16_t* b = (const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0);
+    uint32_t n = pe_arg32(2);
+    int r = 0;
+    if (a && b) {
+        for (uint32_t i = 0; i < n; ++i) {
+            if (a[i] != b[i] || a[i] == 0u) { r = (int)a[i] - (int)b[i]; break; }
+        }
+    }
+    pe_cdecl_ret((uint32_t)r);
+}
+static void crt_wcschr(void) {
+    uint32_t av = pe_arg32(0);
+    uint16_t c = (uint16_t)(pe_arg32(1) & 0xFFFFu);
+    const uint16_t* a = (const uint16_t*)guest_to_host_checked(av, 2u, 0);
+    uint32_t res = 0u;
+    if (a) {
+        for (size_t i = 0; ; ++i) {
+            if (a[i] == c) { res = av + (uint32_t)(i * 2u); break; }
+            if (a[i] == 0u) break;
+        }
+    }
+    pe_cdecl_ret(res);
+}
+static void crt_wcsrchr(void) {
+    uint32_t av = pe_arg32(0);
+    uint16_t c = (uint16_t)(pe_arg32(1) & 0xFFFFu);
+    const uint16_t* a = (const uint16_t*)guest_to_host_checked(av, 2u, 0);
+    uint32_t res = 0u;
+    if (a) {
+        for (size_t i = 0; ; ++i) {
+            if (a[i] == c) res = av + (uint32_t)(i * 2u);
+            if (a[i] == 0u) break;
+        }
+    }
+    pe_cdecl_ret(res);
+}
+
+static void crt_isalpha(void)  { pe_cdecl_ret(isalpha((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_isdigit(void)  { pe_cdecl_ret(isdigit((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_isalnum(void)  { pe_cdecl_ret(isalnum((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_isspace(void)  { pe_cdecl_ret(isspace((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_isupper(void)  { pe_cdecl_ret(isupper((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_islower(void)  { pe_cdecl_ret(islower((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_isxdigit(void) { pe_cdecl_ret(isxdigit((int)(unsigned char)pe_arg32(0)) ? 1u : 0u); }
+static void crt_ispunct(void)  { pe_cdecl_ret(ispunct((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_isprint(void)  { pe_cdecl_ret(isprint((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_iscntrl(void)  { pe_cdecl_ret(iscntrl((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_isgraph(void)  { pe_cdecl_ret(isgraph((int)(unsigned char)pe_arg32(0))  ? 1u : 0u); }
+static void crt_tolower(void)  { pe_cdecl_ret((uint32_t)tolower((int)(unsigned char)pe_arg32(0))); }
+static void crt_toupper(void)  { pe_cdecl_ret((uint32_t)toupper((int)(unsigned char)pe_arg32(0))); }
+static void crt_abs(void)      { int32_t v = (int32_t)pe_arg32(0); pe_cdecl_ret((uint32_t)(v < 0 ? -v : v)); }
+static void crt_rand(void)     { pe_cdecl_ret((uint32_t)(rand() & 0x7FFF)); }
+static void crt_srand(void)    { srand(pe_arg32(0)); pe_cdecl_ret(0u); }
+static void crt_atof(void) {
+    const char* s = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    pe_cdecl_ret_f64(s ? strtod(s, NULL) : 0.0);
+}
+static void crt_strtoll(void) {
+    uint32_t sv = pe_arg32(0), epv = pe_arg32(1);
+    int base = (int)pe_arg32(2);
+    const char* s = (const char*)guest_to_host_checked(sv, 1u, 0);
+    char* ep = NULL;
+    long long r = s ? strtoll(s, &ep, base) : 0LL;
+    if (epv) {
+        uint32_t* out = (uint32_t*)guest_to_host_checked(epv, 4u, 1);
+        if (out) *out = (s && ep) ? (sv + (uint32_t)(ep - s)) : sv;
+    }
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)((uint64_t)r & 0xFFFFFFFFu);
+    SKYRECOM_REG_EDX(ctx) = (uint32_t)(((uint64_t)r >> 32) & 0xFFFFFFFFu);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void crt_strtoull(void) {
+    uint32_t sv = pe_arg32(0), epv = pe_arg32(1);
+    int base = (int)pe_arg32(2);
+    const char* s = (const char*)guest_to_host_checked(sv, 1u, 0);
+    char* ep = NULL;
+    unsigned long long r = s ? strtoull(s, &ep, base) : 0ULL;
+    if (epv) {
+        uint32_t* out = (uint32_t*)guest_to_host_checked(epv, 4u, 1);
+        if (out) *out = (s && ep) ? (sv + (uint32_t)(ep - s)) : sv;
+    }
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)(r & 0xFFFFFFFFu);
+    SKYRECOM_REG_EDX(ctx) = (uint32_t)((r >> 32) & 0xFFFFFFFFu);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+
+/* Safe x86-32 guest va_list formatter for sprintf/snprintf/vsnprintf/fprintf/printf */
+static int pe_format_guest(char* dst, size_t cap, const char* fmt, uint32_t va_va) {
+    if (!fmt) { if (dst && cap) dst[0] = '\0'; return 0; }
+    size_t pos = 0;
+    uint32_t cur_va = va_va;
+    const char* p = fmt;
+    while (*p) {
+        if (*p != '%') {
+            if (dst && pos + 1 < cap) dst[pos] = *p;
+            pos++; p++; continue;
+        }
+        const char* spec_start = p++;
+        if (*p == '%') {
+            if (dst && pos + 1 < cap) dst[pos] = '%';
+            pos++; p++; continue;
+        }
+        /* Parse flags, width, precision, length */
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0') p++;
+        int dyn_w = 0, dyn_p = 0;
+        int wval = 0, pval = 0;
+        if (*p == '*') {
+            dyn_w = 1;
+            const uint32_t* ap = (const uint32_t*)guest_to_host_checked(cur_va, 4u, 0);
+            wval = ap ? (int)*ap : 0; cur_va += 4u; p++;
+        } else { while (*p >= '0' && *p <= '9') p++; }
+        if (*p == '.') {
+            p++;
+            if (*p == '*') {
+                dyn_p = 1;
+                const uint32_t* ap = (const uint32_t*)guest_to_host_checked(cur_va, 4u, 0);
+                pval = ap ? (int)*ap : 0; cur_va += 4u; p++;
+            } else { while (*p >= '0' && *p <= '9') p++; }
+        }
+        int is_ll = 0;
+        if (*p == 'I' && p[1] == '6' && p[2] == '4') { is_ll = 1; p += 3; }
+        else if (*p == 'l' && p[1] == 'l') { is_ll = 1; p += 2; }
+        else if (*p == 'l' || *p == 'h' || *p == 'z') { p++; if (*p == 'h') p++; }
+        char conv = *p ? *p++ : '\0';
+        char spec[32];
+        size_t slen = (size_t)(p - spec_start);
+        if (slen >= sizeof(spec)) slen = sizeof(spec) - 1;
+        memcpy(spec, spec_start, slen); spec[slen] = '\0';
+        /* Replace I64 with ll for host snprintf */
+        char* i64 = strstr(spec, "I64");
+        if (i64) { i64[0] = 'l'; i64[1] = 'l'; memmove(i64 + 2, i64 + 3, strlen(i64 + 3) + 1); }
+
+        char tmp[256];
+        int n = 0;
+        if (conv == 's') {
+            const uint32_t* ap = (const uint32_t*)guest_to_host_checked(cur_va, 4u, 0);
+            uint32_t sva = ap ? *ap : 0u; cur_va += 4u;
+            const char* str = sva ? (const char*)guest_to_host_checked(sva, 1u, 0) : "(null)";
+            if (!str) str = "(null)";
+            if (dyn_w && dyn_p) n = snprintf(tmp, sizeof(tmp), spec, wval, pval, str);
+            else if (dyn_w)     n = snprintf(tmp, sizeof(tmp), spec, wval, str);
+            else if (dyn_p)     n = snprintf(tmp, sizeof(tmp), spec, pval, str);
+            else                n = snprintf(tmp, sizeof(tmp), spec, str);
+        } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') {
+            double dv = 0.0;
+            const void* ap = guest_to_host_checked(cur_va, 8u, 0);
+            if (ap) memcpy(&dv, ap, 8u);
+            cur_va += 8u;
+            if (dyn_w && dyn_p) n = snprintf(tmp, sizeof(tmp), spec, wval, pval, dv);
+            else if (dyn_w)     n = snprintf(tmp, sizeof(tmp), spec, wval, dv);
+            else if (dyn_p)     n = snprintf(tmp, sizeof(tmp), spec, pval, dv);
+            else                n = snprintf(tmp, sizeof(tmp), spec, dv);
+        } else if (is_ll && (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o')) {
+            uint64_t qv = 0ULL;
+            const void* ap = guest_to_host_checked(cur_va, 8u, 0);
+            if (ap) memcpy(&qv, ap, 8u);
+            cur_va += 8u;
+            if (dyn_w && dyn_p) n = snprintf(tmp, sizeof(tmp), spec, wval, pval, qv);
+            else if (dyn_w)     n = snprintf(tmp, sizeof(tmp), spec, wval, qv);
+            else if (dyn_p)     n = snprintf(tmp, sizeof(tmp), spec, pval, qv);
+            else                n = snprintf(tmp, sizeof(tmp), spec, qv);
+        } else if (conv == 'p') {
+            const uint32_t* ap = (const uint32_t*)guest_to_host_checked(cur_va, 4u, 0);
+            uint32_t pv = ap ? *ap : 0u; cur_va += 4u;
+            n = snprintf(tmp, sizeof(tmp), "0x%08X", pv);
+        } else {
+            const uint32_t* ap = (const uint32_t*)guest_to_host_checked(cur_va, 4u, 0);
+            uint32_t iv = ap ? *ap : 0u; cur_va += 4u;
+            if (dyn_w && dyn_p) n = snprintf(tmp, sizeof(tmp), spec, wval, pval, iv);
+            else if (dyn_w)     n = snprintf(tmp, sizeof(tmp), spec, wval, iv);
+            else if (dyn_p)     n = snprintf(tmp, sizeof(tmp), spec, pval, iv);
+            else                n = snprintf(tmp, sizeof(tmp), spec, iv);
+        }
+        if (n > 0) {
+            size_t cn = (size_t)n;
+            if (cn >= sizeof(tmp)) cn = sizeof(tmp) - 1;
+            for (size_t i = 0; i < cn; ++i) {
+                if (dst && pos + 1 < cap) dst[pos] = tmp[i];
+                pos++;
+            }
+        }
+    }
+    if (dst && cap > 0) dst[(pos < cap) ? pos : (cap - 1)] = '\0';
+    return (int)pos;
+}
+
+static void crt_sprintf(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    char* dst = (char*)guest_to_host_checked(pe_arg32(0), 1u, 1);
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    int n = (dst && fmt) ? pe_format_guest(dst, 65536u, fmt, esp0 + 12u) : -1;
+    pe_cdecl_ret((uint32_t)n);
+}
+static void crt_snprintf(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    uint32_t cap = pe_arg32(1);
+    char* dst = cap ? (char*)guest_to_host_checked(pe_arg32(0), cap, 1) : NULL;
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(2), 1u, 0);
+    int n = fmt ? pe_format_guest(dst, cap, fmt, esp0 + 16u) : -1;
+    pe_cdecl_ret((uint32_t)n);
+}
+static void crt_vsprintf(void) {
+    char* dst = (char*)guest_to_host_checked(pe_arg32(0), 1u, 1);
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    int n = (dst && fmt) ? pe_format_guest(dst, 65536u, fmt, pe_arg32(2)) : -1;
+    pe_cdecl_ret((uint32_t)n);
+}
+static void crt_vsnprintf(void) {
+    uint32_t cap = pe_arg32(1);
+    char* dst = cap ? (char*)guest_to_host_checked(pe_arg32(0), cap, 1) : NULL;
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(2), 1u, 0);
+    int n = fmt ? pe_format_guest(dst, cap, fmt, pe_arg32(3)) : -1;
+    pe_cdecl_ret((uint32_t)n);
+}
+
+/* Guest FILE* table (slots 0..2 = stdin/stdout/stderr, 3..63 = fopen files) */
+#define SKYRECOM_CRT_FILE_SLOTS 64u
+#define SKYRECOM_CRT_FILE_STRIDE 32u
+static FILE* s_crt_files[SKYRECOM_CRT_FILE_SLOTS];
+
+static uint32_t crt_ensure_iob_base(void) {
+    uint32_t va = __atomic_load_n(&s_guest_iob_va, __ATOMIC_ACQUIRE);
+    if (va == 0u) {
+        br_lock();
+        va = s_guest_iob_va;
+        if (va == 0u) {
+            va = skyrecom_virtual_alloc(0u, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            memset(s_crt_files, 0, sizeof(s_crt_files));
+            s_crt_files[0] = stdin;
+            s_crt_files[1] = stdout;
+            s_crt_files[2] = stderr;
+            __atomic_store_n(&s_guest_iob_va, va, __ATOMIC_RELEASE);
+        }
+        br_unlock();
+    }
+    return va;
+}
+static FILE* crt_resolve_file(uint32_t fp_va) {
+    uint32_t base = crt_ensure_iob_base();
+    if (!base || fp_va < base) return stderr;
+    uint32_t off = fp_va - base;
+    uint32_t idx = off / SKYRECOM_CRT_FILE_STRIDE;
+    if (idx < SKYRECOM_CRT_FILE_SLOTS && s_crt_files[idx]) return s_crt_files[idx];
+    return stderr;
+}
+static void crt_iob_func(void) { pe_cdecl_ret(crt_ensure_iob_base()); }
+
+/* Readable guest CRT data-symbol helpers (for PE32 data imports like __mb_cur_max, _iob, _pctype, _fmode, _commode) */
+static uint32_t crt_ensure_mb_cur_max_va(void) {
+    uint32_t va = __atomic_load_n(&s_guest_mb_cur_max_va, __ATOMIC_ACQUIRE);
+    if (va == 0u) {
+        br_lock();
+        va = s_guest_mb_cur_max_va;
+        if (va == 0u) {
+            va = skyrecom_virtual_alloc(0u, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            if (va) {
+                uint32_t* p = (uint32_t*)guest_to_host_checked(va, 16u, 1);
+                if (p) { p[0] = 1u; p[1] = 0u; p[2] = 0u; }
+            }
+            __atomic_store_n(&s_guest_mb_cur_max_va, va, __ATOMIC_RELEASE);
+        }
+        br_unlock();
+    }
+    return va;
+}
+
+static uint32_t crt_ensure_pctype_ptr_va(void) {
+    uint32_t va = __atomic_load_n(&s_guest_pctype_ptr_va, __ATOMIC_ACQUIRE);
+    if (va == 0u) {
+        br_lock();
+        va = s_guest_pctype_ptr_va;
+        if (va == 0u) {
+            uint32_t page = skyrecom_virtual_alloc(0u, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            if (page) {
+                uint32_t tbl_va = page + 16u;
+                uint32_t* ptr_slot = (uint32_t*)guest_to_host_checked(page, 4u, 1);
+                uint16_t* tbl = (uint16_t*)guest_to_host_checked(tbl_va, 512u, 1);
+                if (ptr_slot && tbl) {
+                    /* Standard Win32 msvcrt _UPPER=0x01 _LOWER=0x02 _DIGIT=0x04 _SPACE=0x08 _PUNCT=0x10 _CONTROL=0x20 _BLANK=0x40 _HEX=0x80 */
+                    for (int c = 0; c < 256; ++c) {
+                        uint16_t fl = 0u;
+                        if (c >= 'A' && c <= 'Z') fl |= 0x01u;
+                        if (c >= 'a' && c <= 'z') fl |= 0x02u;
+                        if (c >= '0' && c <= '9') fl |= 0x04u;
+                        if (c == ' ' || (c >= 0x09 && c <= 0x0D)) fl |= 0x08u;
+                        if (c == ' ' || c == '\t') fl |= 0x40u;
+                        if ((c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40)
+                            || (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E)) fl |= 0x10u;
+                        if (c < 0x20 || c == 0x7F) fl |= 0x20u;
+                        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) fl |= 0x80u;
+                        tbl[c] = fl;
+                    }
+                    *ptr_slot = tbl_va;
+                }
+            }
+            va = page;
+            __atomic_store_n(&s_guest_pctype_ptr_va, va, __ATOMIC_RELEASE);
+        }
+        br_unlock();
+    }
+    return va;
+}
+
+static uint32_t crt_resolve_data_import_va(const char* proc_name) {
+    if (!proc_name || !*proc_name) return 0u;
+    if (strcmp(proc_name, "__mb_cur_max") == 0) return crt_ensure_mb_cur_max_va();
+    if (strcmp(proc_name, "_iob") == 0) return crt_ensure_iob_base();
+    if (strcmp(proc_name, "_pctype") == 0) return crt_ensure_pctype_ptr_va();
+    if (strcmp(proc_name, "_fmode") == 0) {
+        uint32_t base = crt_ensure_mb_cur_max_va();
+        return base ? (base + 4u) : 0u;
+    }
+    if (strcmp(proc_name, "_commode") == 0) {
+        uint32_t base = crt_ensure_mb_cur_max_va();
+        return base ? (base + 8u) : 0u;
+    }
+    return 0u;
+}
+
+/* MinGW-w64 / msvcrt threads, setjmp/longjmp, _ultoa, _strdup, POSIX fd I/O */
+static void crt_beginthreadex(void) {
+    /* uintptr_t _beginthreadex(void* security, unsigned stack_size, unsigned (__stdcall *start)(void*),
+     *                          void* arglist, unsigned initflag, unsigned* thrdaddr) — __cdecl */
+    uint32_t stack_sz = pe_arg32(1);
+    uint32_t start_va = pe_arg32(2);
+    uint32_t arg_va   = pe_arg32(3);
+    uint32_t flags    = pe_arg32(4);
+    uint32_t tid_va   = pe_arg32(5);
+    uint32_t* p_tid   = tid_va ? (uint32_t*)guest_to_host_checked(tid_va, 4u, 1) : NULL;
+    skyrecom_ghandle_t h = skyrecom_create_thread(stack_sz, start_va, arg_va, flags, p_tid);
+    pe_cdecl_ret((uint32_t)h);
+}
+static void crt_endthreadex(void) {
+    skyrecom_exit_thread(pe_arg32(0));
+    pe_cdecl_ret(0u);
+}
+static void crt_setjmp3(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    uint32_t jb_va = pe_arg32(0);
+    uint32_t* jb = jb_va ? (uint32_t*)guest_to_host_checked(jb_va, 24u, 1) : NULL;
+    const uint32_t* sp_ret = (const uint32_t*)guest_to_host_checked(esp0, 4u, 0);
+    if (jb && sp_ret) {
+        jb[0] = SKYRECOM_REG_EBP(ctx);
+        jb[1] = SKYRECOM_REG_EBX(ctx);
+        jb[2] = SKYRECOM_REG_EDI(ctx);
+        jb[3] = SKYRECOM_REG_ESI(ctx);
+        jb[4] = esp0 + 4u;
+        jb[5] = *sp_ret;
+    }
+    pe_cdecl_ret(0u);
+}
+static void crt_longjmp(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    uint32_t jb_va = pe_arg32(0);
+    uint32_t val   = pe_arg32(1);
+    const uint32_t* jb = jb_va ? (const uint32_t*)guest_to_host_checked(jb_va, 24u, 0) : NULL;
+    if (jb && jb[5] >= SKYRECOM_MIN_VALID_VA) {
+        SKYRECOM_REG_EBP(ctx) = jb[0];
+        SKYRECOM_REG_EBX(ctx) = jb[1];
+        SKYRECOM_REG_EDI(ctx) = jb[2];
+        SKYRECOM_REG_ESI(ctx) = jb[3];
+        SKYRECOM_REG_ESP(ctx) = jb[4];
+        SKYRECOM_REG_EAX(ctx) = val ? val : 1u;
+        skyrecom_vm_redirect_eip(jb[5]);
+        return;
+    }
+    pe_cdecl_ret(val ? val : 1u);
+}
+static void crt_ultoa(void) {
+    uint32_t val = pe_arg32(0), dst_va = pe_arg32(1);
+    int radix = (int)pe_arg32(2);
+    char* dst = dst_va ? (char*)guest_to_host_checked(dst_va, 1u, 1) : NULL;
+    if (dst) {
+        if (radix < 2 || radix > 36) radix = 10;
+        char tmp[40];
+        int n = 0;
+        uint32_t v = val;
+        do {
+            uint32_t d = v % (uint32_t)radix;
+            tmp[n++] = (char)(d < 10u ? ('0' + d) : ('a' + (d - 10u)));
+            v /= (uint32_t)radix;
+        } while (v != 0u && n < 38);
+        for (int i = 0; i < n; ++i) dst[i] = tmp[n - 1 - i];
+        dst[n] = '\0';
+    }
+    pe_cdecl_ret(dst_va);
+}
+static void crt_ltoa(void) {
+    int32_t val = (int32_t)pe_arg32(0);
+    uint32_t dst_va = pe_arg32(1);
+    int radix = (int)pe_arg32(2);
+    char* dst = dst_va ? (char*)guest_to_host_checked(dst_va, 1u, 1) : NULL;
+    if (dst) {
+        if (radix < 2 || radix > 36) radix = 10;
+        char* out = dst;
+        uint32_t v = (uint32_t)val;
+        if (radix == 10 && val < 0) { *out++ = '-'; v = (uint32_t)(-(int64_t)val); }
+        char tmp[40];
+        int n = 0;
+        do {
+            uint32_t d = v % (uint32_t)radix;
+            tmp[n++] = (char)(d < 10u ? ('0' + d) : ('a' + (d - 10u)));
+            v /= (uint32_t)radix;
+        } while (v != 0u && n < 38);
+        for (int i = 0; i < n; ++i) out[i] = tmp[n - 1 - i];
+        out[n] = '\0';
+    }
+    pe_cdecl_ret(dst_va);
+}
+static void crt_strdup(void) {
+    const char* s = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    if (!s) { pe_cdecl_ret(0u); return; }
+    size_t len = strlen(s) + 1u;
+    uint32_t va = skyrecom_heap_alloc(SKYRECOM_PROCESS_HEAP_HANDLE, 0u, (uint32_t)len);
+    if (va) {
+        char* dst = (char*)guest_to_host_checked(va, (uint32_t)len, 1);
+        if (dst) memcpy(dst, s, len);
+    }
+    pe_cdecl_ret(va);
+}
+static void crt_posix_read(void) {
+    int fd = (int)pe_arg32(0);
+    uint32_t cnt = pe_arg32(2);
+    void* buf = cnt ? guest_to_host_checked(pe_arg32(1), cnt, 1) : NULL;
+    if (!buf || fd < 0) { pe_cdecl_ret((uint32_t)-1); return; }
+#if !defined(_WIN32)
+    ssize_t r = read(fd, buf, (size_t)cnt);
+    pe_cdecl_ret((uint32_t)(int32_t)r);
+#else
+    pe_cdecl_ret((uint32_t)-1);
+#endif
+}
+static void crt_posix_write(void) {
+    int fd = (int)pe_arg32(0);
+    uint32_t cnt = pe_arg32(2);
+    const void* buf = cnt ? guest_to_host_checked(pe_arg32(1), cnt, 0) : NULL;
+    if (!buf || fd < 0) { pe_cdecl_ret((uint32_t)-1); return; }
+#if !defined(_WIN32)
+    ssize_t r = write(fd, buf, (size_t)cnt);
+    pe_cdecl_ret((uint32_t)(int32_t)r);
+#else
+    pe_cdecl_ret((uint32_t)-1);
+#endif
+}
+static void crt_posix_close(void) {
+    int fd = (int)pe_arg32(0);
+    if (fd <= 2) { pe_cdecl_ret(0u); return; }
+#if !defined(_WIN32)
+    pe_cdecl_ret((uint32_t)(int32_t)close(fd));
+#else
+    pe_cdecl_ret(0u);
+#endif
+}
+static void crt_fopen(void) {
+    const char* path = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    const char* mode = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    if (!path || !mode) { pe_cdecl_ret(0u); return; }
+    char host_path[1024];
+    const char* open_path = (skyrecom_vfs_resolve_path(path, host_path, sizeof(host_path)) == 0) ? host_path : path;
+    FILE* f = fopen(open_path, mode);
+    if (!f) { pe_cdecl_ret(0u); return; }
+    uint32_t base = crt_ensure_iob_base();
+    uint32_t ret_va = 0u;
+    br_lock();
+    for (uint32_t i = 3u; i < SKYRECOM_CRT_FILE_SLOTS; ++i) {
+        if (!s_crt_files[i]) {
+            s_crt_files[i] = f;
+            ret_va = base + i * SKYRECOM_CRT_FILE_STRIDE;
+            break;
+        }
+    }
+    br_unlock();
+    if (!ret_va) fclose(f);
+    pe_cdecl_ret(ret_va);
+}
+static void crt_fclose(void) {
+    uint32_t fp_va = pe_arg32(0);
+    uint32_t base = crt_ensure_iob_base();
+    int r = 0;
+    if (base && fp_va >= base) {
+        uint32_t idx = (fp_va - base) / SKYRECOM_CRT_FILE_STRIDE;
+        if (idx >= 3u && idx < SKYRECOM_CRT_FILE_SLOTS) {
+            br_lock();
+            FILE* f = s_crt_files[idx];
+            s_crt_files[idx] = NULL;
+            br_unlock();
+            if (f) r = fclose(f);
+        }
+    }
+    pe_cdecl_ret((uint32_t)r);
+}
+static void crt_fread(void) {
+    uint32_t sz = pe_arg32(1), cnt = pe_arg32(2);
+    size_t total = (size_t)sz * (size_t)cnt;
+    void* buf = total ? guest_to_host_checked(pe_arg32(0), (uint32_t)total, 1) : NULL;
+    FILE* f = crt_resolve_file(pe_arg32(3));
+    pe_cdecl_ret((buf && f && sz) ? (uint32_t)fread(buf, sz, cnt, f) : 0u);
+}
+static void crt_fwrite(void) {
+    uint32_t sz = pe_arg32(1), cnt = pe_arg32(2);
+    size_t total = (size_t)sz * (size_t)cnt;
+    const void* buf = total ? guest_to_host_checked(pe_arg32(0), (uint32_t)total, 0) : NULL;
+    FILE* f = crt_resolve_file(pe_arg32(3));
+    pe_cdecl_ret((buf && f && sz) ? (uint32_t)fwrite(buf, sz, cnt, f) : 0u);
+}
+static void crt_fseek(void) {
+    FILE* f = crt_resolve_file(pe_arg32(0));
+    pe_cdecl_ret(f ? (uint32_t)fseek(f, (long)(int32_t)pe_arg32(1), (int)pe_arg32(2)) : (uint32_t)-1);
+}
+static void crt_ftell(void) {
+    FILE* f = crt_resolve_file(pe_arg32(0));
+    pe_cdecl_ret(f ? (uint32_t)ftell(f) : (uint32_t)-1);
+}
+static void crt_feof(void)     { FILE* f = crt_resolve_file(pe_arg32(0)); pe_cdecl_ret(f ? (uint32_t)feof(f) : 1u); }
+static void crt_ferror(void)   { FILE* f = crt_resolve_file(pe_arg32(0)); pe_cdecl_ret(f ? (uint32_t)ferror(f) : 0u); }
+static void crt_clearerr(void) { FILE* f = crt_resolve_file(pe_arg32(0)); if (f) clearerr(f); pe_cdecl_ret(0u); }
+static void crt_fflush(void) {
+    uint32_t fp_va = pe_arg32(0);
+    if (!fp_va) { fflush(NULL); pe_cdecl_ret(0u); return; }
+    FILE* f = crt_resolve_file(fp_va);
+    pe_cdecl_ret(f ? (uint32_t)fflush(f) : 0u);
+}
+static void crt_fgets(void) {
+    uint32_t dv = pe_arg32(0);
+    int n = (int)pe_arg32(1);
+    char* d = (n > 0) ? (char*)guest_to_host_checked(dv, (uint32_t)n, 1) : NULL;
+    FILE* f = crt_resolve_file(pe_arg32(2));
+    pe_cdecl_ret((d && f && fgets(d, n, f)) ? dv : 0u);
+}
+static void crt_fgetc(void) { FILE* f = crt_resolve_file(pe_arg32(0)); pe_cdecl_ret(f ? (uint32_t)fgetc(f) : (uint32_t)EOF); }
+static void crt_ungetc(void){ FILE* f = crt_resolve_file(pe_arg32(1)); pe_cdecl_ret(f ? (uint32_t)ungetc((int)pe_arg32(0), f) : (uint32_t)EOF); }
+static void crt_fputs(void) {
+    const char* s = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    FILE* f = crt_resolve_file(pe_arg32(1));
+    pe_cdecl_ret((s && f) ? (uint32_t)fputs(s, f) : (uint32_t)EOF);
+}
+static void crt_fputc(void) {
+    FILE* f = crt_resolve_file(pe_arg32(1));
+    pe_cdecl_ret(f ? (uint32_t)fputc((int)pe_arg32(0), f) : (uint32_t)EOF);
+}
+static void crt_puts(void) {
+    const char* s = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    if (s) fprintf(stderr, "[SKSE:CRT] %s\n", s);
+    pe_cdecl_ret(0u);
+}
+static void crt_putchar(void) { pe_cdecl_ret(pe_arg32(0)); }
+static void crt_fprintf(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    FILE* f = crt_resolve_file(pe_arg32(0));
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    char buf[1024];
+    int n = fmt ? pe_format_guest(buf, sizeof(buf), fmt, esp0 + 12u) : 0;
+    if (f && n > 0) fwrite(buf, 1u, (size_t)(n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1), f);
+    pe_cdecl_ret((uint32_t)n);
+}
+static void crt_vfprintf(void) {
+    FILE* f = crt_resolve_file(pe_arg32(0));
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(1), 1u, 0);
+    char buf[1024];
+    int n = fmt ? pe_format_guest(buf, sizeof(buf), fmt, pe_arg32(2)) : 0;
+    if (f && n > 0) fwrite(buf, 1u, (size_t)(n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1), f);
+    pe_cdecl_ret((uint32_t)n);
+}
+static void crt_printf(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    uint32_t esp0 = SKYRECOM_REG_ESP(ctx);
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    char buf[1024];
+    int n = fmt ? pe_format_guest(buf, sizeof(buf), fmt, esp0 + 8u) : 0;
+    if (n > 0) fprintf(stderr, "[SKSE:CRT] %s", buf);
+    pe_cdecl_ret((uint32_t)n);
+}
+static void crt_vprintf(void) {
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(0), 1u, 0);
+    char buf[1024];
+    int n = fmt ? pe_format_guest(buf, sizeof(buf), fmt, pe_arg32(1)) : 0;
+    if (n > 0) fprintf(stderr, "[SKSE:CRT] %s", buf);
+    pe_cdecl_ret((uint32_t)n);
+}
+
+static void crt_ensure_locale_pool(void) {
+    if (__atomic_load_n(&s_guest_locale_va, __ATOMIC_ACQUIRE) != 0u) return;
+    br_lock();
+    if (s_guest_locale_va == 0u) {
+        uint32_t pg = skyrecom_virtual_alloc(0u, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        char* p = (char*)guest_to_host(pg);
+        if (p) {
+            memset(p, 0, 0x1000u);
+            s_guest_c_str_va   = pg + 0x00u; memcpy(p + 0x00u, "C", 2u);
+            s_guest_dot_va     = pg + 0x08u; memcpy(p + 0x08u, ".", 2u);
+            s_guest_empty_va   = pg + 0x10u; p[0x10u] = '\0';
+            s_guest_fmode_va   = pg + 0x18u;
+            s_guest_commode_va = pg + 0x1Cu;
+            /* Minimal Win32 struct lconv (48 bytes) with decimal_point="." and rest "" */
+            uint32_t lc_va = pg + 0x40u;
+            uint32_t* lc = (uint32_t*)(p + 0x40u);
+            lc[0] = s_guest_dot_va;
+            for (int i = 1; i < 10; ++i) lc[i] = s_guest_empty_va;
+            memset((uint8_t*)lc + 40, 127, 8u); /* CHAR_MAX for numeric fields */
+            __atomic_store_n(&s_guest_locale_va, lc_va, __ATOMIC_RELEASE);
+        }
+    }
+    br_unlock();
+}
+static void crt_setlocale(void)     { crt_ensure_locale_pool(); pe_cdecl_ret(s_guest_c_str_va); }
+static void crt_localeconv(void)    { crt_ensure_locale_pool(); pe_cdecl_ret(s_guest_locale_va); }
+static void crt_strerror(void)      { crt_ensure_locale_pool(); pe_cdecl_ret(s_guest_empty_va); }
+static void crt_mb_cur_max(void)    { pe_cdecl_ret(1u); }
+static void crt_p_fmode(void)       { crt_ensure_locale_pool(); pe_cdecl_ret(s_guest_fmode_va); }
+static void crt_p_commode(void)     { crt_ensure_locale_pool(); pe_cdecl_ret(s_guest_commode_va); }
+static void crt_signal(void)        { pe_cdecl_ret(0u); }
+static void crt_abort(void) {
+    fprintf(stderr, "[SKYRECOM:PE32] Guest plugin called msvcrt!abort()\n");
+    pe_cdecl_ret(0u);
+}
+static void crt_time32(void) {
+    uint32_t t = (uint32_t)time(NULL);
+    uint32_t pv = pe_arg32(0);
+    if (pv) { uint32_t* out = (uint32_t*)guest_to_host_checked(pv, 4u, 1); if (out) *out = t; }
+    pe_cdecl_ret(t);
+}
+static void crt_time64(void) {
+    uint64_t t = (uint64_t)time(NULL);
+    uint32_t pv = pe_arg32(0);
+    if (pv) { uint64_t* out = (uint64_t*)guest_to_host_checked(pv, 8u, 1); if (out) *out = t; }
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    SKYRECOM_REG_EAX(ctx) = (uint32_t)(t & 0xFFFFFFFFu);
+    SKYRECOM_REG_EDX(ctx) = (uint32_t)((t >> 32) & 0xFFFFFFFFu);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void crt_clock(void)   { pe_cdecl_ret((uint32_t)clock()); }
+static void crt_ldexp(void)   { pe_cdecl_ret_f64(ldexp(pe_arg_f64(0), (int)pe_arg32(2))); }
+static void crt_sinh(void)    { pe_cdecl_ret_f64(sinh(pe_arg_f64(0))); }
+static void crt_cosh(void)    { pe_cdecl_ret_f64(cosh(pe_arg_f64(0))); }
+static void crt_tanh(void)    { pe_cdecl_ret_f64(tanh(pe_arg_f64(0))); }
+static void crt_hypot(void)   { pe_cdecl_ret_f64(hypot(pe_arg_f64(0), pe_arg_f64(2))); }
+static void crt_finite(void)  { pe_cdecl_ret(isfinite(pe_arg_f64(0)) ? 1u : 0u); }
+static void crt_isnan(void)   { pe_cdecl_ret(isnan(pe_arg_f64(0)) ? 1u : 0u); }
+static void crt_sinf(void)    { float x = 0.f; uint32_t b = pe_arg32(0); memcpy(&x, &b, 4); pe_cdecl_ret_f64((double)sinf(x)); }
+static void crt_cosf(void)    { float x = 0.f; uint32_t b = pe_arg32(0); memcpy(&x, &b, 4); pe_cdecl_ret_f64((double)cosf(x)); }
+static void crt_tanf(void)    { float x = 0.f; uint32_t b = pe_arg32(0); memcpy(&x, &b, 4); pe_cdecl_ret_f64((double)tanf(x)); }
+static void crt_sqrtf(void)   { float x = 0.f; uint32_t b = pe_arg32(0); memcpy(&x, &b, 4); pe_cdecl_ret_f64((double)sqrtf(x)); }
+static void crt_fabsf(void)   { float x = 0.f; uint32_t b = pe_arg32(0); memcpy(&x, &b, 4); pe_cdecl_ret_f64((double)fabsf(x)); }
+static void crt_floorf(void)  { float x = 0.f; uint32_t b = pe_arg32(0); memcpy(&x, &b, 4); pe_cdecl_ret_f64((double)floorf(x)); }
+static void crt_ceilf(void)   { float x = 0.f; uint32_t b = pe_arg32(0); memcpy(&x, &b, 4); pe_cdecl_ret_f64((double)ceilf(x)); }
+static void crt_powf(void) {
+    float a = 0.f, b = 0.f; uint32_t ba = pe_arg32(0), bb = pe_arg32(1);
+    memcpy(&a, &ba, 4); memcpy(&b, &bb, 4);
+    pe_cdecl_ret_f64((double)powf(a, b));
+}
+static void crt_fmodf(void) {
+    float a = 0.f, b = 0.f; uint32_t ba = pe_arg32(0), bb = pe_arg32(1);
+    memcpy(&a, &ba, 4); memcpy(&b, &bb, 4);
+    pe_cdecl_ret_f64((double)fmodf(a, b));
+}
+static void crt_atan2f(void) {
+    float a = 0.f, b = 0.f; uint32_t ba = pe_arg32(0), bb = pe_arg32(1);
+    memcpy(&a, &ba, 4); memcpy(&b, &bb, 4);
+    pe_cdecl_ret_f64((double)atan2f(a, b));
+}
+
+/* ============================================================================
+ * Wave 6 SKSE Plugin Expansion: Modern MSVC /MD (UCRT + VCRUNTIME140) & Win32
+ * Enables Themis_OAR.dll, Rhea.dll, Coeus.dll, LockOn.dll, Themis_BDI/DAC.dll
+ * ============================================================================ */
+
+static void bridge_GetLocaleInfoEx(void) {
+    /* int GetLocaleInfoEx(LPCWSTR lpLocaleName, LCTYPE LCType, LPWSTR lpLCData, int cchData) */
+    uint32_t lctype  = pe_arg32(1);
+    uint32_t dst_va  = pe_arg32(2);
+    int      cch     = (int)pe_arg32(3);
+    uint32_t base_lc = lctype & 0xFFFFu;
+    if ((lctype & 0x20000000u) != 0u) { /* LOCALE_RETURN_NUMBER */
+        uint32_t num = 0u;
+        switch (base_lc) {
+            case 0x0011u: num = 2u;    break; /* LOCALE_IDIGITS */
+            case 0x0012u: num = 1u;    break; /* LOCALE_ILZERO */
+            case 0x0019u: num = 2u;    break; /* LOCALE_ICURRDIGITS */
+            case 0x001Au: num = 2u;    break; /* LOCALE_IINTLCURRDIGITS */
+            case 0x1004u: num = 1252u; break; /* LOCALE_IDEFAULTANSICODEPAGE */
+            case 0x000Bu: num = 437u;  break; /* LOCALE_IDEFAULTCODEPAGE */
+            default:      num = 0u;    break;
+        }
+        if (cch == 0) { pe_stdcall_ret(2u, 16u); return; }
+        if (cch < 2 || !dst_va) {
+            skyrecom_set_last_error(122u); /* ERROR_INSUFFICIENT_BUFFER */
+            pe_stdcall_ret(0u, 16u);
+            return;
+        }
+        uint32_t* out32 = (uint32_t*)guest_to_host_checked(dst_va, 4u, 1);
+        if (out32) *out32 = num;
+        pe_stdcall_ret(2u, 16u);
+        return;
+    }
+    const char* s = "";
+    switch (base_lc) {
+        case 0x000Eu: s = ".";     break; /* LOCALE_SDECIMAL */
+        case 0x000Fu: s = ",";     break; /* LOCALE_STHOUSAND */
+        case 0x0010u: s = "3;0";   break; /* LOCALE_SGROUPING */
+        case 0x0014u: s = "$";     break; /* LOCALE_SCURRENCY */
+        case 0x0016u: s = ".";     break; /* LOCALE_SMONDECIMALSEP */
+        case 0x0017u: s = ",";     break; /* LOCALE_SMONTHOUSANDSEP */
+        case 0x0018u: s = "3;0";   break; /* LOCALE_SMONGROUPING */
+        case 0x0050u: s = "";      break; /* LOCALE_SPOSITIVESIGN */
+        case 0x0051u: s = "-";     break; /* LOCALE_SNEGATIVESIGN */
+        case 0x0059u: s = "en";    break; /* LOCALE_SISO639LANGNAME */
+        case 0x005Au: s = "US";    break; /* LOCALE_SISO3166CTRYNAME */
+        case 0x005Cu: s = "en-US"; break; /* LOCALE_SNAME */
+        case 0x1004u: s = "1252";  break; /* LOCALE_IDEFAULTANSICODEPAGE */
+        default:      s = "";      break;
+    }
+    int need = (int)strlen(s) + 1;
+    if (cch == 0) { pe_stdcall_ret((uint32_t)need, 16u); return; }
+    if (cch < need || !dst_va) {
+        skyrecom_set_last_error(122u);
+        pe_stdcall_ret(0u, 16u);
+        return;
+    }
+    uint16_t* dst = (uint16_t*)guest_to_host_checked(dst_va, (uint32_t)need * 2u, 1);
+    if (dst) ascii_to_w16(s, dst, (size_t)cch);
+    pe_stdcall_ret((uint32_t)need, 16u);
+}
+
+static void bridge_CompareStringEx(void) {
+    /* int CompareStringEx(lpLocaleName, dwCmpFlags, lpString1, cchCount1, lpString2, cchCount2,
+     *                     lpVersionInformation, lpReserved, lParam) — 9 args = 36 bytes */
+    uint32_t flags = pe_arg32(1);
+    uint32_t s1_va = pe_arg32(2);
+    int      n1    = (int)pe_arg32(3);
+    uint32_t s2_va = pe_arg32(4);
+    int      n2    = (int)pe_arg32(5);
+    const uint16_t* s1 = s1_va ? (const uint16_t*)guest_to_host_checked(s1_va, 2u, 0) : NULL;
+    const uint16_t* s2 = s2_va ? (const uint16_t*)guest_to_host_checked(s2_va, 2u, 0) : NULL;
+    if (!s1 || !s2) {
+        skyrecom_set_last_error(87u);
+        pe_stdcall_ret(0u, 36u);
+        return;
+    }
+    int len1 = 0, len2 = 0;
+    if (n1 < 0) { while (s1[len1] != 0u && len1 < 65536) len1++; }
+    else        { len1 = n1; }
+    if (n2 < 0) { while (s2[len2] != 0u && len2 < 65536) len2++; }
+    else        { len2 = n2; }
+    int nocase = ((flags & 0x00000011u) != 0u); /* NORM_IGNORECASE | LINGUISTIC_IGNORECASE */
+    int m = (len1 < len2) ? len1 : len2;
+    for (int i = 0; i < m; ++i) {
+        uint16_t c1 = s1[i], c2 = s2[i];
+        if (nocase) {
+            if (c1 >= 'A' && c1 <= 'Z') c1 = (uint16_t)(c1 + 32u);
+            if (c2 >= 'A' && c2 <= 'Z') c2 = (uint16_t)(c2 + 32u);
+        }
+        if (c1 < c2) { pe_stdcall_ret(1u, 36u); return; } /* CSTR_LESS_THAN */
+        if (c1 > c2) { pe_stdcall_ret(3u, 36u); return; } /* CSTR_GREATER_THAN */
+    }
+    if (len1 < len2)      pe_stdcall_ret(1u, 36u);
+    else if (len1 > len2) pe_stdcall_ret(3u, 36u);
+    else                  pe_stdcall_ret(2u, 36u); /* CSTR_EQUAL */
+}
+
+static void bridge_GetFileInformationByHandleEx(void) {
+    /* BOOL GetFileInformationByHandleEx(HANDLE hFile, FILE_INFO_BY_HANDLE_CLASS cls,
+     *                                   LPVOID lpFileInformation, DWORD dwBufferSize) */
+    HANDLE   h   = (HANDLE)(uintptr_t)pe_arg32(0);
+    uint32_t cls = pe_arg32(1);
+    uint32_t va  = pe_arg32(2);
+    uint32_t sz  = pe_arg32(3);
+    if (!va || sz == 0u || h == INVALID_HANDLE_VALUE || h == (HANDLE)0) {
+        skyrecom_set_last_error(6u); /* ERROR_INVALID_HANDLE */
+        pe_stdcall_ret(0u, 16u);
+        return;
+    }
+    uint8_t* dst = (uint8_t*)guest_to_host_checked(va, sz, 1);
+    if (!dst) {
+        skyrecom_set_last_error(87u);
+        pe_stdcall_ret(0u, 16u);
+        return;
+    }
+    int64_t fsize = 0;
+    skyrecom_get_file_size_ex(h, &fsize);
+    uint64_t ct = 0, at = 0, wt = 0;
+    skyrecom_get_file_time(h, &ct, &at, &wt);
+
+    if (cls == 0u) { /* FileBasicInfo (40 bytes) */
+        if (sz < 40u) { skyrecom_set_last_error(122u); pe_stdcall_ret(0u, 16u); return; }
+        memset(dst, 0, 40u);
+        memcpy(dst + 0,  &ct, 8u);
+        memcpy(dst + 8,  &at, 8u);
+        memcpy(dst + 16, &wt, 8u);
+        memcpy(dst + 24, &wt, 8u);
+        *(uint32_t*)(dst + 32) = FILE_ATTRIBUTE_NORMAL;
+        pe_stdcall_ret(1u, 16u);
+        return;
+    }
+    if (cls == 1u) { /* FileStandardInfo (24 bytes) */
+        if (sz < 24u) { skyrecom_set_last_error(122u); pe_stdcall_ret(0u, 16u); return; }
+        memset(dst, 0, 24u);
+        memcpy(dst + 0, &fsize, 8u);
+        memcpy(dst + 8, &fsize, 8u);
+        *(uint32_t*)(dst + 16) = 1u; /* NumberOfLinks */
+        dst[20] = 0u;                /* DeletePending */
+        dst[21] = 0u;                /* Directory */
+        pe_stdcall_ret(1u, 16u);
+        return;
+    }
+    if (cls == 9u) { /* FileAttributeTagInfo (8 bytes) */
+        if (sz < 8u) { skyrecom_set_last_error(122u); pe_stdcall_ret(0u, 16u); return; }
+        *(uint32_t*)(dst + 0) = FILE_ATTRIBUTE_NORMAL;
+        *(uint32_t*)(dst + 4) = 0u; /* ReparseTag = 0 (not a symlink) */
+        pe_stdcall_ret(1u, 16u);
+        return;
+    }
+    if (cls == 18u) { /* FileIdInfo (24 bytes) */
+        if (sz < 24u) { skyrecom_set_last_error(122u); pe_stdcall_ret(0u, 16u); return; }
+        memset(dst, 0, 24u);
+        uint64_t vol = 0x534B595245434F4DULL;
+        uint64_t fid = (uint64_t)(uintptr_t)h;
+        memcpy(dst + 0, &vol, 8u);
+        memcpy(dst + 8, &fid, 8u);
+        pe_stdcall_ret(1u, 16u);
+        return;
+    }
+    skyrecom_set_last_error(50u); /* ERROR_NOT_SUPPORTED */
+    pe_stdcall_ret(0u, 16u);
+}
+
+static void bridge_ShellExecuteW(void) {
+    /* HINSTANCE ShellExecuteW(hwnd, lpOperation, lpFile, lpParameters, lpDirectory, nShowCmd) — 6 args = 24 B */
+    char file_a[256];
+    const uint16_t* fw = (const uint16_t*)guest_to_host_checked(pe_arg32(2), 2u, 0);
+    w16_to_ascii(fw, file_a, sizeof(file_a));
+    fprintf(stderr, "[SKYRECOM:PE32] ShellExecuteW('%s') suppressed on Android\n", file_a);
+    pe_stdcall_ret(33u, 24u); /* >32 indicates success in Win32 ShellExecute */
+}
+
+/* VCRUNTIME140.dll bridges */
+static uint32_t vcrt_ensure_exc_va(void) {
+    uint32_t va = __atomic_load_n(&s_guest_vcrt_exc_va, __ATOMIC_ACQUIRE);
+    if (va == 0u) {
+        br_lock();
+        va = s_guest_vcrt_exc_va;
+        if (va == 0u) {
+            va = skyrecom_virtual_alloc(0u, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            if (va) {
+                void* p = guest_to_host_checked(va, 64u, 1);
+                if (p) memset(p, 0, 64u);
+            }
+            __atomic_store_n(&s_guest_vcrt_exc_va, va, __ATOMIC_RELEASE);
+        }
+        br_unlock();
+    }
+    return va;
+}
+
+static void vcrt_current_exception(void) {
+    pe_cdecl_ret(vcrt_ensure_exc_va());
+}
+
+static void vcrt_current_exception_context(void) {
+    uint32_t base = vcrt_ensure_exc_va();
+    pe_cdecl_ret(base ? (base + 4u) : 0u);
+}
+
+static void vcrt_CxxThrowException(void) {
+    /* void __stdcall _CxxThrowException(void* pExceptionObject, _ThrowInfo* pThrowInfo) */
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    uint32_t obj_va  = pe_arg32(0);
+    uint32_t ti_va   = pe_arg32(1);
+    uint32_t argv_va = (SKYRECOM_REG_ESP(ctx) - 1088u) & ~15u;
+    uint32_t* av = (uint32_t*)guest_to_host_checked(argv_va, 12u, 1);
+    if (av) {
+        av[0] = 0x19930520u; /* EH_MAGIC_NUMBER1 */
+        av[1] = obj_va;
+        av[2] = ti_va;
+    }
+    int seh_rc = skyrecom_x86_vm_seh_raise(0xE06D7363u, 1u, 3u, argv_va);
+    if (seh_rc != 0) return;
+    fprintf(stderr, "[SKYRECOM:PE32] Unhandled _CxxThrowException(obj=0x%08X, ti=0x%08X)\n", obj_va, ti_va);
+    pe_stdcall_ret(0u, 8u);
+}
+
+static void vcrt_std_exception_copy(void) {
+    /* void __cdecl __std_exception_copy(const __std_exception_data* from, __std_exception_data* to) */
+    const uint32_t* src = (const uint32_t*)guest_to_host_checked(pe_arg32(0), 8u, 0);
+    uint32_t*       dst = (uint32_t*)guest_to_host_checked(pe_arg32(1), 8u, 1);
+    if (src && dst) {
+        uint32_t what_va = src[0];
+        uint8_t  do_free = (uint8_t)(src[1] & 0xFFu);
+        dst[0] = 0u;
+        dst[1] = 0u;
+        if (do_free && what_va) {
+            const char* s = (const char*)guest_to_host_checked(what_va, 1u, 0);
+            if (s) {
+                size_t len = strlen(s) + 1u;
+                uint32_t cp = skyrecom_heap_alloc(SKYRECOM_PROCESS_HEAP_HANDLE, 0u, (uint32_t)len);
+                if (cp) {
+                    char* cdst = (char*)guest_to_host_checked(cp, (uint32_t)len, 1);
+                    if (cdst) memcpy(cdst, s, len);
+                    dst[0] = cp;
+                    dst[1] = 1u;
+                }
+            }
+        } else {
+            dst[0] = what_va;
+            dst[1] = 0u;
+        }
+    }
+    pe_cdecl_ret(0u);
+}
+
+static void vcrt_std_exception_destroy(void) {
+    /* void __cdecl __std_exception_destroy(__std_exception_data* data) */
+    uint32_t* data = (uint32_t*)guest_to_host_checked(pe_arg32(0), 8u, 1);
+    if (data) {
+        if ((data[1] & 0xFFu) && data[0]) {
+            skyrecom_heap_free(SKYRECOM_PROCESS_HEAP_HANDLE, 0u, data[0]);
+        }
+        data[0] = 0u;
+        data[1] = 0u;
+    }
+    pe_cdecl_ret(0u);
+}
+
+static void vcrt_std_type_info_destroy_list(void) {
+    uint32_t* root = (uint32_t*)guest_to_host_checked(pe_arg32(0), 4u, 1);
+    if (root) *root = 0u;
+    pe_cdecl_ret(0u);
+}
+
+static void vcrt_CxxFrameHandler3(void) {
+    pe_cdecl_ret(1u); /* ExceptionContinueSearch */
+}
+
+static void vcrt_except_handler4_common(void) {
+    pe_cdecl_ret(1u); /* ExceptionContinueSearch */
+}
+
+static void vcrt_std_terminate(void) {
+    fprintf(stderr, "[SKYRECOM:PE32] Guest plugin called terminate/__std_terminate()\n");
+    pe_cdecl_ret(0u);
+}
+
+/* api-ms-win-crt-math-l1-1-0.dll: MSVC x86-32 SSE2 & x87 compiler intrinsics */
+static void ucrt_libm_sse2_cos_precise(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    ctx->xmm[0].f64[0] = cos(ctx->xmm[0].f64[0]);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void ucrt_libm_sse2_sin_precise(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    ctx->xmm[0].f64[0] = sin(ctx->xmm[0].f64[0]);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void ucrt_libm_sse2_sqrt_precise(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    ctx->xmm[0].f64[0] = sqrt(ctx->xmm[0].f64[0]);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void ucrt_libm_sse2_acos_precise(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    ctx->xmm[0].f64[0] = acos(ctx->xmm[0].f64[0]);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void ucrt_libm_sse2_log_precise(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    ctx->xmm[0].f64[0] = log(ctx->xmm[0].f64[0]);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void ucrt_libm_sse2_pow_precise(void) {
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    ctx->xmm[0].f64[0] = pow(ctx->xmm[0].f64[0], ctx->xmm[1].f64[0]);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void ucrt_CIfmod(void) {
+    /* MSVC x86-32 x87 intrinsic: ST(1)=x, ST(0)=y -> pop 1 -> ST(0)=fmod(x, y) */
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    double y = ctx->st[ctx->fp_top & 7];
+    double x = ctx->st[(ctx->fp_top + 1) & 7];
+    ctx->fp_top = (ctx->fp_top + 1) & 7;
+    ctx->st[ctx->fp_top] = fmod(x, y);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+static void ucrt_CIatan2(void) {
+    /* MSVC x86-32 x87 intrinsic: ST(1)=y, ST(0)=x -> pop 1 -> ST(0)=atan2(y, x) */
+    SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
+    double x = ctx->st[ctx->fp_top & 7];
+    double y = ctx->st[(ctx->fp_top + 1) & 7];
+    ctx->fp_top = (ctx->fp_top + 1) & 7;
+    ctx->st[ctx->fp_top] = atan2(y, x);
+    SKYRECOM_REG_ESP(ctx) += 4u;
+}
+
+/* api-ms-win-crt-stdio-l1-1-0.dll: UCRT common stdio + _wfopen */
+static void ucrt_acrt_iob_func(void) {
+    uint32_t ix = pe_arg32(0);
+    if (ix >= 3u) ix = 2u;
+    uint32_t base = crt_ensure_iob_base();
+    pe_cdecl_ret(base ? (base + ix * SKYRECOM_CRT_FILE_STRIDE) : 0u);
+}
+
+static void ucrt_wfopen(void) {
+    char path[1024], mode[32];
+    const uint16_t* wp = (const uint16_t*)guest_to_host_checked(pe_arg32(0), 2u, 0);
+    const uint16_t* wm = (const uint16_t*)guest_to_host_checked(pe_arg32(1), 2u, 0);
+    if (!wp || !wm) { pe_cdecl_ret(0u); return; }
+    w16_to_ascii(wp, path, sizeof(path));
+    w16_to_ascii(wm, mode, sizeof(mode));
+    char host_path[1024];
+    const char* open_path = (skyrecom_vfs_resolve_path(path, host_path, sizeof(host_path)) == 0) ? host_path : path;
+    FILE* f = fopen(open_path, mode);
+    if (!f) { pe_cdecl_ret(0u); return; }
+    uint32_t base = crt_ensure_iob_base();
+    uint32_t ret_va = 0u;
+    br_lock();
+    for (uint32_t i = 3u; i < SKYRECOM_CRT_FILE_SLOTS; ++i) {
+        if (!s_crt_files[i]) {
+            s_crt_files[i] = f;
+            ret_va = base + i * SKYRECOM_CRT_FILE_STRIDE;
+            break;
+        }
+    }
+    br_unlock();
+    if (!ret_va) fclose(f);
+    pe_cdecl_ret(ret_va);
+}
+
+static void ucrt_stdio_common_vsprintf(void) {
+    /* int __stdio_common_vsprintf(u64 opts [0..1], char* buf [2], size_t cnt [3],
+     *                             const char* fmt [4], _locale_t loc [5], va_list va [6]) */
+    uint32_t dst_va = pe_arg32(2);
+    uint32_t cap    = pe_arg32(3);
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(4), 1u, 0);
+    uint32_t va_va  = pe_arg32(6);
+    if (!fmt) { pe_cdecl_ret((uint32_t)-1); return; }
+    char* dst = (dst_va && cap > 0u) ? (char*)guest_to_host_checked(dst_va, cap, 1) : NULL;
+    int n = pe_format_guest(dst, dst ? cap : 0u, fmt, va_va);
+    pe_cdecl_ret((uint32_t)n);
+}
+
+static void ucrt_stdio_common_vfprintf(void) {
+    /* int __stdio_common_vfprintf(u64 opts [0..1], FILE* stream [2],
+     *                             const char* fmt [3], _locale_t loc [4], va_list va [5]) */
+    FILE* f = crt_resolve_file(pe_arg32(2));
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(3), 1u, 0);
+    uint32_t va_va  = pe_arg32(5);
+    char buf[1024];
+    int n = fmt ? pe_format_guest(buf, sizeof(buf), fmt, va_va) : 0;
+    if (f && n > 0) fwrite(buf, 1u, (size_t)(n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1), f);
+    pe_cdecl_ret((uint32_t)n);
+}
+
+static int pe_sscanf_guest(const char* src, size_t max_len, const char* fmt, uint32_t va_va) {
+    if (!src || !fmt) return -1;
+    const char* s = src;
+    const char* s_end = (max_len == (size_t)-1 || max_len > 0x1000000u) ? NULL : (src + max_len);
+    const char* f = fmt;
+    uint32_t cur_va = va_va;
+    int assigned = 0;
+
+    while (*f) {
+        if (isspace((unsigned char)*f)) {
+            while (isspace((unsigned char)*f)) f++;
+            while ((!s_end || s < s_end) && isspace((unsigned char)*s)) s++;
+            continue;
+        }
+        if (*f != '%') {
+            if ((s_end && s >= s_end) || *s == '\0' || *s != *f) break;
+            s++; f++;
+            continue;
+        }
+        f++;
+        if (*f == '%') {
+            if ((s_end && s >= s_end) || *s != '%') break;
+            s++; f++;
+            continue;
+        }
+        int suppress = 0;
+        if (*f == '*') { suppress = 1; f++; }
+        int width = 0;
+        while (*f >= '0' && *f <= '9') { width = width * 10 + (*f - '0'); f++; }
+        int len_mod = 0; /* -2=hh, -1=h, 0=default, 1=l, 2=ll */
+        if (*f == 'h') { f++; if (*f == 'h') { len_mod = -2; f++; } else len_mod = -1; }
+        else if (*f == 'l') { f++; if (*f == 'l') { len_mod = 2; f++; } else len_mod = 1; }
+        else if (*f == 'I' && f[1] == '6' && f[2] == '4') { len_mod = 2; f += 3; }
+        else if (*f == 'z') { f++; }
+
+        char conv = *f ? *f++ : '\0';
+        if (conv == '\0') break;
+
+        if (conv == 'n') {
+            if (!suppress) {
+                const uint32_t* ap = (const uint32_t*)guest_to_host_checked(cur_va, 4u, 0);
+                uint32_t out_va = ap ? *ap : 0u; cur_va += 4u;
+                int32_t* out = out_va ? (int32_t*)guest_to_host_checked(out_va, 4u, 1) : NULL;
+                if (out) *out = (int32_t)(s - src);
+            }
+            continue;
+        }
+
+        if (conv != 'c' && conv != '[') {
+            while ((!s_end || s < s_end) && isspace((unsigned char)*s)) s++;
+        }
+        if ((s_end && s >= s_end) || *s == '\0') {
+            return (assigned == 0) ? -1 : assigned;
+        }
+
+        uint32_t out_va = 0u;
+        if (!suppress) {
+            const uint32_t* ap = (const uint32_t*)guest_to_host_checked(cur_va, 4u, 0);
+            out_va = ap ? *ap : 0u;
+            cur_va += 4u;
+        }
+
+        if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
+            char tmp[128];
+            int k = 0;
+            int lim = (width > 0 && width < 127) ? width : 127;
+            if (k < lim && (!s_end || s + k < s_end) && (s[k] == '+' || s[k] == '-')) { tmp[k] = s[k]; k++; }
+            while (k < lim && (!s_end || s + k < s_end) && s[k] != '\0') {
+                unsigned char c = (unsigned char)s[k];
+                int ok = isdigit(c) || ((conv == 'x' || conv == 'X' || conv == 'i') && (isxdigit(c) || c == 'x' || c == 'X'));
+                if (!ok) break;
+                tmp[k++] = (char)c;
+            }
+            tmp[k] = '\0';
+            if (k == 0) break;
+            int base = (conv == 'x' || conv == 'X') ? 16 : (conv == 'o' ? 8 : (conv == 'i' ? 0 : 10));
+            char* ep = NULL;
+            if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
+                unsigned long long v = strtoull(tmp, &ep, base);
+                if (ep == tmp) break;
+                s += (ep - tmp);
+                if (!suppress && out_va) {
+                    if (len_mod == 2)      { uint64_t* o = (uint64_t*)guest_to_host_checked(out_va, 8u, 1); if (o) *o = (uint64_t)v; }
+                    else if (len_mod == -1){ uint16_t* o = (uint16_t*)guest_to_host_checked(out_va, 2u, 1); if (o) *o = (uint16_t)v; }
+                    else if (len_mod == -2){ uint8_t*  o = (uint8_t*) guest_to_host_checked(out_va, 1u, 1); if (o) *o = (uint8_t)v; }
+                    else                   { uint32_t* o = (uint32_t*)guest_to_host_checked(out_va, 4u, 1); if (o) *o = (uint32_t)v; }
+                    assigned++;
+                }
+            } else {
+                long long v = strtoll(tmp, &ep, base);
+                if (ep == tmp) break;
+                s += (ep - tmp);
+                if (!suppress && out_va) {
+                    if (len_mod == 2)      { int64_t* o = (int64_t*)guest_to_host_checked(out_va, 8u, 1); if (o) *o = (int64_t)v; }
+                    else if (len_mod == -1){ int16_t* o = (int16_t*)guest_to_host_checked(out_va, 2u, 1); if (o) *o = (int16_t)v; }
+                    else if (len_mod == -2){ int8_t*  o = (int8_t*) guest_to_host_checked(out_va, 1u, 1); if (o) *o = (int8_t)v; }
+                    else                   { int32_t* o = (int32_t*)guest_to_host_checked(out_va, 4u, 1); if (o) *o = (int32_t)v; }
+                    assigned++;
+                }
+            }
+        } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') {
+            char tmp[128];
+            int k = 0;
+            int lim = (width > 0 && width < 127) ? width : 127;
+            while (k < lim && (!s_end || s + k < s_end) && s[k] != '\0' && !isspace((unsigned char)s[k])) {
+                tmp[k] = s[k];
+                k++;
+            }
+            tmp[k] = '\0';
+            char* ep = NULL;
+            double dv = strtod(tmp, &ep);
+            if (ep == tmp) break;
+            s += (ep - tmp);
+            if (!suppress && out_va) {
+                if (len_mod >= 1) { double* o = (double*)guest_to_host_checked(out_va, 8u, 1); if (o) *o = dv; }
+                else              { float*  o = (float*) guest_to_host_checked(out_va, 4u, 1); if (o) *o = (float)dv; }
+                assigned++;
+            }
+        } else if (conv == 's') {
+            int lim = (width > 0) ? width : 4095;
+            char* o = (!suppress && out_va) ? (char*)guest_to_host_checked(out_va, 1u, 1) : NULL;
+            int k = 0;
+            while (k < lim && (!s_end || s < s_end) && *s != '\0' && !isspace((unsigned char)*s)) {
+                if (o) o[k] = *s;
+                s++; k++;
+            }
+            if (k == 0) break;
+            if (o) o[k] = '\0';
+            if (!suppress) assigned++;
+        } else if (conv == 'c') {
+            int lim = (width > 0) ? width : 1;
+            char* o = (!suppress && out_va) ? (char*)guest_to_host_checked(out_va, (uint32_t)lim, 1) : NULL;
+            int k = 0;
+            while (k < lim && (!s_end || s < s_end) && *s != '\0') {
+                if (o) o[k] = *s;
+                s++; k++;
+            }
+            if (k < lim) break;
+            if (!suppress) assigned++;
+        } else if (conv == '[') {
+            int neg = 0;
+            if (*f == '^') { neg = 1; f++; }
+            uint8_t set[256];
+            memset(set, 0, sizeof(set));
+            if (*f == ']') { set[(unsigned char)']'] = 1; f++; }
+            while (*f && *f != ']') {
+                if (f[1] == '-' && f[2] && f[2] != ']') {
+                    unsigned char a = (unsigned char)f[0], b = (unsigned char)f[2];
+                    for (unsigned c = a; c <= b; ++c) set[c] = 1;
+                    f += 3;
+                } else {
+                    set[(unsigned char)*f++] = 1;
+                }
+            }
+            if (*f == ']') f++;
+            int lim = (width > 0) ? width : 4095;
+            char* o = (!suppress && out_va) ? (char*)guest_to_host_checked(out_va, 1u, 1) : NULL;
+            int k = 0;
+            while (k < lim && (!s_end || s < s_end) && *s != '\0') {
+                int in = set[(unsigned char)*s] ? 1 : 0;
+                if (neg ? in : !in) break;
+                if (o) o[k] = *s;
+                s++; k++;
+            }
+            if (k == 0) break;
+            if (o) o[k] = '\0';
+            if (!suppress) assigned++;
+        } else {
+            break;
+        }
+    }
+    return assigned;
+}
+
+static void ucrt_stdio_common_vsscanf(void) {
+    /* int __stdio_common_vsscanf(u64 opts [0..1], const char* buf [2], size_t cnt [3],
+     *                            const char* fmt [4], _locale_t loc [5], va_list va [6]) */
+    const char* buf = (const char*)guest_to_host_checked(pe_arg32(2), 1u, 0);
+    uint32_t    cnt = pe_arg32(3);
+    const char* fmt = (const char*)guest_to_host_checked(pe_arg32(4), 1u, 0);
+    uint32_t    va  = pe_arg32(6);
+    int n = pe_sscanf_guest(buf, (cnt == 0xFFFFFFFFu) ? (size_t)-1 : (size_t)cnt, fmt, va);
+    pe_cdecl_ret((uint32_t)n);
+}
+
+/* api-ms-win-crt-runtime/string/utility/heap bridges */
+static void ucrt_initialize_onexit_table(void) {
+    uint32_t* tbl = (uint32_t*)guest_to_host_checked(pe_arg32(0), 12u, 1);
+    if (tbl) { tbl[0] = 0u; tbl[1] = 0u; tbl[2] = 0u; }
+    pe_cdecl_ret(0u);
+}
+static void ucrt_register_onexit_function(void) { pe_cdecl_ret(0u); }
+static void ucrt_execute_onexit_table(void)     { pe_cdecl_ret(0u); }
+static void ucrt_crt_atexit(void)               { pe_cdecl_ret(0u); }
+static void ucrt_seh_filter_dll(void)           { pe_cdecl_ret(0u); } /* EXCEPTION_CONTINUE_SEARCH */
+static void ucrt_callnewh(void)                 { pe_cdecl_ret(0u); }
+
+static void ucrt_strcpy_s(void) {
+    /* errno_t strcpy_s(char* dst, rsize_t dst_sz, const char* src) */
+    uint32_t dst_va = pe_arg32(0);
+    uint32_t dst_sz = pe_arg32(1);
+    const char* src = (const char*)guest_to_host_checked(pe_arg32(2), 1u, 0);
+    char* dst = (dst_va && dst_sz > 0u) ? (char*)guest_to_host_checked(dst_va, dst_sz, 1) : NULL;
+    if (!dst || dst_sz == 0u) { pe_cdecl_ret(22u); return; } /* EINVAL */
+    if (!src) { dst[0] = '\0'; pe_cdecl_ret(22u); return; }
+    size_t len = strlen(src);
+    if (len + 1u > (size_t)dst_sz) {
+        dst[0] = '\0';
+        pe_cdecl_ret(34u); /* ERANGE */
+        return;
+    }
+    memcpy(dst, src, len + 1u);
+    pe_cdecl_ret(0u);
+}
+
+static void qsort_swap_bytes(uint8_t* a, uint8_t* b, uint32_t sz) {
+    if (a == b) return;
+    uint8_t tmp[256];
+    uint32_t off = 0u;
+    while (off < sz) {
+        uint32_t chunk = (sz - off > sizeof(tmp)) ? (uint32_t)sizeof(tmp) : (sz - off);
+        memcpy(tmp, a + off, chunk);
+        memcpy(a + off, b + off, chunk);
+        memcpy(b + off, tmp, chunk);
+        off += chunk;
+    }
+}
+
+static int qsort_call_guest_cmp(uint32_t cmp_va, uint32_t va_a, uint32_t va_b) {
+    uint32_t args[2] = { va_a, va_b };
+    uint32_t out_eax = 0u;
+    if (skyrecom_x86_vm_call_cdecl(cmp_va, 2u, args, &out_eax) != 0) return 0;
+    return (int32_t)out_eax;
+}
+
+static void ucrt_qsort(void) {
+    /* void __cdecl qsort(void* base, size_t num, size_t size, int (__cdecl *compar)(const void*, const void*)) */
+    uint32_t base_va = pe_arg32(0);
+    uint32_t num     = pe_arg32(1);
+    uint32_t sz      = pe_arg32(2);
+    uint32_t cmp_va  = pe_arg32(3);
+    if (base_va == 0u || num <= 1u || sz == 0u || cmp_va < SKYRECOM_MIN_VALID_VA) {
+        pe_cdecl_ret(0u);
+        return;
+    }
+    uint64_t total = (uint64_t)num * (uint64_t)sz;
+    if (total > 0x40000000ULL) { pe_cdecl_ret(0u); return; }
+    uint8_t* base = (uint8_t*)guest_to_host_checked(base_va, (uint32_t)total, 1);
+    if (!base) { pe_cdecl_ret(0u); return; }
+
+    /* Iterative in-place heapsort: O(N log N) worst-case, O(1) stack, re-entrant safe */
+    for (int64_t start = (int64_t)(num / 2u) - 1; start >= 0; --start) {
+        uint32_t root = (uint32_t)start;
+        while (root * 2u + 1u < num) {
+            uint32_t child = root * 2u + 1u;
+            uint32_t sw = root;
+            if (qsort_call_guest_cmp(cmp_va, base_va + sw * sz, base_va + child * sz) < 0) sw = child;
+            if (child + 1u < num && qsort_call_guest_cmp(cmp_va, base_va + sw * sz, base_va + (child + 1u) * sz) < 0) {
+                sw = child + 1u;
+            }
+            if (sw == root) break;
+            qsort_swap_bytes(base + root * sz, base + sw * sz, sz);
+            root = sw;
+        }
+    }
+    for (uint32_t end = num - 1u; end > 0u; --end) {
+        qsort_swap_bytes(base, base + end * sz, sz);
+        uint32_t root = 0u;
+        while (root * 2u + 1u < end) {
+            uint32_t child = root * 2u + 1u;
+            uint32_t sw = root;
+            if (qsort_call_guest_cmp(cmp_va, base_va + sw * sz, base_va + child * sz) < 0) sw = child;
+            if (child + 1u < end && qsort_call_guest_cmp(cmp_va, base_va + sw * sz, base_va + (child + 1u) * sz) < 0) {
+                sw = child + 1u;
+            }
+            if (sw == root) break;
+            qsort_swap_bytes(base + root * sz, base + sw * sz, sz);
+            root = sw;
+        }
+    }
+    pe_cdecl_ret(0u);
+}
+
 /* Offline WinSock 1.1 / WSOCK32.dll stubs (Havok Visual Debugger in HDT) */
 static void wsock_ret_err_4(void)  { pe_stdcall_ret(0xFFFFFFFFu, 4u); }
 static void wsock_ret_err_8(void)  { pe_stdcall_ret(0xFFFFFFFFu, 8u); }
@@ -4123,6 +5629,13 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "ImmSetCandidateWindow",         bridge_ImmSetCandidateWindow },
     { "ImmSetCompositionWindow",       bridge_ImmSetCompositionWindow },
     { "ImmReleaseContext",             bridge_ImmReleaseContext },
+    /* SKSE Plugin Compatibility Wave 5 (Issue #7: MinGW/GCC KERNEL32 + msvcrt.dll) */
+    { "AddVectoredExceptionHandler",   bridge_AddVectoredExceptionHandler },
+    { "RemoveVectoredExceptionHandler",bridge_RemoveVectoredExceptionHandler },
+    { "GetHandleInformation",          bridge_GetHandleInformation },
+    { "IsDBCSLeadByteEx",              bridge_IsDBCSLeadByteEx },
+    { "GetThreadErrorMode",            bridge_GetThreadErrorMode },
+    { "SetThreadErrorMode",            bridge_SetThreadErrorMode },
     /* Core __cdecl CRT / UCRT */
     { "malloc",                        crt_malloc },
     { "calloc",                        crt_calloc },
@@ -4183,10 +5696,170 @@ static const pe_bridge_entry_t s_pe_ext_bridges[] = {
     { "fmod",                          crt_fmod },
     { "_ftol2",                        crt_ftol2 },
     { "_ftol2_sse",                    crt_ftol2 },
+    /* Wave 5 MinGW-w64 / GCC msvcrt.dll CRT expansion (Issue #7) */
+    { "strncat",                       crt_strncat },
+    { "strcspn",                       crt_strcspn },
+    { "strspn",                        crt_strspn },
+    { "strpbrk",                       crt_strpbrk },
+    { "wcscpy",                        crt_wcscpy },
+    { "wcsncpy",                       crt_wcsncpy },
+    { "wcscat",                        crt_wcscat },
+    { "wcsncat",                       crt_wcsncat },
+    { "wcscmp",                        crt_wcscmp },
+    { "wcsncmp",                       crt_wcsncmp },
+    { "wcschr",                        crt_wcschr },
+    { "wcsrchr",                       crt_wcsrchr },
+    { "isalpha",                       crt_isalpha },
+    { "isdigit",                       crt_isdigit },
+    { "isalnum",                       crt_isalnum },
+    { "isspace",                       crt_isspace },
+    { "isupper",                       crt_isupper },
+    { "islower",                       crt_islower },
+    { "isxdigit",                      crt_isxdigit },
+    { "ispunct",                       crt_ispunct },
+    { "isprint",                       crt_isprint },
+    { "iscntrl",                       crt_iscntrl },
+    { "isgraph",                       crt_isgraph },
+    { "tolower",                       crt_tolower },
+    { "toupper",                       crt_toupper },
+    { "abs",                           crt_abs },
+    { "labs",                          crt_abs },
+    { "rand",                          crt_rand },
+    { "srand",                         crt_srand },
+    { "atof",                          crt_atof },
+    { "strtof",                        crt_atof },
+    { "strtoll",                       crt_strtoll },
+    { "_strtoi64",                     crt_strtoll },
+    { "strtoull",                      crt_strtoull },
+    { "_strtoui64",                    crt_strtoull },
+    { "sprintf",                       crt_sprintf },
+    { "_snprintf",                     crt_snprintf },
+    { "snprintf",                      crt_snprintf },
+    { "vsprintf",                      crt_vsprintf },
+    { "vsnprintf",                     crt_vsnprintf },
+    { "_vsnprintf",                    crt_vsnprintf },
+    { "__iob_func",                    crt_iob_func },
+    { "fopen",                         crt_fopen },
+    { "fclose",                        crt_fclose },
+    { "fread",                         crt_fread },
+    { "fwrite",                        crt_fwrite },
+    { "fseek",                         crt_fseek },
+    { "ftell",                         crt_ftell },
+    { "feof",                          crt_feof },
+    { "ferror",                        crt_ferror },
+    { "clearerr",                      crt_clearerr },
+    { "fflush",                        crt_fflush },
+    { "setvbuf",                       crt_noop_zero },
+    { "fgets",                         crt_fgets },
+    { "fgetc",                         crt_fgetc },
+    { "getc",                          crt_fgetc },
+    { "ungetc",                        crt_ungetc },
+    { "fputs",                         crt_fputs },
+    { "fputc",                         crt_fputc },
+    { "putc",                          crt_fputc },
+    { "puts",                          crt_puts },
+    { "putchar",                       crt_putchar },
+    { "fprintf",                       crt_fprintf },
+    { "vfprintf",                      crt_vfprintf },
+    { "printf",                        crt_printf },
+    { "vprintf",                       crt_vprintf },
+    { "setlocale",                     crt_setlocale },
+    { "localeconv",                    crt_localeconv },
+    { "strerror",                      crt_strerror },
+    { "___mb_cur_max_func",            crt_mb_cur_max },
+    { "__p__fmode",                    crt_p_fmode },
+    { "__p__commode",                  crt_p_commode },
+    { "signal",                        crt_signal },
+    { "raise",                         crt_noop_zero },
+    { "abort",                         crt_abort },
+    { "_amsg_exit",                    crt_abort },
+    { "_exit",                         crt_noop_zero },
+    { "exit",                          crt_noop_zero },
+    { "_cexit",                        crt_noop_zero },
+    { "_c_exit",                       crt_noop_zero },
+    { "_fpreset",                      crt_noop_zero },
+    { "__set_app_type",                crt_noop_zero },
+    { "__setusermatherr",              crt_noop_zero },
+    { "_beginthreadex",                crt_beginthreadex },
+    { "_endthreadex",                  crt_endthreadex },
+    { "_setjmp3",                      crt_setjmp3 },
+    { "_setjmp",                       crt_setjmp3 },
+    { "longjmp",                       crt_longjmp },
+    { "_ultoa",                        crt_ultoa },
+    { "_ltoa",                         crt_ltoa },
+    { "_itoa",                         crt_ltoa },
+    { "_strdup",                       crt_strdup },
+    { "strdup",                        crt_strdup },
+    { "_read",                         crt_posix_read },
+    { "_write",                        crt_posix_write },
+    { "_close",                        crt_posix_close },
+    { "_set_invalid_parameter_handler",crt_noop_zero },
+    { "time",                          crt_time32 },
+    { "_time32",                       crt_time32 },
+    { "_time64",                       crt_time64 },
+    { "clock",                         crt_clock },
+    { "ldexp",                         crt_ldexp },
+    { "sinh",                          crt_sinh },
+    { "cosh",                          crt_cosh },
+    { "tanh",                          crt_tanh },
+    { "hypot",                         crt_hypot },
+    { "_hypot",                        crt_hypot },
+    { "_finite",                       crt_finite },
+    { "_isnan",                        crt_isnan },
+    { "sinf",                          crt_sinf },
+    { "cosf",                          crt_cosf },
+    { "tanf",                          crt_tanf },
+    { "sqrtf",                         crt_sqrtf },
+    { "fabsf",                         crt_fabsf },
+    { "floorf",                        crt_floorf },
+    { "ceilf",                         crt_ceilf },
+    { "fmodf",                         crt_fmodf },
+    { "powf",                          crt_powf },
+    { "atan2f",                        crt_atan2f },
+    /* Wave 6 SKSE Plugin Expansion: Modern MSVC /MD (UCRT + VCRUNTIME140) & Win32 */
+    { "GetLocaleInfoEx",               bridge_GetLocaleInfoEx },
+    { "CompareStringEx",               bridge_CompareStringEx },
+    { "GetFileInformationByHandleEx",  bridge_GetFileInformationByHandleEx },
+    { "LoadCursorW",                   bridge_LoadCursorA },
+    { "ShellExecuteW",                 bridge_ShellExecuteW },
+    { "_CxxThrowException",            vcrt_CxxThrowException },
+    { "__std_exception_copy",          vcrt_std_exception_copy },
+    { "__std_exception_destroy",       vcrt_std_exception_destroy },
+    { "__std_type_info_destroy_list",  vcrt_std_type_info_destroy_list },
+    { "__CxxFrameHandler3",            vcrt_CxxFrameHandler3 },
+    { "_except_handler4_common",       vcrt_except_handler4_common },
+    { "__std_terminate",               vcrt_std_terminate },
+    { "__current_exception",           vcrt_current_exception },
+    { "__current_exception_context",   vcrt_current_exception_context },
+    { "_libm_sse2_cos_precise",        ucrt_libm_sse2_cos_precise },
+    { "_libm_sse2_sin_precise",        ucrt_libm_sse2_sin_precise },
+    { "_libm_sse2_sqrt_precise",       ucrt_libm_sse2_sqrt_precise },
+    { "_libm_sse2_acos_precise",       ucrt_libm_sse2_acos_precise },
+    { "_libm_sse2_log_precise",        ucrt_libm_sse2_log_precise },
+    { "_libm_sse2_pow_precise",        ucrt_libm_sse2_pow_precise },
+    { "_CIfmod",                       ucrt_CIfmod },
+    { "_CIatan2",                      ucrt_CIatan2 },
+    { "__acrt_iob_func",               ucrt_acrt_iob_func },
+    { "_wfopen",                       ucrt_wfopen },
+    { "__stdio_common_vsprintf",       ucrt_stdio_common_vsprintf },
+    { "__stdio_common_vsprintf_s",     ucrt_stdio_common_vsprintf },
+    { "__stdio_common_vfprintf",       ucrt_stdio_common_vfprintf },
+    { "__stdio_common_vsscanf",        ucrt_stdio_common_vsscanf },
+    { "_initialize_onexit_table",      ucrt_initialize_onexit_table },
+    { "_register_onexit_function",     ucrt_register_onexit_function },
+    { "_execute_onexit_table",         ucrt_execute_onexit_table },
+    { "_crt_atexit",                   ucrt_crt_atexit },
+    { "_seh_filter_dll",               ucrt_seh_filter_dll },
+    { "_configure_narrow_argv",        crt_noop_zero },
+    { "_initialize_narrow_environment",crt_noop_zero },
+    { "terminate",                     vcrt_std_terminate },
+    { "strcpy_s",                      ucrt_strcpy_s },
+    { "qsort",                         ucrt_qsort },
+    { "_callnewh",                     ucrt_callnewh },
 };
 
 /* O(1) open-addressed FNV-1a lookup index for s_pe_ext_bridges (built once lazily, 0 runtime lock) */
-#define PE_EXT_HASH_CAP 1024u
+#define PE_EXT_HASH_CAP 2048u
 static int16_t s_pe_ext_hash[PE_EXT_HASH_CAP];
 static int     s_pe_ext_hash_ready = 0;
 
@@ -4267,6 +5940,18 @@ int skyrecom_win32_pe_bridges_init(void) {
     memset(s_unbridged_labels, 0, sizeof(s_unbridged_labels));
     s_unbridged_count = 0u;
     s_guest_errno_va = 0u;
+    s_guest_iob_va = 0u;
+    s_guest_mb_cur_max_va = 0u;
+    s_guest_pctype_ptr_va = 0u;
+    s_guest_locale_va = 0u;
+    s_guest_fmode_va = 0u;
+    s_guest_commode_va = 0u;
+    s_guest_c_str_va = 0u;
+    s_guest_dot_va = 0u;
+    s_guest_empty_va = 0u;
+    s_guest_vcrt_exc_va = 0u;
+    memset(s_veh_handlers, 0, sizeof(s_veh_handlers));
+    memset(s_crt_files, 0, sizeof(s_crt_files));
     s_guest_cmdline_w_va = 0u;
     s_clip_guest_va = 0u;
     br_unlock();
@@ -4279,6 +5964,11 @@ void skyrecom_win32_pe_bridges_cleanup(void) {
 
 uint32_t skyrecom_win32_resolve_import_va(const char* dll_name, const char* proc_name,
                                           uint16_t ordinal, int alloc_unbridged) {
+    /* 0. Check imported CRT data symbols FIRST (must point to readable guest RAM, NOT function thunks!) */
+    if (proc_name && *proc_name) {
+        uint32_t data_va = crt_resolve_data_import_va(proc_name);
+        if (data_va != 0u) return data_va;
+    }
     recomp_func_t br = NULL;
     if (proc_name && *proc_name) {
         /* 1. Check extended PE/CRT bridges first (allows wide/CRT overrides) */

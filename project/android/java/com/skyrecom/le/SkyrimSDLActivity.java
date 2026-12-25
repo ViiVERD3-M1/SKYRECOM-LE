@@ -890,6 +890,7 @@ public class SkyrimSDLActivity extends SDLActivity {
                 LargeFontAssetPatcher.prepareLargeFonts(gRoot, largeFontLvl);
             }
             try { nativeSetLargeFonts(largeFontLvl > 0); } catch (Throwable ignored) {}
+            KhaosMobileUiAdapter.prepareIfInstalled(gRoot);
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         /* Prevent Android soft keyboard from resizing or distorting the Vulkan/MALVYR 9 surface */

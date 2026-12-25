@@ -46,7 +46,7 @@ public final class ModManager {
         "meshes", "textures", "scripts", "interface", "sound", "music", "seq",
         "skse", "strings", "lodsettings", "grass", "shadersfx", "video", "menus",
         "facegen", "dialogueviews", "calientetools", "source", "docs", "tools",
-        "netscriptframework", "nemesis_engine", "skyproc patchers", "distantlod"
+        "netscriptframework", "nemesis_engine", "pandora_engine", "skyproc patchers", "distantlod"
     ));
 
     private static final List<String> OFFICIAL_MASTERS = Arrays.asList(
@@ -722,6 +722,125 @@ public final class ModManager {
             }
         }
         return removedList.size();
+    }
+
+    /**
+     * Installs or atomically replaces a generated output mod (e.g. Epimetheus behavior output)
+     * from a local ready directory, always placing it LAST in the mod list so its compiled
+     * behavior files win every file conflict cleanly.
+     */
+    public synchronized ModEntry installOrUpdateGeneratedMod(
+            String fixedModId,
+            String displayName,
+            String author,
+            String version,
+            String description,
+            File readyDir,
+            ArchiveExtractor.ProgressCallback cb) throws Exception {
+        if (readyDir == null || !readyDir.isDirectory()) {
+            throw new IllegalArgumentException("Diretório de saída inválido.");
+        }
+        ensureDirs();
+
+        /* 1. Undeploy any previous version of this generated mod so obsolete files are cleaned cleanly */
+        uninstallMod(fixedModId);
+
+        /* 2. Collect all files under readyDir and copy into staging/<fixedModId>/ */
+        File modStageDir = new File(stagingRoot, fixedModId);
+        deleteRecursive(modStageDir);
+        modStageDir.mkdirs();
+
+        List<File> allFiles = new ArrayList<>();
+        collectFilesRecursive(readyDir, allFiles);
+        List<String> relFiles = new ArrayList<>(allFiles.size());
+        Set<String> ownedPlugins = new LinkedHashSet<>();
+
+        int total = Math.max(1, allFiles.size());
+        int idx = 0;
+        String basePath = readyDir.getAbsolutePath();
+        for (File src : allFiles) {
+            String abs = src.getAbsolutePath();
+            String rel = abs.substring(basePath.length()).replace('\\', '/');
+            while (rel.startsWith("/")) rel = rel.substring(1);
+            if (rel.isEmpty()) continue;
+            File dst = new File(modStageDir, rel);
+            File parent = dst.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            copyFileStream(src, dst);
+            relFiles.add(rel);
+
+            String low = rel.toLowerCase(Locale.ROOT);
+            if (!low.contains("/") && (low.endsWith(".esp") || low.endsWith(".esm"))) {
+                ownedPlugins.add(rel);
+            }
+            idx++;
+            if (cb != null && (idx == 1 || idx == total || (idx % 12) == 0)) {
+                cb.onProgress(idx, total, rel);
+            }
+        }
+
+        List<ModEntry> mods = loadMods();
+        ModEntry entry = new ModEntry();
+        entry.id = fixedModId;
+        entry.name = displayName;
+        entry.author = author != null ? author : "";
+        entry.version = version != null ? version : "";
+        entry.description = description != null ? description : "";
+        entry.archiveName = "Epimetheus Engine (Android ARM64)";
+        entry.installedAt = System.currentTimeMillis();
+        entry.enabled = true;
+        entry.hasFomod = false;
+        entry.plugins.addAll(ownedPlugins);
+        entry.files.addAll(relFiles);
+
+        mods.add(entry);
+        saveMods(mods);
+        try {
+            applyDeployment(mods, ownedPlugins, cb);
+        } catch (Exception deployEx) {
+            mods.remove(entry);
+            try { saveMods(mods); } catch (Exception ignored) {}
+            try { applyDeployment(mods, Collections.<String>emptySet(), null); } catch (Exception ignored) {}
+            deleteRecursive(modStageDir);
+            throw deployEx;
+        }
+        return entry;
+    }
+
+    private static void collectFilesRecursive(File dir, List<File> out) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        Arrays.sort(children, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+        for (File f : children) {
+            if (f.isDirectory()) collectFilesRecursive(f, out);
+            else if (f.isFile()) out.add(f);
+        }
+    }
+
+    private static void copyFileStream(File src, File dst) throws Exception {
+        try (FileInputStream fis = new FileInputStream(src);
+             FileOutputStream fos = new FileOutputStream(dst)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+            }
+        }
+    }
+
+    /** Returns true if a ModEntry contains Nemesis, Pandora, or FNIS animation files requiring behavior generation. */
+    public static boolean containsBehaviorOrFnisFiles(ModEntry mod) {
+        if (mod == null || mod.files == null) return false;
+        for (String rel : mod.files) {
+            if (rel == null) continue;
+            String low = rel.toLowerCase(Locale.ROOT).replace('\\', '/');
+            if (low.startsWith("nemesis_engine/mod/")
+                || low.startsWith("pandora_engine/mod/")
+                || (low.startsWith("meshes/actors/") && low.contains("/animations/") && low.contains("fnis_") && low.endsWith("_list.txt"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /* =========================================================================

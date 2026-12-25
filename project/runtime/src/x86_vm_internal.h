@@ -39,8 +39,7 @@ typedef struct {
     SKYRECOM_CPU_CONTEXT* ctx;
     uint32_t              eip;
     uint32_t              eflags;
-    uint16_t              fpu_sw;
-    uint16_t              _pad;
+    uint32_t              _pad;
     uintptr_t             mem_base;
 } x86_vm_state_t;
 

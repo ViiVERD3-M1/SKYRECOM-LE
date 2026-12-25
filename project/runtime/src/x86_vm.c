@@ -494,6 +494,48 @@ static int vm_transfer_target(x86_vm_state_t* s, uint32_t target, uint32_t next_
     return 0;
 }
 
+static int vm_seh_raise_internal(uint32_t code, uint32_t flags, uint32_t argc,
+                                 uint32_t argv_va, uint32_t hw_fault_eip);
+
+#if defined(__aarch64__) && !defined(_WIN32)
+__attribute__((cold, noinline))
+static int vm_handle_jit_fault(SKYRECOM_CPU_CONTEXT* ctx, x86_vm_state_t* st) {
+    uint32_t fault_eip = st->eip;
+    uint32_t fault_va  = 0u;
+    skyrecom_jit_consume_fault(ctx, &fault_eip, &fault_va);
+    ctx->flag_cf = (st->eflags & X86_CF) ? 1u : 0u;
+
+    uint32_t argv_va = (SKYRECOM_REG_ESP(ctx) - 1088u) & ~15u;
+    uint32_t* av = (uint32_t*)guest_to_host_checked(argv_va, 8u, 1);
+    if (av) {
+        av[0] = 0u;       /* 0 = read/access violation */
+        av[1] = fault_va; /* inaccessible guest virtual address */
+    }
+    int seh_rc = vm_seh_raise_internal(0xC0000005u /* STATUS_ACCESS_VIOLATION */,
+                                       0u, 2u, argv_va, fault_eip ? fault_eip : st->eip);
+    if (seh_rc == 1) {
+        return 1;
+    }
+    if (seh_rc == 2) {
+        st->eflags = X86_RES | (ctx->flag_cf ? X86_CF : 0u);
+        if (t_seh_redirect_eip != 0u) {
+            st->eip = t_seh_redirect_eip;
+            t_seh_redirect_eip = 0u;
+        } else {
+            st->eip = fault_eip;
+        }
+        return 2;
+    }
+    /* Unhandled real fault: log and re-trigger outside JIT so crash handler emits full report */
+    fprintf(stderr, "[SKYRECOM:SEH] Unhandled JIT Access Violation at eip=0x%08X fault_va=0x%08X esp=0x%08X\n",
+            fault_eip, fault_va, SKYRECOM_REG_ESP(ctx));
+    fflush(stderr);
+    volatile uint8_t sink = *(volatile uint8_t*)(st->mem_base + (uintptr_t)fault_va);
+    (void)sink;
+    return 0;
+}
+#endif
+
 /* ============================================================================
  * Core Execution Loop
  * ============================================================================ */
@@ -508,7 +550,6 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
     st.ctx      = ctx;
     st.eip      = entry_eip;
     st.eflags   = X86_RES | (ctx->flag_cf ? X86_CF : 0u);
-    st.fpu_sw   = 0u;
     st._pad     = 0u;
     st.mem_base = (uintptr_t)g_mem_base;
 
@@ -520,11 +561,34 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
         void* fast_jfn = skyrecom_jit_lookup_fast(entry_eip);
         if (__builtin_expect(fast_jfn != NULL, 1)) {
             uint32_t next_va = skyrecom_jit_run_block(fast_jfn, ctx, st.mem_base, &st.eflags);
-            if (__builtin_expect(vm_match_stop_ret(next_va, stop_ret, out_hit_vm_ret), 1)) {
+            if (__builtin_expect(next_va == SKYRECOM_JIT_FAULT_SENTINEL, 0)) {
+                int frc = vm_handle_jit_fault(ctx, &st);
+                if (frc == 1) {
+                    if (t_seh_unwound != 0u) {
+                        if (t_seh_hit_stop_ret != 0u) {
+                            if (stop_ret != 0u && t_seh_hit_stop_ret == stop_ret) {
+                                t_seh_hit_stop_ret = 0u;
+                                t_seh_unwound = 0u;
+                                if (out_hit_vm_ret) *out_hit_vm_ret = 0;
+                            } else {
+                                if (out_hit_vm_ret) *out_hit_vm_ret = 0;
+                                if (stop_ret == 0u) {
+                                    t_seh_hit_stop_ret = 0u;
+                                    t_seh_unwound = 0u;
+                                }
+                            }
+                        } else {
+                            if (out_hit_vm_ret) *out_hit_vm_ret = 1;
+                            if (stop_ret == 0u) t_seh_unwound = 0u;
+                        }
+                    }
+                    ctx->flag_cf = (st.eflags & X86_CF) ? 1u : 0u;
+                    return 0;
+                }
+            } else if (__builtin_expect(vm_match_stop_ret(next_va, stop_ret, out_hit_vm_ret), 1)) {
                 ctx->flag_cf = (st.eflags & X86_CF) ? 1u : 0u;
                 return 0;
-            }
-            if (__builtin_expect(next_va != entry_eip, 1)) {
+            } else if (__builtin_expect(next_va != entry_eip, 1)) {
                 st.eip = next_va;
             } else {
                 skip_jit_once = 1;
@@ -628,11 +692,11 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
             void* jfn = slot->jit_fn;
             if (__builtin_expect(jfn == NULL, 0)) {
                 uint16_t hits = ++slot->jit_hits;
-                if (hits == 16u) {
+                if (hits == 4u) {
                     /* Fast zero-lock adopt if another thread already compiled this block */
                     jfn = skyrecom_jit_lookup_fast(cur_eip);
                     if (jfn) slot->jit_fn = jfn;
-                } else if (hits >= 48u) {
+                } else if (hits >= 16u) {
                     jfn = skyrecom_jit_get_or_compile(cur_eip, st.mem_base);
                     slot->jit_fn = jfn ? jfn : SKYRECOM_JIT_INTERP_ONLY;
                 }
@@ -640,6 +704,11 @@ static int vm_run_core(uint32_t entry_eip, uint32_t stop_ret, int* out_hit_vm_re
             if (__builtin_expect(jfn != NULL && jfn != SKYRECOM_JIT_INTERP_ONLY, 1)) {
                 uint32_t next_va = skyrecom_jit_run_block(jfn, ctx, st.mem_base, &st.eflags);
                 epoch = __atomic_load_n(&s_cache_epoch, __ATOMIC_ACQUIRE);
+                if (__builtin_expect(next_va == SKYRECOM_JIT_FAULT_SENTINEL, 0)) {
+                    int frc = vm_handle_jit_fault(ctx, &st);
+                    if (frc == 1) goto done_ok;
+                    if (frc == 2) continue;
+                }
                 if (__builtin_expect(next_va != cur_eip, 1)) {
                     last_jit_eip = cur_eip;
                     came_from_jit = 1;
@@ -1958,7 +2027,8 @@ static void seh_fill_guest_context(uint32_t* gctx, const SKYRECOM_CPU_CONTEXT* c
 }
 
 __attribute__((cold, noinline))
-int skyrecom_x86_vm_seh_raise(uint32_t code, uint32_t flags, uint32_t argc, uint32_t argv_va) {
+static int vm_seh_raise_internal(uint32_t code, uint32_t flags, uint32_t argc,
+                                 uint32_t argv_va, uint32_t hw_fault_eip) {
     if (g_mem_base == 0) return 0;
     SKYRECOM_CPU_CONTEXT* ctx = skyrecom_cpu_ctx();
     uint32_t teb_va = ctx->fs_base ? ctx->fs_base : ctx->teb_va;
@@ -1982,7 +2052,8 @@ int skyrecom_x86_vm_seh_raise(uint32_t code, uint32_t flags, uint32_t argc, uint
     SKYRECOM_XMM_REG s_xmm[8]; memcpy(s_xmm, ctx->xmm, sizeof(s_xmm));
 
     const uint32_t* p_ret = (const uint32_t*)guest_to_host_checked(s_esp, 4u, 0);
-    uint32_t caller_ret = p_ret ? *p_ret : 0u;
+    uint32_t caller_ret = hw_fault_eip ? hw_fault_eip : (p_ret ? *p_ret : 0u);
+    uint32_t ctx_esp    = hw_fault_eip ? s_esp : (s_esp + 20u);
 
     /* Allocate 1024-byte aligned guest frame below current ESP for EXCEPTION_RECORD + CONTEXT + DispCtx */
     uint32_t frame_va = (s_esp - 1024u) & ~15u;
@@ -2009,7 +2080,7 @@ int skyrecom_x86_vm_seh_raise(uint32_t code, uint32_t flags, uint32_t argc, uint
     }
 
     uint32_t* gctx = (uint32_t*)(frame_host + 0x060u);
-    seh_fill_guest_context(gctx, ctx, caller_ret, s_esp + 20u, 0x00000202u | (s_fcf ? 1u : 0u));
+    seh_fill_guest_context(gctx, ctx, caller_ret, ctx_esp, 0x00000202u | (s_fcf ? 1u : 0u));
 
     uint32_t depth = ++t_seh_depth;
     uint32_t stop_ret = 0xF00D0000u + ((depth & 0x3FFu) << 2);
@@ -2107,6 +2178,11 @@ int skyrecom_x86_vm_seh_raise(uint32_t code, uint32_t flags, uint32_t argc, uint
 }
 
 __attribute__((cold, noinline))
+int skyrecom_x86_vm_seh_raise(uint32_t code, uint32_t flags, uint32_t argc, uint32_t argv_va) {
+    return vm_seh_raise_internal(code, flags, argc, argv_va, 0u);
+}
+
+__attribute__((cold, noinline))
 void skyrecom_x86_vm_seh_unwind(uint32_t target_frame, uint32_t target_ip,
                                 uint32_t exrec_va, uint32_t ret_val, uint32_t caller_ret) {
     (void)ret_val;
@@ -2172,6 +2248,12 @@ void skyrecom_x86_vm_seh_unwind(uint32_t target_frame, uint32_t target_ip,
     SKYRECOM_REG_EBP(ctx) = s_ebp;
 
     if (target_ip >= SKYRECOM_MIN_VALID_VA && target_ip != caller_ret) {
+        t_seh_redirect_eip = target_ip;
+    }
+}
+
+void skyrecom_vm_redirect_eip(uint32_t target_ip) {
+    if (target_ip >= SKYRECOM_MIN_VALID_VA) {
         t_seh_redirect_eip = target_ip;
     }
 }

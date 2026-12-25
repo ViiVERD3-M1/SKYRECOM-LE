@@ -75,6 +75,49 @@ WEAKEN = [
     "sub_00F52483",  # MSVC CRT _stricmp_ascii (87.4M)
     "sub_00A4A570",  # BSCRC32_u32 (64.5M)
     "sub_00F5D180",  # MSVC CRT strcmp (62.7M -> Bionic NEON)
+    # Wave 17 Plan 2 -> 1 -> 4A -> 3 (Zero-Graphical-Loss Engine HLE)
+    # Step 2: Native Android ARM64 libz.so BSA / ESS / SWF inflate
+    "sub_0091A5E0",  # zlib inflateInit2_
+    "sub_0091A6B0",  # zlib inflateInit_
+    "sub_0091A580",  # zlib inflateReset
+    "sub_0091A7C0",  # zlib inflate
+    "sub_0091BDC0",  # zlib inflateEnd
+    # Step 1: Native ARM64 NEON scene, skinning & culling loops (~160M PGO)
+    "sub_00CC4AC0",  # Bone palette 3x4 (48B) matrix gather loop (25.8M)
+    "sub_004A81B0",  # NiPointer/BSIntrusiveRefCounted assign (39.5M)
+    "sub_00B72370",  # Linear container index search (48.8M)
+    "sub_00B1F820",  # BSPortalGraph/BSMultiBound cull dispatch loop (24.8M)
+    "sub_00AD2450",  # NiSkinInstance multi-bone world bound merge loop (21.6M)
+    # Step 3: Native ARM64 MemoryManager / BSFixedString fast paths (~164M PGO)
+    "sub_00A50A30",  # BSFixedString atomic refcount add (40.2M)
+    "sub_00A50620",  # BSFixedString case-insensitive CRC16 hash (37.2M)
+    "sub_00A4B0F0",  # BSLock InterlockedDecrement wrapper (31.3M)
+    "sub_00A4AEE0",  # MemoryManager/SmallBlockAllocator shared lock (30.4M)
+    "sub_00A50D50",  # BSFixedString copy constructor (25.0M)
+    # Wave 18: Pure ARM64 / NEON CPU Acceleration (Main Thread + Havok Workers + Core)
+    "sub_00CE3E00",  # NiDX9DataStream vertex attribute packer (0.75% Main, 0 icalls)
+    "sub_00C1B1A0",  # Havok hkbBlenderGenerator / hkaPose NEON bone blend (0.68% W1, 398 XMM)
+    "sub_00D77490",  # Havok hkQsTransform translation NEON scale (19.4M PGO)
+    "sub_00486C20",  # NiMatrix3::TransposeTimes(out, vec, mat) NEON (27.6M PGO)
+    "sub_004322E0",  # Linked-list 32-bit key -> 16-bit value lookup (25.5M PGO)
+    "sub_00E1D3F0",  # Havok 64-bit pair quicksort (16.1M PGO)
+    "sub_00C937A0",  # BSGeometry shader check + 2-slot lock-free PICs (0.96% Main + 21.0M)
+    "sub_00CAFDF0",  # BSBatchRenderer render-pass execute + 2-slot PICs (0.70% Main)
+    "sub_00B1FAE0",  # BSCullingProcess bound dispatch + PICs + inline bump (0.52% Main)
+    "sub_00D82FE0",  # Havok hkaPose::accessBoneModelSpace NEON (38.7M PGO, 415 XMM)
+    # Wave 19: 10.5-Min Live simpleperf Main + Workers Acceleration
+    "sub_00C6EF20",  # Render-pass freelist pop + sub_00CB6470 (0.46% Main)
+    "sub_00AAE1D0",  # NiNode::GetObjectByName + 2-slot PIC (0.65% Main)
+    "sub_00C92D40",  # BSShaderAccumulator pass enqueue + 2 PICs (0.72% Main)
+    "sub_00B1F9B0",  # BSCullingProcess::AppendToVisibleArray inline bump (0.73% Main)
+    "sub_00C76A60",  # Recursive NiAVObject tree check + 3 PICs (0.65% Main)
+    "sub_00B07F40",  # BSCullingProcess::Process wrapper + 2 PICs (0.43% Main)
+    "sub_00AB53E0",  # Tail vtable[0x88] dispatch + 2-slot PIC (0.55% Workers)
+    "sub_00406580",  # BSTScatterTable insert loop (0.46% Workers)
+    "sub_004A9180",  # BSPointerHandle::GetPtr lookup + atomic dec + PIC (0.83% Workers)
+    "sub_004C2C80",  # Visibility/bound check + PIC + native float (0.72% Workers)
+    "sub_00AADD00",  # NiNode::UpdateWorldBound + 2 PICs + 16B copy (0.94% Workers)
+    "sub_00AADB00",  # NiNode::UpdateSelectedDownwardPass + 3 PICs (1.09% Workers)
 ]
 
 # Symbols to redefine to *_orig (so neon_overrides.o / skse_bridge.o provide sub_XXXX and call sub_XXXX_orig)
@@ -88,6 +131,19 @@ REDEFINE = [
     "sub_00B4A8E0",  # NavMesh edge-classify NULL triangles/vertices CTD shield
     "sub_00CDA260",  # NiSkinInstance::CalculateBoneMatrices (NEON 3x4 + cold fallback to _orig)
     "sub_00A4DCF0",  # MemoryHeap::ctor SKSE Memory Patch (Default Heap Block 1: 256 MiB -> 512 MiB)
+    # Wave 17 Step 3: Safe MemoryManager / ScrapHeap fast paths (cold fallback to _orig)
+    "sub_00A49B80",  # BSTArray/ScrapHeap fast bump index (48.4M)
+    "sub_00A4F0F0",  # MemoryHeap::InsertFreeBlock fast bucket <=512B (22.7M)
+    "sub_00A49530",  # ScrapHeap::Allocate fast bump
+    # Wave 18: Safe BSFixedString / CRT / BSTScatterTable fast paths (cold fallback to _orig)
+    "sub_00A51C20",  # BSFixedString::Release atomic CAS fast path (44.3M PGO)
+    "sub_00A511B0",  # BSFixedString::~BSFixedString inline CAS fast path (29.7M PGO)
+    "sub_00A51280",  # BSFixedString::operator= inline CAS fast path (17.8M PGO)
+    "sub_00F52317",  # MSVC CRT memcpy_s -> Bionic NEON memcpy (26.0M PGO)
+    "sub_00F52591",  # MSVC CRT _stricmp inline ASCII fast path (16.1M PGO)
+    "sub_00CB1E80",  # BSTScatterTable::InsertOrFind fast path (23.8M PGO)
+    # Wave 19: AI ProcessLists O(N^2) -> O(1) hash-set dedup (cold one-time init fallback to _orig)
+    "sub_0074FFC0",  # AI ProcessLists update (1.68% Workers)
     # SKSE-01-CORE native function-boundary hooks (zero x86 byte patching)
     "sub_008F9720",  # RegisterPapyrusFunctions
     "sub_008D4C40",  # SkyrimVM::UnregisterFromSleep_Internal (FormDelete)
@@ -247,6 +303,56 @@ KNOWN_FILES = {
     "sub_00A4A570": "recomp_0552.o",
     "sub_00F52483": "recomp_0767.o",
     "sub_00F5D180": "recomp_0783.o",
+    # Wave 17 Plan 2 -> 1 -> 4A -> 3 (Zero-Graphical-Loss Engine HLE)
+    "sub_0091A5E0": "recomp_0540.o",
+    "sub_0091A6B0": "recomp_0540.o",
+    "sub_0091A580": "recomp_0540.o",
+    "sub_0091A7C0": "recomp_0540.o",
+    "sub_0091BDC0": "recomp_0540.o",
+    "sub_00CC4AC0": "recomp_4675.o",
+    "sub_004A81B0": "recomp_0145.o",
+    "sub_00B72370": "recomp_4130.o",
+    "sub_00B1F820": "recomp_3991.o",
+    "sub_00AD2450": "recomp_3842.o",
+    "sub_00A50A30": "recomp_0558.o",
+    "sub_00A50620": "recomp_0557.o",
+    "sub_00A4B0F0": "recomp_0553.o",
+    "sub_00A4AEE0": "recomp_0553.o",
+    "sub_00A50D50": "recomp_0558.o",
+    "sub_00A49B80": "recomp_0551.o",
+    "sub_00A4F0F0": "recomp_3557.o",
+    "sub_00A49530": "recomp_0549.o",
+    # Wave 18: Pure ARM64 / NEON CPU Acceleration
+    "sub_00CE3E00": "recomp_are_incremental.o",
+    "sub_00C1B1A0": "recomp_4432.o",
+    "sub_00D77490": "recomp_0735.o",
+    "sub_00486C20": "recomp_0134.o",
+    "sub_004322E0": "recomp_0897.o",
+    "sub_00E1D3F0": "recomp_5281.o",
+    "sub_00C937A0": "recomp_4587.o",
+    "sub_00CAFDF0": "recomp_4643.o",
+    "sub_00B1FAE0": "recomp_3991.o",
+    "sub_00D82FE0": "recomp_5012.o",
+    "sub_00A51C20": "recomp_0559.o",
+    "sub_00A511B0": "recomp_0559.o",
+    "sub_00A51280": "recomp_0559.o",
+    "sub_00F52317": "recomp_0767.o",
+    "sub_00F52591": "recomp_0767.o",
+    "sub_00CB1E80": "recomp_4646.o",
+    # Wave 19: 10.5-Min Live simpleperf Main + Workers Acceleration
+    "sub_00C6EF20": "recomp_4546.o",
+    "sub_00AAE1D0": "recomp_3774.o",
+    "sub_00C92D40": "recomp_are_incremental.o",
+    "sub_00B1F9B0": "recomp_3991.o",
+    "sub_00C76A60": "recomp_0675.o",
+    "sub_00B07F40": "recomp_3958.o",
+    "sub_00AB53E0": "recomp_0571.o",
+    "sub_00406580": "recomp_0821.o",
+    "sub_004A9180": "recomp_0145.o",
+    "sub_004C2C80": "recomp_1130.o",
+    "sub_00AADD00": "recomp_3773.o",
+    "sub_00AADB00": "recomp_3773.o",
+    "sub_0074FFC0": "recomp_2160.o",
 }
 
 GEN_DIR = _os.path.join(_SKYRECOM_WS, 'project', 'recomp', 'generated')
