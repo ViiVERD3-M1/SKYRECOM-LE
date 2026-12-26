@@ -130,6 +130,19 @@ static uint32_t          s_slab_hiwater    = 0;
 static uint32_t          s_slab_active_cnt = 0;
 static uint16_t          s_slab_dir[65536]; /* va >> 16 -> slab index + 1 (0 = not a slab) */
 
+/* Medium-block (>16 KiB .. 512 KiB) reuse cache: eliminates repeated mprotect + madvise
+ * 8-core TLB shootdowns on temporary buffers (std::vector, Havok XML/reflection, SKSE DLLs). */
+#define HEAP_MED_CACHE_SLOTS     32
+#define HEAP_MED_BLOCK_MAX_SIZE  (512u * 1024u)
+#define HEAP_MED_CACHE_MAX_BYTES (4u * 1024u * 1024u)
+typedef struct {
+    uint32_t va;
+    uint32_t mapped_size;
+} heap_med_cache_ent_t;
+static heap_med_cache_ent_t s_med_cache[HEAP_MED_CACHE_SLOTS];
+static int                  s_med_cache_count = 0;
+static size_t               s_med_cache_bytes = 0u;
+
 #if defined(_WIN32)
 static INIT_ONCE s_mem_lock_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION s_mem_cs;
@@ -221,6 +234,8 @@ static void init_process_heap_locked(void) {
     memset(s_heaps, 0, sizeof(s_heaps));
     memset(s_heap_blocks, 0, sizeof(s_heap_blocks));
     s_heap_block_count = 0;
+    s_med_cache_count = 0;
+    s_med_cache_bytes = 0u;
     s_next_heap_id = 2u;
 
     s_heaps[0].handle = SKYRECOM_PROCESS_HEAP_HANDLE;
@@ -849,10 +864,18 @@ static inline int heap_size_to_class(uint32_t eff_bytes) {
 
 static guest_heap_t* find_heap_locked(skyrecom_ghandle_t hHeap) {
     /* Ensure process heap exists even if caller bypassed skyrecom_memory_init (e.g. Unicorn test) */
-    if (!s_heaps[0].active) {
+    if (__builtin_expect(!s_heaps[0].active, 0)) {
         init_process_heap_locked();
     }
-    for (int i = 0; i < MAX_HEAPS; ++i) {
+    if (__builtin_expect(hHeap == SKYRECOM_PROCESS_HEAP_HANDLE, 1)) {
+        return &s_heaps[0];
+    }
+    /* O(1) direct index for standard non-recycled handles (0x10000000 | (idx + 1)) */
+    uint32_t idx = (hHeap & 0x0FFFFFFFu) - 1u;
+    if (__builtin_expect(idx < (uint32_t)MAX_HEAPS && s_heaps[idx].active && s_heaps[idx].handle == hHeap, 1)) {
+        return &s_heaps[idx];
+    }
+    for (int i = 1; i < MAX_HEAPS; ++i) {
         if (s_heaps[i].active && s_heaps[i].handle == hHeap) {
             return &s_heaps[i];
         }
@@ -1055,12 +1078,28 @@ static skyrecom_gva_t heap_alloc_backing_locked(guest_heap_t* heap, DWORD dwFlag
         return va;
     }
 
-    /* Large block (> 16 KiB): direct VirtualAlloc + backward-shift hash table */
+    /* Large block (> 16 KiB): try medium-block reuse cache first (zero mprotect/page-faults!),
+     * otherwise direct VirtualAlloc + backward-shift hash table */
     uint64_t mapped_64 = ((uint64_t)alloc_bytes + (GUEST_PAGE_SIZE - 1u)) & ~(uint64_t)(GUEST_PAGE_SIZE - 1u);
     if (mapped_64 > 0x70000000ULL) return 0u;
 
-    skyrecom_gva_t va = virtual_alloc_locked(0u, (uint32_t)mapped_64, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (va == 0u) return 0u;
+    skyrecom_gva_t va = 0u;
+    if (mapped_64 <= HEAP_MED_BLOCK_MAX_SIZE && s_med_cache_count > 0) {
+        uint32_t want = (uint32_t)mapped_64;
+        for (int i = s_med_cache_count - 1; i >= 0; --i) {
+            if (s_med_cache[i].mapped_size == want) {
+                va = s_med_cache[i].va;
+                s_med_cache[i] = s_med_cache[--s_med_cache_count];
+                if (s_med_cache_bytes >= want) s_med_cache_bytes -= want;
+                else s_med_cache_bytes = 0u;
+                break;
+            }
+        }
+    }
+    if (va == 0u) {
+        va = virtual_alloc_locked(0u, (uint32_t)mapped_64, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (va == 0u) return 0u;
+    }
 
     if (heap_block_insert_locked(va, dwBytes, (uint32_t)mapped_64, heap->handle) != 0) {
         virtual_free_locked(va, 0u, MEM_RELEASE);
@@ -1098,9 +1137,10 @@ static void slab_release_slot_locked(guest_heap_t* heap, int32_t slab_idx, uint1
     slab->free_stack[slab->free_top++] = slot;
     slab->live_count--;
     if (slab->live_count == 0u) {
-        /* Keep at most 1 hot empty slab per size class on the Process Heap to avoid
-         * alloc/free syscall ping-pong; release all other empty slabs immediately to OS. */
-        int keep_hot = (heap->handle == SKYRECOM_PROCESS_HEAP_HANDLE) &&
+        /* Keep at most 1 hot empty slab per size class on active heaps (process + DLL CRT heaps,
+         * guarded under 512 MiB committed RAM) to eliminate 256 KiB mprotect TLB-shootdown ping-pong! */
+        int keep_hot = (heap->handle == SKYRECOM_PROCESS_HEAP_HANDLE ||
+                        s_committed_bytes < (512u * 1024u * 1024u)) &&
                        (was_full ? (heap->class_head[slab->class_idx] < 0)
                                  : (slab->prev_idx < 0 && slab->next_idx < 0));
         if (keep_hot) {
@@ -1435,10 +1475,21 @@ BOOL skyrecom_heap_free(skyrecom_ghandle_t hHeap, DWORD dwFlags, skyrecom_gva_t 
     }
 
     uint32_t eff = (ent->req_size == 0u) ? 16u : ent->req_size;
+    uint32_t mapped = ent->mapped_size;
     heap_block_remove_pos_locked(pos);
     if (heap->allocated_bytes >= eff) heap->allocated_bytes -= eff;
     if (heap->live_blocks > 0u) heap->live_blocks--;
-    virtual_free_locked(lpMem, 0u, MEM_RELEASE);
+    if (mapped <= HEAP_MED_BLOCK_MAX_SIZE &&
+        s_med_cache_count < HEAP_MED_CACHE_SLOTS &&
+        s_med_cache_bytes + mapped <= HEAP_MED_CACHE_MAX_BYTES &&
+        s_committed_bytes < (512u * 1024u * 1024u)) {
+        s_med_cache[s_med_cache_count].va = lpMem;
+        s_med_cache[s_med_cache_count].mapped_size = mapped;
+        s_med_cache_count++;
+        s_med_cache_bytes += mapped;
+    } else {
+        virtual_free_locked(lpMem, 0u, MEM_RELEASE);
+    }
     mem_unlock();
     return TRUE;
 }

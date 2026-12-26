@@ -1850,6 +1850,10 @@ public final class LauncherI18n {
             "READY-TO-TEST directory not found after compilation.",
             "Directorio READY-TO-TEST no encontrado tras la compilación.",
             "Каталог READY-TO-TEST не найден после компиляции.");
+        add("Dica: animações OAR / FNIS AA (como estilos de arma do XPMSE ou MCO) precisam do plugin SKSE Themis (OAR para LE) ativo para trocar animações em jogo.",
+            "Tip: OAR / FNIS AA animations (such as XPMSE weapon styles or MCO) require the Themis (OAR for LE) SKSE plugin enabled to swap animations in-game.",
+            "Consejo: las animaciones OAR / FNIS AA (como estilos de armas de XPMSE o MCO) requieren el plugin SKSE Themis (OAR para LE) activo para cambiar animaciones en el juego.",
+            "Совет: для работы анимаций OAR / FNIS AA (например, стилей оружия XPMSE или MCO) в игре необходим активный SKSE-плагин Themis (OAR для LE).");
     }
 
     private static void add(String pt, String en, String es, String ru) {

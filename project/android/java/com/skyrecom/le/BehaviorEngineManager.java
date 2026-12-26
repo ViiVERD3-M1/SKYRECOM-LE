@@ -254,16 +254,77 @@ public final class BehaviorEngineManager {
         return (a + "/" + n).toLowerCase(Locale.ROOT);
     }
 
+    private static File findDirCI(File root, String... segs) {
+        if (root == null || !root.isDirectory()) return null;
+        File cur = root;
+        for (String seg : segs) {
+            File direct = new File(cur, seg);
+            if (direct.isDirectory()) {
+                cur = direct;
+                continue;
+            }
+            File[] list = cur.listFiles();
+            File hit = null;
+            if (list != null) {
+                for (File f : list) {
+                    if (f.isDirectory() && f.getName().equalsIgnoreCase(seg)) {
+                        hit = f;
+                        break;
+                    }
+                }
+            }
+            if (hit == null) return null;
+            cur = hit;
+        }
+        return cur;
+    }
+
+    private static File findFileCI(File dir, String name) {
+        if (dir == null || !dir.isDirectory()) return null;
+        File direct = new File(dir, name);
+        if (direct.isFile()) return direct;
+        File[] list = dir.listFiles();
+        if (list != null) {
+            for (File f : list) {
+                if (f.isFile() && f.getName().equalsIgnoreCase(name)) return f;
+            }
+        }
+        return null;
+    }
+
+    /** Returns true if OAR animations were generated (e.g. XPMSE / FNIS AA / MCO) but Themis.dll is not installed. */
+    public static boolean needsThemisOarHint(String gameRoot) {
+        if (gameRoot == null || gameRoot.isEmpty()) return false;
+        File dataDir = new File(gameRoot, "Data");
+        File oarDir = findDirCI(dataDir, "meshes", "actors", "character", "animations", "OpenAnimationReplacer");
+        if (oarDir == null) return false;
+        File[] subs = oarDir.listFiles();
+        if (subs == null || subs.length == 0) return false;
+        File pluginsDir = findDirCI(dataDir, "SKSE", "Plugins");
+        if (pluginsDir != null) {
+            File[] dlls = pluginsDir.listFiles();
+            if (dlls != null) {
+                for (File f : dlls) {
+                    String n = f.getName().toLowerCase(Locale.ROOT);
+                    if (n.endsWith(".dll") && (n.contains("themis") || n.contains("openanimationreplacer"))) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     private static Set<String> collectCurrentFnisKeys(String gameRoot) {
         Set<String> out = new HashSet<>();
         try {
-            File actorsDir = new File(new File(gameRoot, "Data"), "meshes/actors");
-            if (!actorsDir.isDirectory()) return out;
+            File actorsDir = findDirCI(new File(gameRoot, "Data"), "meshes", "actors");
+            if (actorsDir == null || !actorsDir.isDirectory()) return out;
             File[] actors = actorsDir.listFiles();
             if (actors == null) return out;
             for (File act : actors) {
-                File animDir = new File(act, "animations");
-                if (!animDir.isDirectory()) continue;
+                File animDir = findDirCI(act, "animations");
+                if (animDir == null || !animDir.isDirectory()) continue;
                 File[] subs = animDir.listFiles();
                 if (subs == null) continue;
                 for (File sub : subs) {
@@ -326,15 +387,15 @@ public final class BehaviorEngineManager {
         try {
             File dataDir = new File(gameRoot, "Data");
             List<String> sigs = new ArrayList<>();
-            scanModDirSignatures(new File(dataDir, "Nemesis_Engine/mod"), "nem", sigs);
-            scanModDirSignatures(new File(dataDir, "Pandora_Engine/mod"), "pan", sigs);
-            File actorsDir = new File(dataDir, "meshes/actors");
-            if (actorsDir.isDirectory()) {
+            scanModDirSignatures(findDirCI(dataDir, "Nemesis_Engine", "mod"), "nem", sigs);
+            scanModDirSignatures(findDirCI(dataDir, "Pandora_Engine", "mod"), "pan", sigs);
+            File actorsDir = findDirCI(dataDir, "meshes", "actors");
+            if (actorsDir != null && actorsDir.isDirectory()) {
                 File[] actors = actorsDir.listFiles();
                 if (actors != null) {
                     for (File act : actors) {
-                        File animDir = new File(act, "animations");
-                        if (!animDir.isDirectory()) continue;
+                        File animDir = findDirCI(act, "animations");
+                        if (animDir == null || !animDir.isDirectory()) continue;
                         File[] subs = animDir.listFiles();
                         if (subs == null) continue;
                         for (File sub : subs) {
@@ -369,13 +430,13 @@ public final class BehaviorEngineManager {
     }
 
     private static void scanModDirSignatures(File root, String tag, List<String> out) {
-        if (!root.isDirectory()) return;
+        if (root == null || !root.isDirectory()) return;
         File[] children = root.listFiles();
         if (children == null) return;
         for (File c : children) {
             if (!c.isDirectory()) continue;
-            File info = new File(c, "nem".equals(tag) ? "info.ini" : "info.xml");
-            if (info.isFile()) {
+            File info = findFileCI(c, "nem".equals(tag) ? "info.ini" : "info.xml");
+            if (info != null && info.isFile()) {
                 out.add(tag + ":" + c.getName().toLowerCase(Locale.ROOT) + ":" + info.length());
             }
         }

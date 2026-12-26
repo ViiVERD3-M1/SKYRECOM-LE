@@ -3337,8 +3337,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         btSub.setText(statusSub);
         btSub.setTextColor(theme.muted);
         btSub.setTextSize(11f);
-        btSub.setMaxLines(3);
-        btSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if (behaviorGenLastError.isEmpty()) {
+            btSub.setMaxLines(3);
+            btSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        }
         LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bsLp.topMargin = dp(2);
@@ -3405,14 +3407,33 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             logTv.setTypeface(Typeface.MONOSPACE);
             logScroll.addView(logTv);
             consoleCard.addView(logScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, behaviorGenRunning ? dp(110) : dp(76)));
+                ViewGroup.LayoutParams.MATCH_PARENT, behaviorGenRunning ? dp(110) : dp(86)));
             behaviorConsoleLogRef = logTv;
             behaviorConsoleScrollRef = logScroll;
+            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
 
             LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             ccLp.bottomMargin = dp(8);
             modalBodyContainer.addView(consoleCard, ccLp);
+        }
+
+        /* 2b. Non-blocking hint when FNIS AA / OAR animations exist but Themis (OAR LE) is not installed */
+        if (!behaviorGenRunning && BehaviorEngineManager.needsThemisOarHint(gameRoot)) {
+            TextView hintTv = new TextView(this);
+            hintTv.setText(tr("Dica: animações OAR / FNIS AA (como estilos de arma do XPMSE ou MCO) precisam do plugin SKSE Themis (OAR para LE) ativo para trocar animações em jogo."));
+            hintTv.setTextColor(0xFFFDE68A);
+            hintTv.setTextSize(11f);
+            hintTv.setPadding(dp(10), dp(7), dp(10), dp(7));
+            GradientDrawable hBg = new GradientDrawable();
+            hBg.setColor(0x22F59E0B);
+            hBg.setStroke(dp(1), 0x88F59E0B);
+            hBg.setCornerRadius(dp(6));
+            hintTv.setBackground(hBg);
+            LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hLp.bottomMargin = dp(8);
+            modalBodyContainer.addView(hintTv, hLp);
         }
 
         /* 3. Scanning indicator or error */
@@ -7512,7 +7533,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v1.3";
+        return "v1.3 r2";
     }
 
     private boolean isTouchMapEnabled() {

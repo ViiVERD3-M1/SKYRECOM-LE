@@ -32,9 +32,12 @@ typedef struct {
     FILE*   fp;
     int64_t cached_size; /* >= 0 for read-only files to avoid repeated fstat() syscalls */
     char*   mem_buf;     /* Optional in-memory override buffer (one-shot Skyrim.ini injection) */
-    size_t  mem_size;
-    size_t  mem_pos;
-    char    path[512];
+    size_t   mem_size;
+    size_t   mem_pos;
+    uint64_t mem_ct;
+    uint64_t mem_at;
+    uint64_t mem_wt;
+    char     path[512];
     DWORD   access;
     DWORD   share;
     uint8_t write_dirty;
@@ -111,6 +114,128 @@ static uint64_t s_vfs_read_calls = 0u;
 static uint64_t s_vfs_read_bytes = 0u;
 static uint32_t s_vfs_dds_max_dim = 0u; /* Mirrors skyrecom_graphics_set_max_texture_dim() */
 static uint32_t s_vfs_dds_skip_logs = 0u;
+
+/* Small Read-Only Loose-File RAM LRU Cache (<=256 KiB/file, 4 MiB cap):
+ * Eliminates repeated Android /dev/fuse open()+fstat()+read()+close() IPC round-trips
+ * for hot read-only assets (.xml, .nif, .hkx, .ini, .json, .pex, etc.).
+ * Automatically invalidated on any write/delete/copy/move targeting the cached path. */
+#define VFS_RO_CACHE_SLOTS     32
+#define VFS_RO_CACHE_MAX_FILE  (256u * 1024u)
+#define VFS_RO_CACHE_MAX_TOTAL (4u * 1024u * 1024u)
+
+typedef struct {
+    int      used;
+    char     path[512];
+    uint8_t* data;
+    size_t   size;
+    uint64_t lru_seq;
+    uint64_t ct;
+    uint64_t at;
+    uint64_t wt;
+} vfs_ro_cache_ent_t;
+
+static vfs_ro_cache_ent_t s_ro_cache[VFS_RO_CACHE_SLOTS];
+static size_t             s_ro_cache_bytes = 0u;
+static uint64_t           s_ro_cache_seq   = 0u;
+
+static void vfs_ro_cache_invalidate_all_locked(void) {
+    for (int i = 0; i < VFS_RO_CACHE_SLOTS; ++i) {
+        if (s_ro_cache[i].used) {
+            free(s_ro_cache[i].data);
+            s_ro_cache[i].data = NULL;
+            s_ro_cache[i].size = 0u;
+            s_ro_cache[i].used = 0;
+        }
+    }
+    s_ro_cache_bytes = 0u;
+}
+
+static void vfs_ro_cache_invalidate_path_locked(const char* resolved) {
+    if (!resolved || !resolved[0]) return;
+    for (int i = 0; i < VFS_RO_CACHE_SLOTS; ++i) {
+        if (s_ro_cache[i].used && strcmp(s_ro_cache[i].path, resolved) == 0) {
+            if (s_ro_cache_bytes >= s_ro_cache[i].size) s_ro_cache_bytes -= s_ro_cache[i].size;
+            else s_ro_cache_bytes = 0u;
+            free(s_ro_cache[i].data);
+            s_ro_cache[i].data = NULL;
+            s_ro_cache[i].size = 0u;
+            s_ro_cache[i].used = 0;
+            break;
+        }
+    }
+}
+
+static int vfs_ro_cache_is_eligible_path(const char* resolved) {
+    size_t rlen = strlen(resolved);
+    if (rlen >= 4u) {
+        const char* e4 = resolved + rlen - 4u;
+        /* Never cache mutable save/log/temp files */
+        if ((e4[0] == '.') && (
+            ((e4[1] | 32) == 'e' && (e4[2] | 32) == 's' && (e4[3] | 32) == 's') ||
+            ((e4[1] | 32) == 't' && (e4[2] | 32) == 'm' && (e4[3] | 32) == 'p') ||
+            ((e4[1] | 32) == 'b' && (e4[2] | 32) == 'a' && (e4[3] | 32) == 'k') ||
+            ((e4[1] | 32) == 'l' && (e4[2] | 32) == 'o' && (e4[3] | 32) == 'g'))) {
+            return 0;
+        }
+    }
+    if (rlen >= 5u) {
+        const char* e5 = resolved + rlen - 5u;
+        if (e5[0] == '.' && (e5[1] | 32) == 's' && (e5[2] | 32) == 'k' &&
+            (e5[3] | 32) == 's' && (e5[4] | 32) == 'e') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void vfs_ro_cache_put_locked(const char* resolved, const uint8_t* buf, size_t sz,
+                                    uint64_t ct, uint64_t at, uint64_t wt) {
+    if (!resolved || !buf || sz == 0u || sz > VFS_RO_CACHE_MAX_FILE) return;
+    vfs_ro_cache_invalidate_path_locked(resolved);
+    while (s_ro_cache_bytes + sz > VFS_RO_CACHE_MAX_TOTAL) {
+        int oldest = -1;
+        uint64_t min_seq = UINT64_MAX;
+        for (int i = 0; i < VFS_RO_CACHE_SLOTS; ++i) {
+            if (s_ro_cache[i].used && s_ro_cache[i].lru_seq < min_seq) {
+                min_seq = s_ro_cache[i].lru_seq;
+                oldest = i;
+            }
+        }
+        if (oldest < 0) break;
+        if (s_ro_cache_bytes >= s_ro_cache[oldest].size) s_ro_cache_bytes -= s_ro_cache[oldest].size;
+        else s_ro_cache_bytes = 0u;
+        free(s_ro_cache[oldest].data);
+        s_ro_cache[oldest].data = NULL;
+        s_ro_cache[oldest].used = 0;
+    }
+    int slot = -1;
+    uint64_t min_seq = UINT64_MAX;
+    for (int i = 0; i < VFS_RO_CACHE_SLOTS; ++i) {
+        if (!s_ro_cache[i].used) { slot = i; break; }
+        if (s_ro_cache[i].lru_seq < min_seq) { min_seq = s_ro_cache[i].lru_seq; slot = i; }
+    }
+    if (slot < 0) return;
+    if (s_ro_cache[slot].used) {
+        if (s_ro_cache_bytes >= s_ro_cache[slot].size) s_ro_cache_bytes -= s_ro_cache[slot].size;
+        else s_ro_cache_bytes = 0u;
+        free(s_ro_cache[slot].data);
+        s_ro_cache[slot].data = NULL;
+        s_ro_cache[slot].used = 0;
+    }
+    uint8_t* copy = (uint8_t*)malloc(sz);
+    if (!copy) return;
+    memcpy(copy, buf, sz);
+    s_ro_cache[slot].used = 1;
+    strncpy(s_ro_cache[slot].path, resolved, sizeof(s_ro_cache[slot].path) - 1);
+    s_ro_cache[slot].path[sizeof(s_ro_cache[slot].path) - 1] = '\0';
+    s_ro_cache[slot].data = copy;
+    s_ro_cache[slot].size = sz;
+    s_ro_cache[slot].lru_seq = ++s_ro_cache_seq;
+    s_ro_cache[slot].ct = ct;
+    s_ro_cache[slot].at = at;
+    s_ro_cache[slot].wt = wt;
+    s_ro_cache_bytes += sz;
+}
 
 void skyrecom_vfs_set_dds_max_dim(uint32_t max_dim) {
     __atomic_store_n(&s_vfs_dds_max_dim, max_dim, __ATOMIC_RELEASE);
@@ -679,9 +804,17 @@ const char* skyrecom_vfs_get_user_root(void) { return s_user_root; }
 void skyrecom_vfs_cleanup(void) {
     vfs_lock();
     for (int i = 0; i < MAX_VFS_FILES; ++i) {
-        if (s_files[i].in_use && s_files[i].fp) {
-            fclose(s_files[i].fp);
-            s_files[i].fp = NULL;
+        if (s_files[i].in_use) {
+            if (s_files[i].fp) {
+                fclose(s_files[i].fp);
+                s_files[i].fp = NULL;
+            }
+            if (s_files[i].mem_buf) {
+                free(s_files[i].mem_buf);
+                s_files[i].mem_buf = NULL;
+                s_files[i].mem_size = 0u;
+                s_files[i].mem_pos = 0u;
+            }
             s_files[i].in_use = 0;
         }
     }
@@ -699,6 +832,7 @@ void skyrecom_vfs_cleanup(void) {
         }
     }
     ini_cache_invalidate_all_locked();
+    vfs_ro_cache_invalidate_all_locked();
     vfs_dir_cache_invalidate_all();
     vfs_unlock();
 }
@@ -1920,6 +2054,62 @@ HANDLE skyrecom_create_file_a(const char* lpFileName, DWORD dwDesiredAccess, DWO
         return INVALID_HANDLE_VALUE;
     }
 
+    /* Fast path: small read-only loose file already in RAM LRU cache -> ZERO FUSE IPC! */
+    int ro_eligible = read_open && vfs_ro_cache_is_eligible_path(resolved) &&
+                      !(s_oneshot_load_save[0] != '\0' && is_skyrim_ini_path(resolved));
+    if (ro_eligible) {
+        vfs_lock();
+        for (int ci = 0; ci < VFS_RO_CACHE_SLOTS; ++ci) {
+            if (s_ro_cache[ci].used && strcmp(s_ro_cache[ci].path, resolved) == 0) {
+                char* dup = (char*)malloc(s_ro_cache[ci].size);
+                if (dup) {
+                    memcpy(dup, s_ro_cache[ci].data, s_ro_cache[ci].size);
+                    s_ro_cache[ci].lru_seq = ++s_ro_cache_seq;
+                    HANDLE hit_h = INVALID_HANDLE_VALUE;
+                    for (int i = 0; i < MAX_VFS_FILES; ++i) {
+                        if (!s_files[i].in_use) {
+                            s_files[i].in_use = 1;
+                            s_files[i].fp = NULL;
+                            s_files[i].fd = -1;
+                            s_files[i].access = dwDesiredAccess;
+                            s_files[i].share = dwShareMode;
+                            s_files[i].write_dirty = 0u;
+                            s_files[i].is_ini = 0u;
+                            s_files[i].dds_virt = 0u;
+                            s_files[i].dds_skip = 0;
+                            s_files[i].dds_vpos = 0;
+                            s_files[i].dds_vsize = 0;
+                            s_files[i].cached_size = (int64_t)s_ro_cache[ci].size;
+                            s_files[i].mem_buf = dup;
+                            s_files[i].mem_size = s_ro_cache[ci].size;
+                            s_files[i].mem_pos = 0u;
+                            s_files[i].mem_ct = s_ro_cache[ci].ct;
+                            s_files[i].mem_at = s_ro_cache[ci].at;
+                            s_files[i].mem_wt = s_ro_cache[ci].wt;
+                            strncpy(s_files[i].path, resolved, sizeof(s_files[i].path) - 1);
+                            s_files[i].path[sizeof(s_files[i].path) - 1] = '\0';
+                            hit_h = (HANDLE)(uintptr_t)(0x20000000u | (uint32_t)(i + 1));
+                            break;
+                        }
+                    }
+                    vfs_unlock();
+                    if (hit_h != INVALID_HANDLE_VALUE) return hit_h;
+                    free(dup);
+                    skyrecom_set_last_error(4u);
+                    return INVALID_HANDLE_VALUE;
+                }
+                break;
+            }
+        }
+        vfs_unlock();
+    }
+
+    if (dwDesiredAccess & (GENERIC_WRITE | GENERIC_ALL)) {
+        vfs_lock();
+        vfs_ro_cache_invalidate_path_locked(resolved);
+        vfs_unlock();
+    }
+
     const char* mode = "rb";
     if ((dwDesiredAccess & GENERIC_WRITE) && (dwDesiredAccess & GENERIC_READ)) {
         if (dwCreationDisposition == CREATE_ALWAYS || dwCreationDisposition == TRUNCATE_EXISTING) {
@@ -1978,6 +2168,7 @@ HANDLE skyrecom_create_file_a(const char* lpFileName, DWORD dwDesiredAccess, DWO
     raw_fd = fileno(fp);
 #endif
     int64_t pre_size = -1;
+    uint64_t pre_ct = 0u, pre_at = 0u, pre_wt = 0u;
     uint8_t dds_virt_active = 0u;
     uint8_t dds_hdr_tmp[128];
     int64_t dds_skip_tmp = 0;
@@ -1986,11 +2177,67 @@ HANDLE skyrecom_create_file_a(const char* lpFileName, DWORD dwDesiredAccess, DWO
     if ((dwDesiredAccess & GENERIC_WRITE) == 0u && raw_fd >= 0) {
 #if defined(_WIN32)
         struct _stat64 st;
-        if (_fstat64(raw_fd, &st) == 0) pre_size = (int64_t)st.st_size;
+        if (_fstat64(raw_fd, &st) == 0) {
+            pre_size = (int64_t)st.st_size;
+            pre_ct = unix_sec_to_filetime(st.st_ctime);
+            pre_at = unix_sec_to_filetime(st.st_atime);
+            pre_wt = unix_sec_to_filetime(st.st_mtime);
+        }
 #else
         struct stat st;
-        if (fstat(raw_fd, &st) == 0) pre_size = (int64_t)st.st_size;
+        if (fstat(raw_fd, &st) == 0) {
+            pre_size = (int64_t)st.st_size;
+            pre_ct = unix_sec_to_filetime(st.st_ctime);
+            pre_at = unix_sec_to_filetime(st.st_atime);
+            pre_wt = unix_sec_to_filetime(st.st_mtime);
+        }
 #endif
+        if (ro_eligible && !path_is_dds && pre_size > 0 && (size_t)pre_size <= VFS_RO_CACHE_MAX_FILE) {
+            size_t fsz = (size_t)pre_size;
+            uint8_t* mb = (uint8_t*)malloc(fsz);
+            if (mb) {
+                size_t got = fread(mb, 1, fsz, fp);
+                if (got == fsz) {
+                    fclose(fp);
+                    vfs_lock();
+                    vfs_ro_cache_put_locked(resolved, mb, fsz, pre_ct, pre_at, pre_wt);
+                    HANDLE c_h = INVALID_HANDLE_VALUE;
+                    for (int i = 0; i < MAX_VFS_FILES; ++i) {
+                        if (!s_files[i].in_use) {
+                            s_files[i].in_use = 1;
+                            s_files[i].fp = NULL;
+                            s_files[i].fd = -1;
+                            s_files[i].access = dwDesiredAccess;
+                            s_files[i].share = dwShareMode;
+                            s_files[i].write_dirty = 0u;
+                            s_files[i].is_ini = path_is_ini;
+                            s_files[i].dds_virt = 0u;
+                            s_files[i].dds_skip = 0;
+                            s_files[i].dds_vpos = 0;
+                            s_files[i].dds_vsize = 0;
+                            s_files[i].cached_size = pre_size;
+                            s_files[i].mem_buf = (char*)mb;
+                            s_files[i].mem_size = fsz;
+                            s_files[i].mem_pos = 0u;
+                            s_files[i].mem_ct = pre_ct;
+                            s_files[i].mem_at = pre_at;
+                            s_files[i].mem_wt = pre_wt;
+                            strncpy(s_files[i].path, resolved, sizeof(s_files[i].path) - 1);
+                            s_files[i].path[sizeof(s_files[i].path) - 1] = '\0';
+                            c_h = (HANDLE)(uintptr_t)(0x20000000u | (uint32_t)(i + 1));
+                            break;
+                        }
+                    }
+                    vfs_unlock();
+                    if (c_h != INVALID_HANDLE_VALUE) return c_h;
+                    free(mb);
+                    skyrecom_set_last_error(4u);
+                    return INVALID_HANDLE_VALUE;
+                }
+                free(mb);
+                rewind(fp);
+            }
+        }
         if (read_open && path_is_dds && pre_size > 262144) {
             uint32_t max_dim = __atomic_load_n(&s_vfs_dds_max_dim, __ATOMIC_ACQUIRE);
             if (max_dim > 0u && vfs_try_prepare_dds_mipskip(raw_fd, fp, pre_size, max_dim,
@@ -2093,7 +2340,7 @@ BOOL skyrecom_read_file(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRea
                         DWORD* lpNumberOfBytesRead, void* lpOverlapped) {
     (void)lpOverlapped;
     int idx = vfs_handle_to_index(hFile);
-    if (idx < 0 || !s_files[idx].in_use || !s_files[idx].fp) {
+    if (idx < 0 || !s_files[idx].in_use || (!s_files[idx].fp && !s_files[idx].mem_buf)) {
         skyrecom_set_last_error(6u);
         return FALSE;
     }
@@ -2159,7 +2406,7 @@ BOOL skyrecom_read_file_at(HANDLE hFile, uint64_t offset, LPVOID lpBuffer, DWORD
                            DWORD* lpNumberOfBytesRead) {
     if (lpNumberOfBytesRead) *lpNumberOfBytesRead = 0u;
     int idx = vfs_handle_to_index(hFile);
-    if (idx < 0 || !s_files[idx].in_use || !s_files[idx].fp) {
+    if (idx < 0 || !s_files[idx].in_use || (!s_files[idx].fp && !s_files[idx].mem_buf)) {
         skyrecom_set_last_error(6u);
         return FALSE;
     }
@@ -2289,7 +2536,7 @@ BOOL skyrecom_write_file_at(HANDLE hFile, uint64_t offset, LPCVOID lpBuffer, DWO
 
 DWORD skyrecom_set_file_pointer(HANDLE hFile, LONG lDistanceToMove, LONG* lpDistanceToMoveHigh, DWORD dwMoveMethod) {
     int idx = vfs_handle_to_index(hFile);
-    if (idx < 0 || !s_files[idx].in_use || !s_files[idx].fp) {
+    if (idx < 0 || !s_files[idx].in_use || (!s_files[idx].fp && !s_files[idx].mem_buf)) {
         skyrecom_set_last_error(6u);
         return INVALID_FILE_SIZE;
     }
@@ -2355,7 +2602,7 @@ DWORD skyrecom_get_file_size(HANDLE hFile, DWORD* lpFileSizeHigh) {
 
 BOOL skyrecom_get_file_size_ex(HANDLE hFile, int64_t* lpFileSize) {
     int idx = vfs_handle_to_index(hFile);
-    if (idx < 0 || !s_files[idx].in_use || !s_files[idx].fp || !lpFileSize) {
+    if (idx < 0 || !s_files[idx].in_use || (!s_files[idx].fp && !s_files[idx].mem_buf) || !lpFileSize) {
         skyrecom_set_last_error(6u);
         return FALSE;
     }
@@ -2381,9 +2628,15 @@ BOOL skyrecom_get_file_size_ex(HANDLE hFile, int64_t* lpFileSize) {
 
 BOOL skyrecom_get_file_time(HANDLE hFile, uint64_t* lpCreation, uint64_t* lpLastAccess, uint64_t* lpLastWrite) {
     int idx = vfs_handle_to_index(hFile);
-    if (idx < 0 || !s_files[idx].in_use || !s_files[idx].fp) {
+    if (idx < 0 || !s_files[idx].in_use || (!s_files[idx].fp && !s_files[idx].mem_buf)) {
         skyrecom_set_last_error(6u);
         return FALSE;
+    }
+    if (!s_files[idx].fp && s_files[idx].mem_buf) {
+        if (lpCreation)   *lpCreation   = s_files[idx].mem_ct;
+        if (lpLastAccess) *lpLastAccess = s_files[idx].mem_at;
+        if (lpLastWrite)  *lpLastWrite  = s_files[idx].mem_wt;
+        return TRUE;
     }
 #if defined(_WIN32)
     struct _stat64 st;
@@ -2400,7 +2653,8 @@ BOOL skyrecom_get_file_time(HANDLE hFile, uint64_t* lpCreation, uint64_t* lpLast
 
 BOOL skyrecom_flush_file_buffers(HANDLE hFile) {
     int idx = vfs_handle_to_index(hFile);
-    if (idx < 0 || !s_files[idx].in_use || !s_files[idx].fp) return FALSE;
+    if (idx < 0 || !s_files[idx].in_use || (!s_files[idx].fp && !s_files[idx].mem_buf)) return FALSE;
+    if (!s_files[idx].fp) return TRUE;
     s_files[idx].write_dirty = 0u;
     return fflush(s_files[idx].fp) == 0 ? TRUE : FALSE;
 }
@@ -2573,6 +2827,7 @@ BOOL skyrecom_delete_file_a(const char* lpFileName) {
         vfs_dir_cache_invalidate_parent(resolved);
         vfs_lock();
         ini_cache_invalidate_all_locked();
+        vfs_ro_cache_invalidate_path_locked(resolved);
         vfs_unlock();
         return TRUE;
     }
@@ -2607,6 +2862,7 @@ BOOL skyrecom_copy_file_a(const char* lpExisting, const char* lpNew, BOOL bFailI
     vfs_dir_cache_invalidate_parent(dst);
     vfs_lock();
     ini_cache_invalidate_all_locked();
+    vfs_ro_cache_invalidate_path_locked(dst);
     vfs_unlock();
     return TRUE;
 }
@@ -2621,6 +2877,8 @@ BOOL skyrecom_move_file_a(const char* lpExisting, const char* lpNew) {
         vfs_dir_cache_invalidate_parent(dst);
         vfs_lock();
         ini_cache_invalidate_all_locked();
+        vfs_ro_cache_invalidate_path_locked(src);
+        vfs_ro_cache_invalidate_path_locked(dst);
         vfs_unlock();
         return TRUE;
     }
