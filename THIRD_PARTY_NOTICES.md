@@ -39,6 +39,7 @@ licenses, each of which is compatible with GNU GPL v3.0:
 | **libadrenotools & linkernsbypass** (Billy Laws) | Custom Vulkan GPU driver loader for Adreno | BSD-2-Clause | Compatible with GPLv3 |
 | **zlib** (Jean-loup Gailly & Mark Adler) | Deflate compression/decompression | zlib | Compatible with GPLv3 |
 | **Android NDK `libc++_shared`** (LLVM Project) | C++ standard library runtime | Apache-2.0 WITH LLVM-exception | Compatible with GPLv3 |
+| **Microsoft STL** (`msvcp140*.dll`, built from open-source `microsoft/STL`) | On-demand x86-32 C++ standard library runtime for MSVC-compiled SKSE plugins | Apache-2.0 WITH LLVM-exception | Compatible with GPLv3 |
 
 Full copies of packaged third-party licenses are distributed inside the Android APK under `assets/licenses/`.
 

@@ -42,8 +42,11 @@ recomp_func_t skyrecom_win32_find_core_bridge(const char* name);
 /* Retrieve human-readable "dll!func" label for a diagnostic unbridged thunk VA */
 const char* skyrecom_win32_get_unbridged_label(uint32_t thunk_va);
 
-/* Close a bridge-owned Win32 handle (e.g. file mapping 0x62000000); returns 1 if handled */
+/* Close a bridge-owned Win32 handle (e.g. file mapping 0x62000000, toolhelp 0x63000000); returns 1 if handled */
 int skyrecom_win32_pe_close_handle(uint32_t raw_handle);
+
+/* Wrap SKSEPlugin_Query / SKSEPlugin_Load with startup-only fault isolation (zero gameplay overhead) */
+uint32_t skyrecom_win32_wrap_skse_plugin_entry(uint32_t hmod, const char* proc_name, uint32_t target_va);
 
 /* Statistics for audits/tests */
 uint32_t skyrecom_win32_get_canonical_thunk_count(void);

@@ -1107,7 +1107,13 @@ static void bridge_GetProcAddress(void) {
             resolved = skyrecom_pe_dll_get_proc_address(hmod, NULL, (uint16_t)proc_va);
         } else {
             const char* proc = (const char*)guest_to_host(proc_va);
-            if (proc) resolved = skyrecom_pe_dll_get_proc_address(hmod, proc, 0u);
+            if (proc) {
+                resolved = skyrecom_pe_dll_get_proc_address(hmod, proc, 0u);
+                if (resolved != 0u &&
+                    (strcmp(proc, "SKSEPlugin_Query") == 0 || strcmp(proc, "SKSEPlugin_Load") == 0)) {
+                    resolved = skyrecom_win32_wrap_skse_plugin_entry(hmod, proc, resolved);
+                }
+            }
         }
         if (resolved == 0u) skyrecom_set_last_error(WIN32_ERR_PROC_NOT_FOUND);
         stdcall_return(resolved, 8);

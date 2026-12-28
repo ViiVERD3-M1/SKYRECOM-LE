@@ -411,6 +411,13 @@ static int resolve_dll_host_path(const char* path_or_name, const char* parent_ho
 #endif
         if (find_in_dir_ci(plug_dir, with_ext, out_host, max_len)) return 1;
     }
+
+    /* 5. Bundled open-source Win32 runtime DLLs (e.g. Apache-2.0/LLVM Microsoft STL msvcp140*.dll),
+     *    loaded strictly on demand only if a plugin imports them and user didn't override in game dir. */
+    const char* bundled_dir = getenv("SKYRECOM_BUNDLED_WIN32_DIR");
+    if (bundled_dir && *bundled_dir) {
+        if (find_in_dir_ci(bundled_dir, with_ext, out_host, max_len)) return 1;
+    }
     return 0;
 }
 
@@ -619,6 +626,7 @@ static int bind_pe_imports(uint32_t base_va, uint32_t image_size,
 
         int is_emulated = skyrecom_win32_is_emulated_dll(dep_name);
         uint32_t dep_hmod = 0u;
+        uint32_t dep_missing = 0u;
         if (!is_emulated) {
             /* Check if dependency is already loaded, or load from sibling / game dirs */
             dep_hmod = skyrecom_pe_dll_find_handle(dep_name);
@@ -629,10 +637,6 @@ static int bind_pe_imports(uint32_t base_va, uint32_t image_size,
                         dep_hmod = 0u;
                     }
                 }
-            }
-            if (dep_hmod == 0u) {
-                fprintf(stderr, "[SKYRECOM:PE32] WARNING: '%s' imports missing external DLL '%s'\n",
-                        self_name ? self_name : "?", dep_name);
             }
         }
 
@@ -662,6 +666,7 @@ static int bind_pe_imports(uint32_t base_va, uint32_t image_size,
                 if (resolved_va >= SKYRECOM_UNBRIDGED_THUNK_BASE &&
                     resolved_va < SKYRECOM_UNBRIDGED_THUNK_LIMIT) {
                     missing++;
+                    dep_missing++;
                 } else if (resolved_va != 0u) {
                     bound++;
                 }
@@ -671,15 +676,33 @@ static int bind_pe_imports(uint32_t base_va, uint32_t image_size,
                     bound++;
                 } else {
                     resolved_va = skyrecom_win32_resolve_import_va(dep_name, fn_name, ordinal, 1);
-                    missing++;
+                    if (resolved_va >= SKYRECOM_UNBRIDGED_THUNK_BASE &&
+                        resolved_va < SKYRECOM_UNBRIDGED_THUNK_LIMIT) {
+                        missing++;
+                        dep_missing++;
+                    } else if (resolved_va != 0u) {
+                        bound++;
+                    }
                 }
             } else {
+                /* External DLL not present on disk: try native fallback bridges (e.g. MSVCP140) */
                 resolved_va = skyrecom_win32_resolve_import_va(dep_name, fn_name, ordinal, 1);
-                missing++;
+                if (resolved_va >= SKYRECOM_UNBRIDGED_THUNK_BASE &&
+                    resolved_va < SKYRECOM_UNBRIDGED_THUNK_LIMIT) {
+                    missing++;
+                    dep_missing++;
+                } else if (resolved_va != 0u) {
+                    bound++;
+                }
             }
 
             uint8_t* iat_slot = (uint8_t*)guest_to_host_checked(base_va + iat_rva, 4u, 1);
             if (iat_slot) wr32(iat_slot, resolved_va);
+        }
+
+        if (!is_emulated && dep_hmod == 0u && dep_missing > 0u) {
+            fprintf(stderr, "[SKYRECOM:PE32] WARNING: '%s' imports %u unresolved symbol(s) from missing external DLL '%s'\n",
+                    self_name ? self_name : "?", dep_missing, dep_name);
         }
     }
 
@@ -945,11 +968,19 @@ int skyrecom_pe_dll_load_from_memory(const void* pe_bytes, size_t pe_size,
         if (mod->entry_point_va != 0u) {
             uint32_t dllmain_ret = 1u;
             int rc = exec_fn(mod->entry_point_va, 3u, args, &dllmain_ret);
-            mod->dllmain_called = 1;
             if (rc != 0 || dllmain_ret == 0u) {
                 fprintf(stderr, "[SKYRECOM:PE32] WARNING: '%s' DllMain returned rc=%d eax=%u\n",
                         base_name, rc, dllmain_ret);
+                /* Isolate failed plugin DLLs so LoadLibrary returns NULL and SKSE continues safely */
+                if (ci_strcmp(base_name, "skse_1_9_32.dll") != 0) {
+                    fprintf(stderr, "[SKYRECOM:PE32:ISOLATE] Unloading failed plugin '%s' (rc=%d, eax=%u)\n",
+                            base_name, rc, dllmain_ret);
+                    mod->dllmain_called = 0;
+                    skyrecom_pe_dll_free(base_va);
+                    return -4;
+                }
             } else {
+                mod->dllmain_called = 1;
                 fprintf(stderr, "[SKYRECOM:PE32] '%s' DllMain(PROCESS_ATTACH) OK (eax=%u)\n",
                         base_name, dllmain_ret);
             }

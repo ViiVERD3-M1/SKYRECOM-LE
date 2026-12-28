@@ -1,6 +1,6 @@
 # SKYRECOM LE
 
-![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.3%20r2-blue)
+![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.3%20r3-blue)
 ![Plataforma](https://img.shields.io/badge/Android-ARM64%20(API%2028%2B)-3DDC84)
 ![Foco GPU](https://img.shields.io/badge/Foco%20Principal-ARM%20Mali%20(Vulkan%201.1)-0091BD)
 ![Renderizador](https://img.shields.io/badge/MALVYR%209%20%2B%20MTE-Vulkan%201.1-AC162C)
@@ -93,7 +93,7 @@ Enquanto soluções tradicionais de emulação costumam sofrer em GPUs Mali por 
 
 ## Status Atual e Limitações Conhecidas
 
-- O projeto está em desenvolvimento ativo (**`v1.3 r2`**).
+- O projeto está em desenvolvimento ativo (**`v1.3 r3`**).
 - **Apenas mods de Skyrim Legendary Edition (32-bit / `1.9.32.0`):** plugins SKSE compilados para 64-bit (*Special Edition / Anniversary Edition*) são rejeitados automaticamente.
 - **Wrappers gráficos de PC (ENB / ReShade):** não são suportados (os efeitos de pós-processamento, nitidez, anti-aliasing e perfil de cor são nativos do renderizador **MALVYR 9**).
 - Mods muito pesados que adicionam passagens 3D extras por frame (como minimapas 3D em tempo real ou física pesada) têm impacto natural de GPU/CPU semelhante ao PC.
@@ -114,7 +114,7 @@ O **SKYRECOM LE** é resultado de estudo técnico contínuo em recompilação es
 ### Bibliotecas e Componentes Open-Source Integrados
 - **MALVYR 9 & MALVYR Texture Engine (MTE):** renderizador gráfico nativo Direct3D 9 → Vulkan 1.1 e transcodificador BC1/BC2/BC3 → ASTC 4x4 (NEON + Vulkan Compute) desenvolvidos sob medida para o projeto.
 - **Epimetheus / Pandora Behaviour Engine+ (GPLv3) e serde-hkx (MIT / Apache-2.0):** motor nativo ARM64 de geração de animações/behaviors (FNIS / Nemesis / Pandora) e serializador `.hkx` 32-bit de Skyrim LE embarcados no launcher (projetos open-source independentes — sem afiliação ou participação direta de seus autores no SKYRECOM LE).
-- **Zydis (MIT):** decodificador x86-32 utilizado pela VM PE32 e pelo compilador JIT nativo ARM64/NEON para execução do SKSE 1.7.3 oficial e plugins fornecidos pelo usuário.
+- **Zydis (MIT) & Microsoft STL (Apache-2.0 WITH LLVM-exception):** decodificador x86-32 utilizado pela VM PE32 / JIT ARM64 e runtime C++ padrão open-source (`msvcp140`) carregado sob demanda para plugins SKSE modernos compilados com MSVC.
 - **shaderc, glslang, SPIRV-Tools, volk e astc-encoder:** compilação SPIR-V em tempo de execução, carregamento dinâmico de Vulkan 1.1 e codificação ASTC 4x4.
 - **SDL3, FAudio e FFmpeg (LGPL-2.1+):** camada de janela/entrada Android, áudio posicional XAudio2/X3DAudio e decodificação dinâmica de WMA.
 - **libarchive, XZ/liblzma e zlib:** extração limpa de mods em `.zip`, `.7z` e `.rar` (RAR4/RAR5) diretamente no celular.

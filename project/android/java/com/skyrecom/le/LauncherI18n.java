@@ -572,6 +572,7 @@ public final class LauncherI18n {
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT)\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz e contribuidores — GNU GPLv3)\n"
             + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Microsoft STL (Apache-2.0 LLVM Exception — runtime C++ msvcp140 open-source)\n"
             + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) & Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)",
             "The projects below are independent works by their respective authors, used solely under their open-source licenses — their authors did not participate in, sponsor, or endorse SKYRECOM LE:\n\n"
             + "• PCRecomp (sp00nz — MIT; blast/zlib by Mark Adler)\n"
@@ -583,6 +584,7 @@ public final class LauncherI18n {
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT)\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz and contributors — GNU GPLv3)\n"
             + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Microsoft STL (Apache-2.0 LLVM Exception — open-source msvcp140 C++ runtime)\n"
             + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) & Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)",
             "Los proyectos siguientes son obras independientes de sus respectivos autores, utilizados únicamente conforme a sus licencias open-source — sus autores no participaron, no patrocinan ni respaldan a SKYRECOM LE:\n\n"
             + "• PCRecomp (sp00nz — MIT; blast/zlib de Mark Adler)\n"
@@ -594,6 +596,7 @@ public final class LauncherI18n {
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT)\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz y colaboradores — GNU GPLv3)\n"
             + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Microsoft STL (Apache-2.0 LLVM Exception — runtime C++ msvcp140 open-source)\n"
             + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) & Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)",
             "Указанные ниже проекты являются независимыми разработками их авторов и используются исключительно в рамках их open-source лицензий — их авторы не участвовали в разработке, не спонсируют и не одобряют SKYRECOM LE:\n\n"
             + "• PCRecomp (sp00nz — MIT; blast/zlib от Марка Адлера)\n"
@@ -605,6 +608,7 @@ public final class LauncherI18n {
             + "• Zydis (Zyantific / Флориан Бернд и Йоэль Хёнер — MIT)\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz и участники — GNU GPLv3)\n"
             + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Microsoft STL (Apache-2.0 LLVM Exception — open-source C++ runtime msvcp140)\n"
             + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) и Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)");
         add("Projeto independente, comunitário e sem fins comerciais. Este aplicativo NÃO inclui, NÃO embute e NÃO distribui nenhum arquivo, executável, textura, som ou dado original de The Elder Scrolls V: Skyrim — o usuário deve fornecer sua própria cópia legítima do jogo.\n\nThe Elder Scrolls V: Skyrim, Bethesda e demais marcas citadas pertencem à Bethesda Softworks LLC / ZeniMax Media Inc. Sem afiliação, patrocínio ou endosso oficial.",
             "Independent, community-driven, non-commercial project. This application does NOT include, embed, or distribute any original files, executables, textures, audio, or data from The Elder Scrolls V: Skyrim — the user must provide their own legally owned copy of the game.\n\nThe Elder Scrolls V: Skyrim, Bethesda, and all related trademarks belong to Bethesda Softworks LLC / ZeniMax Media Inc. No official affiliation, sponsorship, or endorsement.",
@@ -1548,6 +1552,7 @@ public final class LauncherI18n {
             + "• libarchive (Tim Kientzle e contribuidores — Licença BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — Licença 0BSD) & zlib (Licença zlib) — Extração clean-room de mods (.zip, .7z, .rar).\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz e contribuidores — Licença GNU GPLv3) — Motor nativo ARM64 de compilação de animações e behaviors Nemesis / FNIS / Pandora para Skyrim LE.\n"
             + "• serde-hkx (SARDONYX — Licenças MIT / Apache-2.0) — Serialização e conversão nativa de arquivos Havok HKX 32-bit LE.\n"
+            + "• Microsoft STL (Microsoft Corporation e contribuidores — Licença Apache-2.0 com LLVM Exception) — Runtime C++ padrão open-source (msvcp140) carregado sob demanda para plugins SKSE compilados com MSVC.\n"
             + "• Android NDK (libc++_shared) — Biblioteca padrão C++ no Android (Licença Apache-2.0 com LLVM Exception).\n"
             + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Licenças Apache-2.0 / MIT).\n"
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — Licença MIT) — Decodificador x86-32 utilizado pelo SKYRECOM-PE32-JIT.\n"
@@ -1562,6 +1567,7 @@ public final class LauncherI18n {
             + "• libarchive (Tim Kientzle and contributors — BSD-2-Clause License), XZ Utils / liblzma (Tukaani Project — 0BSD License) & zlib (zlib License) — Clean-room mod extraction (.zip, .7z, .rar).\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz and contributors — GNU GPLv3 License) — Native ARM64 Nemesis / FNIS / Pandora behavior & animation compiler for Skyrim LE.\n"
             + "• serde-hkx (SARDONYX — MIT / Apache-2.0 Licenses) — Native 32-bit LE Havok HKX serialization and conversion.\n"
+            + "• Microsoft STL (Microsoft Corporation and contributors — Apache-2.0 License with LLVM Exception) — Open-source C++ standard runtime (msvcp140) loaded on demand for MSVC-compiled SKSE plugins.\n"
             + "• Android NDK (libc++_shared) — C++ standard library on Android (Apache-2.0 License with LLVM Exception).\n"
             + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Apache-2.0 / MIT Licenses).\n"
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT License) — x86-32 instruction decoder used by SKYRECOM-PE32-JIT.\n"
@@ -1576,6 +1582,7 @@ public final class LauncherI18n {
             + "• libarchive (Tim Kientzle y colaboradores — Licencia BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — Licencia 0BSD) & zlib (Licencia zlib) — Extracción clean-room de mods (.zip, .7z, .rar).\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz y colaboradores — Licencia GNU GPLv3) — Motor nativo ARM64 de compilación de animaciones y behaviors Nemesis / FNIS / Pandora para Skyrim LE.\n"
             + "• serde-hkx (SARDONYX — Licencias MIT / Apache-2.0) — Serialización y conversión nativa de archivos Havok HKX 32-bit LE.\n"
+            + "• Microsoft STL (Microsoft Corporation y colaboradores — Licencia Apache-2.0 con LLVM Exception) — Runtime C++ estándar open-source (msvcp140) cargado bajo demanda para plugins SKSE compilados con MSVC.\n"
             + "• Android NDK (libc++_shared) — Biblioteca estándar C++ en Android (Licencia Apache-2.0 con LLVM Exception).\n"
             + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Licencias Apache-2.0 / MIT).\n"
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — Licencia MIT) — Decodificador x86-32 utilizado por SKYRECOM-PE32-JIT.\n"
@@ -1590,6 +1597,7 @@ public final class LauncherI18n {
             + "• libarchive (Тим Кинтцле и участники — BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — 0BSD) и zlib (zlib) — Clean-room распаковка модов (.zip, .7z, .rar).\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz и участники — GNU GPLv3) — Нативный ARM64-компилятор анимаций и behaviors Nemesis / FNIS / Pandora для Skyrim LE.\n"
             + "• serde-hkx (SARDONYX — MIT / Apache-2.0) — Нативная сериализация и конвертация 32-bit LE Havok HKX.\n"
+            + "• Microsoft STL (Microsoft Corporation и участники — Apache-2.0 с LLVM Exception) — Open-source стандартная библиотека C++ (msvcp140), загружаемая по требованию для SKSE-плагинов, собранных в MSVC.\n"
             + "• Android NDK (libc++_shared) — Стандартная библиотека C++ на Android (Apache-2.0 с LLVM Exception).\n"
             + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — лицензии Apache-2.0 / MIT).\n"
             + "• Zydis (Zyantific / Флориан Бернд и Йоэль Хёнер — лицензия MIT) — Декодер x86-32 для SKYRECOM-PE32-JIT.\n"

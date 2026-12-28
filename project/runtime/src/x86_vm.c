@@ -2278,6 +2278,10 @@ static int vm_call_internal(uint32_t fn_va, int is_thiscall, uint32_t this_va,
     double   s_st[8]; memcpy(s_st, ctx->st, sizeof(s_st));
     uint64_t s_mm[8]; memcpy(s_mm, ctx->mm, sizeof(s_mm));
     SKYRECOM_XMM_REG s_xmm[8]; memcpy(s_xmm, ctx->xmm, sizeof(s_xmm));
+    uint32_t* fs0_ptr = (ctx->fs_base != 0u) ? (uint32_t*)guest_to_host_checked(ctx->fs_base, 4u, 1) : NULL;
+    uint32_t  s_fs0   = fs0_ptr ? *fs0_ptr : 0xFFFFFFFFu;
+    uint32_t  s_seh_unwound = t_seh_unwound;
+    uint32_t  s_seh_redir   = t_seh_redirect_eip;
 
     /* Allocate 16-byte aligned nested guest stack frame below current ESP */
     uint32_t frame_bytes = (argc + 2u) * 4u;
@@ -2290,10 +2294,21 @@ static int vm_call_internal(uint32_t fn_va, int is_thiscall, uint32_t this_va,
     SKYRECOM_REG_ESP(ctx) = call_esp;
     if (is_thiscall) SKYRECOM_REG_ECX(ctx) = this_va;
     ctx->cur_func = fn_va;
+    t_seh_unwound = 0u;
+    t_seh_redirect_eip = 0u;
+    /* Isolate nested guest SEH chain so an unhandled exception inside a nested call
+     * (e.g. isolated SKSEPlugin_Query/Load) can NEVER unwind across this host C frame
+     * into an outer guest SEH handler (e.g. skse_1_9_32.dll SafeCallLoadPlugin). */
+    if (fs0_ptr) *fs0_ptr = 0xFFFFFFFFu;
 
     int rc = skyrecom_x86_vm_run(fn_va);
     if (out_eax) *out_eax = SKYRECOM_REG_EAX(ctx);
     (void)is_cdecl;
+
+    /* Always restore outer caller's FS:[0] SEH chain */
+    if (fs0_ptr) *fs0_ptr = s_fs0;
+    t_seh_unwound      = s_seh_unwound;
+    t_seh_redirect_eip = s_seh_redir;
 
     /* Restore full caller guest state */
     SKYRECOM_REG_EAX(ctx) = s_eax; SKYRECOM_REG_ECX(ctx) = s_ecx;

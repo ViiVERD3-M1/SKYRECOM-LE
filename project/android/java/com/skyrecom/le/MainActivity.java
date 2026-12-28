@@ -1823,6 +1823,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 + "• libarchive (Tim Kientzle e contribuidores — Licença BSD-2-Clause), XZ Utils / liblzma (Tukaani Project — Licença 0BSD) & zlib (Licença zlib) — Extração clean-room de mods (.zip, .7z, .rar).\n"
                 + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz e contribuidores — Licença GNU GPLv3) — Motor nativo ARM64 de compilação de animações e behaviors Nemesis / FNIS / Pandora para Skyrim LE.\n"
                 + "• serde-hkx (SARDONYX — Licenças MIT / Apache-2.0) — Serialização e conversão nativa de arquivos Havok HKX 32-bit LE.\n"
+                + "• Microsoft STL (Microsoft Corporation e contribuidores — Licença Apache-2.0 com LLVM Exception) — Runtime C++ padrão open-source (msvcp140) carregado sob demanda para plugins SKSE compilados com MSVC.\n"
                 + "• Android NDK (libc++_shared) — Biblioteca padrão C++ no Android (Licença Apache-2.0 com LLVM Exception).\n"
                 + "• Vulkan-Headers & SPIRV-Headers (Khronos Group — Licenças Apache-2.0 / MIT).\n"
                 + "• Zydis (Zyantific / Florian Bernd & Joel Höner — Licença MIT) — Decodificador x86-32 utilizado pelo SKYRECOM-PE32-JIT.\n"
@@ -5860,6 +5861,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             + "• Zydis (Zyantific / Florian Bernd & Joel Höner — MIT)\n"
             + "• Epimetheus & Pandora Behaviour Engine+ (Monitor144hz e contribuidores — GNU GPLv3)\n"
             + "• serde-hkx (SARDONYX — MIT / Apache-2.0)\n"
+            + "• Microsoft STL (Apache-2.0 LLVM Exception — runtime C++ msvcp140 open-source)\n"
             + "• Android NDK libc++_shared (Apache-2.0 LLVM Exception) & Vulkan/SPIRV-Headers (Khronos — Apache-2.0 / MIT)"));
         ossBody.setTextColor(theme.muted);
         ossBody.setTextSize(11f);
@@ -7103,6 +7105,53 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    /** Lazily unpacks bundled open-source Microsoft STL (Apache-2.0 with LLVM Exception)
+     *  x86-32 runtime DLLs (msvcp140*.dll) into filesDir/win32_oss/ and exports
+     *  SKYRECOM_BUNDLED_WIN32_DIR so pe_dll_loader loads them strictly on demand. */
+    private void ensureBundledWin32OssRuntime() {
+        try {
+            File dir = new File(getFilesDir(), "win32_oss");
+            if (!dir.exists()) dir.mkdirs();
+            String stamp = "";
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                if (pi != null) stamp = pi.versionCode + ":" + pi.lastUpdateTime;
+            } catch (Throwable ignored) {}
+            File stampFile = new File(dir, ".stamp");
+            boolean stampMatch = false;
+            if (!stamp.isEmpty() && stampFile.isFile()) {
+                try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(stampFile))) {
+                    stampMatch = stamp.equals(br.readLine());
+                } catch (Throwable ignored) {}
+            }
+            if (!stampMatch) {
+                String[] names = getAssets().list("win32_oss");
+                if (names != null) {
+                    byte[] buf = new byte[16384];
+                    for (String name : names) {
+                        if (name == null || name.isEmpty()) continue;
+                        File dst = new File(dir, name);
+                        File tmp = new File(dir, name + ".tmp");
+                        try (java.io.InputStream in = getAssets().open("win32_oss/" + name);
+                             java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                            int n;
+                            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                            out.flush();
+                        }
+                        if (dst.exists()) dst.delete();
+                        if (!tmp.renameTo(dst)) tmp.delete();
+                    }
+                }
+                if (!stamp.isEmpty()) {
+                    try (java.io.FileWriter fw = new java.io.FileWriter(stampFile)) {
+                        fw.write(stamp);
+                    } catch (Throwable ignored) {}
+                }
+            }
+            android.system.Os.setenv("SKYRECOM_BUNDLED_WIN32_DIR", dir.getAbsolutePath(), true);
+        } catch (Throwable ignored) {}
+    }
+
     /** Seeds driver-independent pipeline prewarm recipes (pure 64-bit hashes + Vulkan state enums,
      *  zero game assets) from APK assets/malvyr9_prewarm_seed.bin when not yet present on disk. */
     private void ensurePrewarmSeed(String stateDir) {
@@ -7471,6 +7520,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ensureMigratedCacheDirs();
         final String activeStateDir = getShaderStateDirForSelectedDriver();
         ensurePrewarmSeed(activeStateDir);
+        ensureBundledWin32OssRuntime();
         Intent intent = new Intent(this, SkyrimSDLActivity.class);
         intent.putExtra("game_root", gameRoot);
         intent.putExtra("skyrecom_mode", mode);
@@ -7533,7 +7583,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     ? pi.versionName : ("v" + pi.versionName);
             }
         } catch (Throwable ignored) {}
-        return "v1.3 r2";
+        return "v1.3 r3";
     }
 
     private boolean isTouchMapEnabled() {
