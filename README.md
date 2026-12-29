@@ -73,6 +73,10 @@ Enquanto soluções tradicionais de emulação costumam sofrer em GPUs Mali por 
 **Funciona em Snapdragon (Adreno) e em outras GPUs?**  
 **Sim!** Embora o **SKYRECOM LE** tenha sido criado com foco especial em GPUs **ARM Mali** (resolvendo limitações históricas em aparelhos MediaTek, Exynos e Tensor), o renderizador gráfico nativo **MALVYR 9** roda em **Vulkan 1.1 padrão** e também funciona em dispositivos **Snapdragon (Adreno)** e **Xclipse**. Diversos dispositivos Snapdragon testados também tiveram ótimo desempenho — e o launcher ainda oferece suporte opcional a drivers Vulkan customizados (como Turnip) para GPUs Adreno.
 
+**Como testar um ZIP do Turnip no Adreno?**
+
+Feche o jogo. No launcher, vá em **Opções → Gráficos/Desempenho → Desempenho**. Em **Driver Gráfico Vulkan**, toque em **Importar (.zip)** e escolha o arquivo compatível sem extrair. Se você usa [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/pt-BR.md) com a pasta Downloads, o ZIP fica em `Driver Driver` na pasta do criador. A importação já seleciona o driver. Para voltar, escolha **Driver do Sistema (Padrão)**. Em GPUs Mali ou Xclipse, não use Turnip.
+
 **Os arquivos do jogo ou o SKSE vêm incluídos no APK?**  
 **Não.** Por questões legais e de direitos autorais, você precisa fornecer sua própria cópia legítima de PC de *Skyrim Legendary Edition (1.9.32.0)* adquirida na Steam e, caso queira usar mods com SKSE, o `skse_1_9_32.dll` oficial (1.7.3) da Silverlock.
 
